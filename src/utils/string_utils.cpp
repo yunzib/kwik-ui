@@ -1,4 +1,5 @@
 module;
+#if defined(_WIN32)
 // GCC16 模块边界守卫：C 标准头直取 mingw-w64 纯 C 版本（include_next），
 // 绕开 libstdc++ 的 C++ 包装头——否则 windows.h→stdlib.h→mm_malloc→xmmintrin
 // 的文本链与 import std 的同名声明产生语言链接冲突
@@ -15,9 +16,12 @@ module;
 #define _PMMINTRIN_H_INCLUDED
 #define _CPUID_H_INCLUDED
 #include <windows.h>
+#endif    // Utf8ToWide 为 Windows 专属（接口声明同守卫）；非 Windows 无消费方
+          // （唯一调用点 window_win32.cpp），本单元不定义任何符号
 
 module kwik.utils.string_utils;
 
+#if defined(_WIN32)
 std::wstring Utf8ToWide(const std::string &utf8) {
     if (utf8.empty()) return L"";
     int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
@@ -26,3 +30,4 @@ std::wstring Utf8ToWide(const std::string &utf8) {
     buffer[len] = 0;
     return buffer.data(); // 隐式转换为 std::wstring
 }
+#endif

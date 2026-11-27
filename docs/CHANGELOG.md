@@ -1,5 +1,22 @@
 # 更新日志
 
+# 0.2.8 — 2026-11-27
+### 构建
+- **Linux 编译护栏：两处无守卫的 windows.h**（`src/app/crash_reporter.cpp`、
+  `src/utils/string_utils.cpp`）：前者的 mingw 模块边界守卫 + windows.h +
+  time.h 整段位于 `_WIN32` 守卫之前，后者的守卫宏 + windows.h 与
+  `Utf8ToWide` 定义无守卫（接口声明本就有）——两处均移入
+  `#if defined(_WIN32)`，非 Windows 平台不再文本包含 windows.h
+- **测试入口按平台条件编译**（`test/example.cpp`）：
+  `kwik.platform.win32_window` 的 import 与两处 `PlatformWindowWin32`
+  构造改 `#if defined(_WIN32)` 包裹，非 Windows 下为空基类指针、main
+  判空退出——入口不再硬依赖 win32 窗口类型，Windows 行为不变。两项改动
+  仅在 Windows 上验证，Linux 构建待首次跑通
+### 删除
+- 三个 `.bak` 残留文件（`modules/render/opengl_backend.cppm.bak`、
+  `src/render/opengl_backend.cpp.bak`、`src/render/vulkan_backend.cpp.bak`，
+  共 1698 行）：均为空实现或整段注释的旧后端，不参与任何构建目标
+
 # 0.2.7 — 2026-11-21
 ### 性能
 - **reconcile 精准标脏（State 增量渲染路径）**：`rebuildTree` 每轮无条件

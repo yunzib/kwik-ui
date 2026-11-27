@@ -10,6 +10,9 @@
 module;
 // C printf 族桥声明（GCC16 std 模块边界，见头注释）
 #include <kwik/c_bridge.h>
+#if defined(_WIN32)
+// 以下 mingw 守卫与 windows.h 仅 Windows 需要（Linux 编译护栏：此前 windows.h
+// 位于下方 _WIN32 守卫之前，非 Windows 平台文本包含失败）
 // GCC16 模块边界守卫：C 标准头直取 mingw-w64 纯 C 版本（include_next），
 // 绕开 libstdc++ 的 C++ 包装头——否则 windows.h→stdlib.h→mm_malloc→xmmintrin
 // 的文本链与 import std 的同名声明产生语言链接冲突
@@ -28,6 +31,7 @@ module;
 #include <windows.h>
 // localtime_s 为平台扩展（std 模块不含）；time.h 无 libstdc++ C++ 包装，纯 C 直通
 #include <time.h>
+#endif    // 非 Windows：无 mingw 守卫/windows.h，本单元只有下方的空实现
 
 module kwik.app.crash_reporter;
 import kwik.core.log;

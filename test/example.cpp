@@ -17,7 +17,9 @@
 import std;
 
 import kwik.platform.window;
-import kwik.platform.win32_window;
+#if defined(_WIN32)
+import kwik.platform.win32_window;    // 平台窗口类型按编译平台选择（其余平台窗口为骨架，接线时在此补分支）
+#endif
 import kwik.app;
 import kwik.engine.channel;
 import kwik.core.log;
@@ -347,7 +349,15 @@ int main(int argc, char *argv[]) {
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 #endif
+    // 平台窗口：按编译平台显式构造具体类型（入口保持平台中立——Linux 编译护栏；
+    // 其余平台窗口为骨架，接线时在此补分支）。非 Windows 暂无可用窗口：置空，
+    // 由下方判空退出
+#if defined(_WIN32)
     auto window = std::make_unique<PlatformWindowWin32>();
+#else
+    Log::error("当前平台的窗口尚未接线");
+    std::unique_ptr<PlatformWindow> window;
+#endif
     // 窗口创建选项：全部示例默认带任务栏/Alt-Tab 图标；frameless = 无边框
     WindowOptions winOpts;
     winOpts.iconPath = "../../resources/icons/kwik.ico";
@@ -381,7 +391,11 @@ int main(int argc, char *argv[]) {
     // 主窗按参数（默认 layer），副窗固定 glass；两树各自 JS/层树/动画/渲染线程。
     // 副窗静态持有：main 栈上 app 先于 window 析构，副窗须活到 app 之后
     if (argc >= 2 && std::string(argv[1]) == "dual") {
+#if defined(_WIN32)
         auto win2 = std::make_unique<PlatformWindowWin32>();
+#else
+        std::unique_ptr<PlatformWindow> win2;    // 非 Windows 暂无可用窗口：下方判空退化为单窗口
+#endif
         if (win2 && win2->Create("KwiK UI Demo 2", 960, 640)) {
             win2->Show();
             app.createRuntime(*win2, {.jsPath = "../../test/ui/glass.js", .fontDirs = {"../../resources/fonts"}});
