@@ -107,6 +107,7 @@ KwikRuntime::KwikRuntime(PlatformWindow &window, const Config &config)
                         .backendType = config.backend,
                         .initialWidth = config.width,
                         .initialHeight = config.height,
+                        .enable3D = config.enable3D,
                         .callbacks = {
                             .onError = [](const std::string &e) { Log::error("渲染线程错误: {}", e); },
                             .onStarted = []() { Log::info("渲染线程启动"); },

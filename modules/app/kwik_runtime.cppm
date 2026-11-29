@@ -47,6 +47,9 @@ public:
         int width = 800;                      // 窗口逻辑宽度
         int height = 600;                     // 窗口逻辑高度
         BackendType backend = BackendType::Vulkan;
+        /** 本窗口是否使用 3D（G3D/loadModel 等 mesh 渲染）：false = 后端不建
+         *  全屏 depth 附件（省 4.6M @1920×1200），3D 绘制为 no-op。启动定死 */
+        bool enable3D = false;
     };
 
     KwikRuntime(PlatformWindow &window, const Config &config);

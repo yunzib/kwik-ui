@@ -66,6 +66,9 @@ export struct RenderThreadConfig {
     int initialHeight = 600;
     bool vsync = true;
     int maxFrameLatency = 2;    // 最大帧延迟（用于交换链）
+    /** 本窗口是否使用 3D mesh（114 静态声明）：false = 后端不建全屏 depth
+     *  附件（省 4.6M @1920×1200），drawMesh 为 no-op。启动定死不可切换 */
+    bool enable3D = false;
     RenderThreadCallbacks callbacks;
 };
 

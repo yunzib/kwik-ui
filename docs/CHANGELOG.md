@@ -1,5 +1,21 @@
 # 更新日志
 
+# 0.2.11 — 2026-11-29
+### 性能
+- **depth 附件静态声明化：非 3D 窗口不再建全屏 depth**——主 pass 拆双变体
+  （`renderPassPlain_` 仅 color / `renderPass_` color+depth），SC framebuffer
+  随之双态；`KwikRuntime::Config.enable3D`（→ RenderThreadConfig →
+  RenderBackend::initialize → VulkanContext）启动时定死：false = 不建
+  D16 附件、主 pass 走 plain、mesh 渲染器不创建、drawMesh 静默跳过（告警
+  一次）；true = 与 0.2.10 完全一致。g3d 以外全部示例零 depth。实测
+  （同口径 A/B + 任务管理器）：view 空载 depth 增量 **5.5M**（D16 4.4M +
+  驱动深度辅助面），65.2→**59.4M**（-5.8M）
+### 说明
+- 渲染 pass 兼容性约束：subpass 附件引用不同即互不兼容，故管线与
+  framebuffer 必须同变体创建——2D 族/backdrop composite 绑 activeRenderPass()，
+  mesh 3D 恒绑 renderPass()（仅 enable3D 可用）。未采用「运行中惰性激活」
+  （需 5 个渲染器管线族换绑 + 在飞帧排空），启动声明已覆盖全部真实场景
+
 # 0.2.10 — 2026-11-29
 ### 性能
 - **裁剪架构：stencil-then-cover 全路径删除，圆角裁剪改片元 SDF 覆盖**——

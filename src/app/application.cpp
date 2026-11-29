@@ -50,6 +50,7 @@ KwikRuntime &Application::createRuntime(PlatformWindow &window, const RunConfig 
     rc.width = config.width;
     rc.height = config.height;
     rc.backend = config.backend;
+    rc.enable3D = config.enable3D;
     auto rt = std::make_unique<KwikRuntime>(window, rc);
     rt->setTaskQueue(&mainThreadTaskQueue_);
     runtimes_.push_back(std::move(rt));

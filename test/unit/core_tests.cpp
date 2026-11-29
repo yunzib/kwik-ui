@@ -331,7 +331,7 @@ struct CountingBackend : RenderBackend {
     std::vector<std::uint32_t> created;
     std::vector<std::uint32_t> destroyed;
     std::uint32_t nextId = 100;
-    bool initialize(void *) override { return true; }
+    bool initialize(void *, bool = false) override { return true; }
     void shutdown() override {}
     bool resize(int, int) override { return true; }
     bool beginFrame(const Rect &, const Rect &, Rect &, Rect &) override { return true; }

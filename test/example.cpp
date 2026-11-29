@@ -385,7 +385,11 @@ int main(int argc, char *argv[]) {
     if (argc >= 2 && std::string(argv[1]) == "video_stream") { VideoStreamDemo::setup(); }
 
     Application app;
-    app.createRuntime(*window, {.jsPath = resolveDemo(argc, argv), .fontDirs = {"../../resources/fonts"}});
+    // 114 depth 静态声明：仅 g3d demo 用 3D mesh（G3D/loadModel），其余 demo
+    // 不建全屏 depth 附件（省 4.6M @1920×1200）
+    const bool need3D = argc >= 2 && std::string(argv[1]) == "g3d";
+    app.createRuntime(*window, {.jsPath = resolveDemo(argc, argv), .fontDirs = {"../../resources/fonts"},
+                                .enable3D = need3D});
 
     // ── 双树示例：dual → 第二窗口再跑一棵树（多窗口验证）──
     // 主窗按参数（默认 layer），副窗固定 glass；两树各自 JS/层树/动画/渲染线程。

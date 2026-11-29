@@ -37,9 +37,9 @@ VulkanBackend::~VulkanBackend() {
 // ================================================================
 // initialize — 初始化 Context + 子渲染器
 // ================================================================
-bool VulkanBackend::initialize(void *native) {
+bool VulkanBackend::initialize(void *native, bool enable3D) {
     auto t0 = std::chrono::steady_clock::now();
-    if (!ctx_.initialize(native)) return false;
+    if (!ctx_.initialize(native, enable3D)) return false;
     Log::info("[startup] vk_context_init = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
 
@@ -53,25 +53,27 @@ bool VulkanBackend::initialize(void *native) {
     };
     auto t1 = std::chrono::steady_clock::now();
 
-    if (!rect_.create(ctx_.device(), ctx_.physicalDevice(), ctx_.pipelineCache(), ctx_.renderPass(), ctx_.vertexBuffer(),
+    // ── 2D 渲染器绑 activeRenderPass()（114 enable3D 静态声明：false 窗口
+    //    为 plain 变体、无 depth 附件；true 为 depth 变体）──
+    if (!rect_.create(ctx_.device(), ctx_.physicalDevice(), ctx_.pipelineCache(), ctx_.activeRenderPass(), ctx_.vertexBuffer(),
                       ctx_.indexBuffer())) {
         ctx_.shutdown();
         return false;
     }
     if (!glyph_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.commandPool(), ctx_.graphicsQueue(),
-                       ctx_.renderPass(), ctx_.vertexBuffer(), ctx_.indexBuffer())) {
+                       ctx_.activeRenderPass(), ctx_.vertexBuffer(), ctx_.indexBuffer())) {
         rect_.destroy();
         ctx_.shutdown();
         return false;
     }
-    if (!image_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.renderPass(), ctx_.vertexBuffer(),
+    if (!image_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.activeRenderPass(), ctx_.vertexBuffer(),
                        ctx_.indexBuffer())) {
         glyph_.destroy();
         rect_.destroy();
         ctx_.shutdown();
         return false;
     }
-    if (!triangle_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.renderPass(), ctx_.vertexBuffer(),
+    if (!triangle_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.activeRenderPass(), ctx_.vertexBuffer(),
                           ctx_.indexBuffer())) {
         Log::error("TriangleRenderer init failed");
         glyph_.destroy();
@@ -79,7 +81,11 @@ bool VulkanBackend::initialize(void *native) {
         ctx_.shutdown();
         return false;
     }
-    if (!mesh_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.renderPass(), ctx_.vertexBuffer(),
+    // mesh 3D 恒绑 depth 变体 renderPass()；114 起仅 enable3D 窗口创建
+    // （非 3D 窗口无 depth 帧缓冲，管线无处可用——不建省资源；drawMesh 侧
+    // 二次守卫防误用）
+    if (ctx_.depthEnabled() &&
+        !mesh_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.renderPass(), ctx_.vertexBuffer(),
                       ctx_.indexBuffer(), image_.descSetLayout())) {
         Log::error("MeshRenderer init failed");
         glyph_.destroy();
@@ -87,7 +93,7 @@ bool VulkanBackend::initialize(void *native) {
         ctx_.shutdown();
         return false;
     }
-    backdrop_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.renderPass(), ctx_.vertexBuffer(), ctx_.indexBuffer());
+    backdrop_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.activeRenderPass(), ctx_.vertexBuffer(), ctx_.indexBuffer());
     Log::info("[startup] pipeline_create = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count());
 
@@ -317,7 +323,20 @@ void VulkanBackend::fillRing(const FillRingCmd &cmd) {
     triangle_.drawRing(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.globalAlpha());
 }
 
+// ================================================================
+// drawMesh — 3D 网格（需 enable3D 窗口；否则静默跳过并告警一次）
+// ================================================================
 void VulkanBackend::drawMesh(const DrawMeshCmd &cmd, const Vertex3D *vertices) {
+    // 114：非 3D 窗口无 depth 附件/帧缓冲，mesh 管线未创建——静默跳过并
+    // 告警一次（声明契约违约属应用配置错误，drawMesh 不该崩溃整个渲染线程）
+    if (!ctx_.depthEnabled()) {
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            Log::warn("drawMesh: 本窗口未启用 3D（KwikRuntime::Config.enable3D=false），mesh 绘制已跳过");
+        }
+        return;
+    }
     triangle_.flushPending(currentToken_->commandBuffer);
     drawCalls_++;
     // mesh 视口定位几何；scissor 收口 = viewport ∩ 当前可画域（裁剪栈/伤害带）

@@ -104,7 +104,12 @@ public:
     static constexpr std::uint32_t kMaxFramesInFlight = 3;
 
     // ── 生命周期 ──
-    bool initialize(void *nativeHandle);
+    /** @brief 初始化 Vulkan（114 depth 静态声明）
+     *  @param enable3D 本窗口是否使用 3D mesh 渲染：false（默认）= 不建全屏
+     *         depth 附件（省 4.6M @1920×1200）、主 pass 走无 depth 变体；
+     *         true = 建 D16 全屏 depth + depth 变体主 pass。启动时定死，
+     *         运行中不可切换（渲染 pass 兼容性：两变体管线不可跨用） */
+    bool initialize(void *nativeHandle, bool enable3D = false);
     void shutdown();
     bool resize(int width, int height);    // 返回 bool
 
@@ -142,6 +147,14 @@ public:
     VkQueue graphicsQueue() const;
     VkCommandPool commandPool() const;
     VkRenderPass renderPass() const;
+    /** @brief 主 pass 变体（114 静态声明）：enable3D = renderPass_（color+depth），
+     *  否则 = renderPassPlain_（仅 color）。管线须按各自变体创建（渲染 pass
+     *  兼容规则：subpass 附件引用不同即不兼容）：2D 族/backdrop composite 绑
+     *  activeRenderPass()；mesh 3D 恒绑 renderPass()（仅 enable3D 时可用） */
+    VkRenderPass activeRenderPass() const;
+    /** @brief 本窗口是否启用 3D（= 初始化 enable3D；false 时无 depth 附件、
+     *  无 depth 变体帧缓冲，mesh 绘制不可用） */
+    bool depthEnabled() const { return depthEnabled_; }
     VkPhysicalDevice physicalDevice() const;
     VkPipelineCache pipelineCache() const;    // 管线工厂共用（§四）
     VkBuffer vertexBuffer() const;    // 仅初始化时用
@@ -196,6 +209,7 @@ private:
     std::vector<VkImage> swapchainImages_;
     std::vector<VkImageView> swapchainImageViews_;
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
+    VkRenderPass renderPassPlain_ = VK_NULL_HANDLE;    ///< 无 depth 变体（114 depth 惰性；激活前主 pass 用）
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;    ///< 管线工厂共用（§四；进程内加速派生管线创建）
     std::vector<VkCommandBuffer> commandBuffers_;
@@ -209,7 +223,8 @@ private:
     std::uint32_t frameIndex_ = 0;
     std::uint32_t currentImageIndex_ = 0;
     // 无持久画布：主 pass 直渲当前 SC image（每张一个 framebuffer，共享 depth view；
-    // 0.2.10 SDF 裁剪后附件为 D16 纯 depth，仅 mesh 3D 消费）
+    // 0.2.10 SDF 裁剪后附件为 D16 纯 depth，仅 mesh 3D 消费；114 起 enable3D
+    // 为 false 的窗口不建 depth——framebuffer 走 plain 变体仅色附件）
     std::vector<VkFramebuffer> scFramebuffers_;
     VkImage canvasDepthImage_ = VK_NULL_HANDLE;
     VkDeviceMemory canvasDepthMemory_ = VK_NULL_HANDLE;
@@ -217,6 +232,7 @@ private:
     VkFormat depthFormat_ = VK_FORMAT_D16_UNORM;    ///< 由 createDepthImage 探测确定（D16→D32→D24S8）
 
     bool justRecreated_ = false;        ///< swapchain 刚重建，首个成功帧需全量重绘（旧图内容全部失效）
+    bool depthEnabled_ = false;         ///< 本窗口启用 3D（initialize 入参定死；false = 不建 depth/走 plain pass）
     bool suboptimalPending_ = false;    ///< acquire/present 报告过 SUBOPTIMAL，下帧主动重建
                                         ///< （部分驱动尺寸不匹配时只报 SUBOPTIMAL 不报 OUT_OF_DATE，
                                         ///<   若无视会导致画面被驱动拉伸——本次拉伸 bug 的防御位）

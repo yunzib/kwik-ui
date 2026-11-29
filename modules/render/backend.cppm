@@ -27,7 +27,12 @@ export class RenderBackend {
 public:
     virtual ~RenderBackend() = default;
 
-    virtual bool initialize(void *nativeHandle) = 0;
+    /** @brief 初始化渲染后端
+     *  @param nativeHandle 原生窗口句柄
+     *  @param enable3D 本窗口是否使用 3D mesh（114 静态声明）：false（默认）
+     *         = 不建全屏 depth 附件、无 depth 变体帧缓冲，drawMesh 为
+     *         no-op（省 4.6M @1920×1200）；true = 建 depth 全链。启动定死 */
+    virtual bool initialize(void *nativeHandle, bool enable3D = false) = 0;
     virtual void shutdown() = 0;
     virtual bool resize(int width, int height) = 0;
 

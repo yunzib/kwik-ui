@@ -212,7 +212,7 @@ bool RenderThread::initBackend() {
         }
 
         // 初始化后端
-        if (!backend_->initialize(nativeHandle_)) {
+        if (!backend_->initialize(nativeHandle_, config_.enable3D)) {
             backend_.reset();
             return false;
         }

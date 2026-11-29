@@ -77,6 +77,8 @@ void VulkanContext::shutdown() {
         vkFreeMemory(vkDevice_, vertexBufferMemory_, nullptr);
     }
     if (renderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(vkDevice_, renderPass_, nullptr);
+    if (renderPassPlain_ != VK_NULL_HANDLE) vkDestroyRenderPass(vkDevice_, renderPassPlain_, nullptr);
+    renderPass_ = renderPassPlain_ = VK_NULL_HANDLE;
     if (pipelineCache_ != VK_NULL_HANDLE) {
         vkDestroyPipelineCache(vkDevice_, pipelineCache_, nullptr);
         pipelineCache_ = VK_NULL_HANDLE;
@@ -96,7 +98,8 @@ void VulkanContext::shutdown() {
 // ================================================================
 // initialize — 核心初始化（Instance → Device → Swapchain → ...）
 // ================================================================
-bool VulkanContext::initialize(void *nativeHandle) {
+bool VulkanContext::initialize(void *nativeHandle, bool enable3D) {
+    depthEnabled_ = enable3D;    // 114：静态声明，pass/framebuffer/depth 全链据此
     auto t0 = std::chrono::steady_clock::now();
     if (!createInstance(nativeHandle)) return false;
     Log::info("[startup] ctx.createInstance = {} ms",
@@ -136,7 +139,7 @@ bool VulkanContext::initialize(void *nativeHandle) {
         shutdown();
         return false;
     }
-    Log::info("[startup] ctx.createRenderPass = {} ms",
+    Log::info("[startup] ctx.createRenderPass(双变体) = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t4).count());
 
     auto t5 = std::chrono::steady_clock::now();
@@ -147,13 +150,17 @@ bool VulkanContext::initialize(void *nativeHandle) {
     Log::info("[startup] ctx.createCommandBuffers = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t5).count());
 
-    auto t6 = std::chrono::steady_clock::now();
-    if (!createDepthImage()) {
-        shutdown();
-        return false;
+    // 114 depth 静态声明：仅 enable3D 窗口建全屏 D16 附件（4.6M @1920×1200）；
+    // 2D 窗口恒不建，主 pass 走 plain 变体
+    if (depthEnabled_) {
+        auto t6 = std::chrono::steady_clock::now();
+        if (!createDepthImage()) {
+            shutdown();
+            return false;
+        }
+        Log::info("[startup] ctx.createDepthImage = {} ms",
+                  std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t6).count());
     }
-    Log::info("[startup] ctx.createDepthImage = {} ms",
-              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t6).count());
 
     auto t7 = std::chrono::steady_clock::now();
     if (!createScFramebuffers()) {
@@ -249,10 +256,16 @@ bool VulkanContext::resize(int w, int h) {
     // 新链已建立，安全销毁旧链
     if (oldSwapchain != VK_NULL_HANDLE) { vkDestroySwapchainKHR(vkDevice_, oldSwapchain, nullptr); }
 
-    if (!createDepthImage() || !createScFramebuffers()) {
+    // depth 仅 enable3D 窗口随 resize 重建（2D 窗口恒无 depth 附件）
+    if (depthEnabled_ && !createDepthImage()) {
+        Log::error("resize: depth recreation failed ({}x{})", targetW, targetH, std::source_location::current());
+        cleanupSwapchain();
+        return false;
+    }
+    if (!createScFramebuffers()) {
         Log::error("resize: sc framebuffer recreation failed ({}x{})", targetW, targetH,
                    std::source_location::current());
-        // depth/帧缓冲缺失新链同样不可呈现——释放进"无 swapchain"恢复态
+        // 帧缓冲缺失新链同样不可呈现——释放进"无 swapchain"恢复态
         // （beginFrame 帧首重试，残件由下次 resize 的 destroyCanvas 清理）
         cleanupSwapchain();
         return false;
@@ -532,10 +545,10 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(commandBuffers_[frameIndex_], &bi);
 
-    // ── ③' 每帧显式清深度一次（depth=1；0.2.10 SDF 裁剪后无 stencil）──
+    // ── ③' 每帧显式清深度一次（depth=1；仅 enable3D 窗口）──
     // pass 用 LOAD 保留（液态玻璃中断/恢复不丢深度），清深改由帧首完成：
     // UNDEFINED→TRANSFER_DST（弃旧内容）→ clear → DEPTH_ATTACHMENT（= initialLayout）
-    {
+    if (depthEnabled_) {
         VkCommandBuffer cbk = commandBuffers_[frameIndex_];
         VkImageSubresourceRange dsRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
         VkImageMemoryBarrier toClear{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -603,15 +616,16 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
     // ── ⑤ 主 pass：直渲当前 SC image（framebuffer=当前图，renderArea=U）──
     // LOAD_OP_LOAD 保留带外历史像素（增量正确性根基）；renderArea 收口到 U
     // 免 tile GPU 全屏 on-tile load（renderArea 外 load/store 不触碰，规范保证）
+    // 114：pass 变体随 enable3D（2D 窗口跑 plain，仅色附件）
     VkRenderPassBeginInfo rpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rpInfo.renderPass = renderPass_;
+    rpInfo.renderPass = depthEnabled_ ? renderPass_ : renderPassPlain_;
     rpInfo.framebuffer = scFramebuffers_[currentImageIndex_];
     rpInfo.renderArea = {{static_cast<std::int32_t>(U.x), static_cast<std::int32_t>(U.y)},
                          {static_cast<std::uint32_t>(U.width), static_cast<std::uint32_t>(U.height)}};
     VkClearValue cvs[2];
     cvs[0].color = {{0.96f, 0.96f, 0.96f, 1.0f}};    // LOAD_OP_LOAD 下不生效，占位防驱动告警
     cvs[1].depthStencil = {1.0f, 0};
-    rpInfo.clearValueCount = 2;
+    rpInfo.clearValueCount = depthEnabled_ ? 2 : 1;
     rpInfo.pClearValues = cvs;
     vkCmdBeginRenderPass(commandBuffers_[frameIndex_], &rpInfo, VK_SUBPASS_CONTENTS_INLINE);
 
@@ -622,11 +636,6 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
     VkRect2D sc{{static_cast<std::int32_t>(U.x), static_cast<std::int32_t>(U.y)},
                 {static_cast<std::uint32_t>(U.width), static_cast<std::uint32_t>(U.height)}};
     vkCmdSetScissor(commandBuffers_[frameIndex_], 0, 1, &sc);
-
-    // ── ⑦ Stencil 初始状态 ──
-    vkCmdSetStencilReference(commandBuffers_[frameIndex_], VK_STENCIL_FACE_FRONT_AND_BACK, 0);
-    vkCmdSetStencilCompareMask(commandBuffers_[frameIndex_], VK_STENCIL_FACE_FRONT_AND_BACK, 0x00);
-    vkCmdSetStencilWriteMask(commandBuffers_[frameIndex_], VK_STENCIL_FACE_FRONT_AND_BACK, 0x00);
 
     return FrameToken{
         .commandBuffer = commandBuffers_[frameIndex_],
@@ -809,14 +818,18 @@ void VulkanContext::cleanupSwapchain() {
     swapchainImageLayouts_.clear();
 }
 // ================================================================
-// RenderPass — 主色附件（SC image, 1x, LOAD_OP_LOAD, finalLayout=PRESENT_SRC）
-// + Depth（D16_UNORM, 1x, LOAD；0.2.10 SDF 裁剪后无 stencil——圆角裁剪 =
-// 片元 SDF 覆盖，D24S8 全屏附件退役为 D16 纯 depth，仅 mesh 3D 消费）
-// 无持久画布：颜色附件即被 acquire 的 SC image，pass 结束自动达 present
-// 布局（正常帧零手动 barrier）；LOAD_OP_LOAD 保留直渲增量所需的历史内容
-// （带外旧像素即最新像素）。Depth 用 LOAD + ATTACHMENT initialLayout：
-// 液态玻璃帧中途中断/恢复主 pass 时深度内容不丢。每帧开头由 beginFrame
-// 显式清一次 depth=1，跨帧无需保留。
+// RenderPass — 主 pass 双变体（114 depth 惰性）：
+//   renderPass_      = color + depth（D16_UNORM, 1x, LOAD；0.2.10 SDF 裁剪
+//                      后无 stencil——D24S8 全屏附件退役为 D16 纯 depth，
+//                      仅 mesh 3D 消费）
+//   renderPassPlain_ = 仅 color（无 depth 引用——subpass 引用 depth 时
+//                      framebuffer 必须在场，惰性激活前 framebuffer 只有
+//                      色附件，故 depth 变体须独立 pass；两变体互不兼容，
+//                      管线按各自变体创建）
+// 主色附件 = SC image（1x, LOAD_OP_LOAD, finalLayout=PRESENT_SRC）直渲
+// swapchain，pass 结束自动达 present 布局；LOAD_OP_LOAD 保留带外历史像素。
+// Depth 用 LOAD + ATTACHMENT initialLayout：液态玻璃帧中途中断/恢复主 pass
+// 时深度内容不丢；每帧开头由 beginFrame 显式清一次 depth=1。
 // ================================================================
 bool VulkanContext::createRenderPass() {
     VkAttachmentDescription colorAtt{};
@@ -829,6 +842,36 @@ bool VulkanContext::createRenderPass() {
     colorAtt.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     colorAtt.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;    // pass 结束直达 present（无 canvas→SC 拷贝段）
 
+    VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+
+    // ── depth 格式探测前移至此（114：depth 图惰性建，但 depth 变体 pass 在
+    //    init 即创建——格式必须先定，createDepthImage 沿用不再探测）──
+    //    D16 → D32 → D24S8（首个支持 depth attachment 用途者）
+    const VkFormat candidates[] = {VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT};
+    depthFormat_ = VK_FORMAT_D16_UNORM;
+    for (auto fmt : candidates) {
+        VkImageFormatProperties p{};
+        if (vkGetPhysicalDeviceImageFormatProperties(vkPhysicalDevice_, fmt, VK_IMAGE_TYPE_2D,
+                                                     VK_IMAGE_TILING_OPTIMAL,
+                                                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, &p) == VK_SUCCESS) {
+            depthFormat_ = fmt;
+            break;
+        }
+    }
+
+    // ── plain 变体（仅 color，激活前主 pass）──
+    VkSubpassDescription plainSubpass{};
+    plainSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    plainSubpass.colorAttachmentCount = 1;
+    plainSubpass.pColorAttachments = &colorRef;
+    VkRenderPassCreateInfo plainInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    plainInfo.attachmentCount = 1;
+    plainInfo.pAttachments = &colorAtt;
+    plainInfo.subpassCount = 1;
+    plainInfo.pSubpasses = &plainSubpass;
+    if (vkCreateRenderPass(vkDevice_, &plainInfo, nullptr, &renderPassPlain_) != VK_SUCCESS) return false;
+
+    // ── depth 变体（color + depth，mesh 3D 用）──
     VkAttachmentDescription depthAtt{};
     depthAtt.format = depthFormat_;
     depthAtt.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -839,7 +882,6 @@ bool VulkanContext::createRenderPass() {
     depthAtt.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     depthAtt.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
-    VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkAttachmentReference depthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -857,17 +899,20 @@ bool VulkanContext::createRenderPass() {
 }
 // ================================================================
 // createScFramebuffers — 每张 SC image 一个 framebuffer（直渲 swapchain，
-// 无持久画布）；颜色附件各绑各的 view，depth 附件共享单份 view
-// （帧首显式清一次，跨帧不承载内容）。随 swapchain 生命周期重建。
+// 无持久画布）；颜色附件各绑各的 view。114 depth 惰性：depthActive_ 时
+// 绑 depth pass + 共享单份 depth view（帧首显式清一次，跨帧不承载内容），
+// 否则绑 plain 变体、仅色附件。随 swapchain 生命周期重建。
 // ================================================================
 bool VulkanContext::createScFramebuffers() {
+    const bool withDepth = depthEnabled_;
     scFramebuffers_.resize(swapchainImageViews_.size());
     for (std::size_t i = 0; i < swapchainImageViews_.size(); i++) {
-        VkImageView atts[] = {swapchainImageViews_[i], canvasDepthView_};
+        VkImageView plainAtts[] = {swapchainImageViews_[i]};
+        VkImageView depthAtts[] = {swapchainImageViews_[i], canvasDepthView_};
         VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fb.renderPass = renderPass_;
-        fb.attachmentCount = 2;
-        fb.pAttachments = atts;
+        fb.renderPass = withDepth ? renderPass_ : renderPassPlain_;
+        fb.attachmentCount = withDepth ? 2 : 1;
+        fb.pAttachments = withDepth ? depthAtts : plainAtts;
         fb.width = swapchainExtent_.width;
         fb.height = swapchainExtent_.height;
         fb.layers = 1;
@@ -1042,27 +1087,16 @@ VkShaderModule VulkanContext::createShaderModule(VkDevice device, const std::uin
 }
 // ================================================================
 // createDepthImage — Depth 附件（1x，单份，不随 swapchain 轮转）
+// 114 depth 惰性：由 activateDepth（首次含 mesh 帧）调用，非 3D 窗口恒不建。
 // 0.2.10 SDF 裁剪后无 stencil：D24S8 全屏附件退役为 D16_UNORM 纯 depth
 // （4B→2B/px，1920×1200 省 4.6M），仅 mesh 3D 消费。无持久颜色画布：
 // 主色即各 SC image（直渲 swapchain）。帧首每帧显式清一次（跨帧不承载
 // 内容），玻璃中断/恢复靠 pass LOAD 保留帧内值。
-// 格式探测：D16 → D32 → D24S8（首个支持 depth attachment 用途者）
+// 格式探测已前移至 createRenderPass（depth 变体 pass 在 init 即建），此处
+// 沿用 depthFormat_。
 // ================================================================
 bool VulkanContext::createDepthImage() {
     VkExtent2D ext = swapchainExtent_;
-
-    // ── 格式探测：D16 → D32 → D24S8（首个支持 depth attachment 用途者）──
-    const VkFormat candidates[] = {VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT};
-    depthFormat_ = VK_FORMAT_D16_UNORM;
-    for (auto fmt : candidates) {
-        VkImageFormatProperties p{};
-        if (vkGetPhysicalDeviceImageFormatProperties(vkPhysicalDevice_, fmt, VK_IMAGE_TYPE_2D,
-                                                     VK_IMAGE_TILING_OPTIMAL,
-                                                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, &p) == VK_SUCCESS) {
-            depthFormat_ = fmt;
-            break;
-        }
-    }
 
     // ── Depth 附件（1x，单份）──
     // TRANSFER_DST：beginFrame 帧首显式清需要（pass 内 LOAD 保留，
@@ -1145,6 +1179,9 @@ VkCommandPool VulkanContext::commandPool() const {
 }
 VkRenderPass VulkanContext::renderPass() const {
     return renderPass_;
+}
+VkRenderPass VulkanContext::activeRenderPass() const {
+    return depthEnabled_ ? renderPass_ : renderPassPlain_;
 }
 VkPhysicalDevice VulkanContext::physicalDevice() const {
     return vkPhysicalDevice_;
@@ -1237,9 +1274,9 @@ void VulkanContext::endRenderPass() {
 
 void VulkanContext::beginMainRenderPass() {
     // 恢复主 pass（玻璃中断后）：TRANSFER_SRC→COLOR barrier + LOAD_OP_LOAD
-    // 保留主图（当前 SC 图）与模板；stencil 布局未动（D24S8 attachment 仍在
-    // DEPTH_STENCIL_ATTACHMENT，跨中断保留）。renderArea 全屏：玻璃帧低频，
-    // LOAD 全屏语义与旧画布方案一致，增量收益由 scissor 保证
+    // 保留主图（当前 SC 图）；depth 激活时 pass LOAD 保留深度（布局未动，
+    // 仍在 DEPTH_STENCIL_ATTACHMENT，跨中断保留）。renderArea 全屏：玻璃帧
+    // 低频，LOAD 全屏语义与旧画布方案一致，增量收益由 scissor 保证
     VkCommandBuffer cb = commandBuffers_[frameIndex_];
     VkImageMemoryBarrier bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;    // endRenderPass 后的实际布局
@@ -1253,19 +1290,17 @@ void VulkanContext::beginMainRenderPass() {
                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &bar);
     swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rp.renderPass = renderPass_;
+    rp.renderPass = depthEnabled_ ? renderPass_ : renderPassPlain_;
     rp.framebuffer = scFramebuffers_[currentImageIndex_];
     rp.renderArea = {{0, 0}, swapchainExtent_};
     VkClearValue cvs[2];
     cvs[0].color = {{0,0,0,0}};    // LOAD_OP_LOAD 下不生效，占位
     cvs[1].depthStencil = {1.0f, 0};
-    rp.clearValueCount = 2; rp.pClearValues = cvs;
+    rp.clearValueCount = depthEnabled_ ? 2 : 1;
+    rp.pClearValues = cvs;
     vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
     VkViewport vp{0,0,(float)swapchainExtent_.width,(float)swapchainExtent_.height,0,1};
     vkCmdSetViewport(cb, 0, 1, &vp);
     VkRect2D sc{{0,0}, swapchainExtent_};
     vkCmdSetScissor(cb, 0, 1, &sc);
-    vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
-    vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, 0x00);
-    vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, 0x00);
 }
