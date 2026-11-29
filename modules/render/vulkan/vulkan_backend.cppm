@@ -47,7 +47,8 @@ public:
     bool initialize(void *nativeHandle) override;
     void shutdown() override;
     bool resize(int width, int height) override;
-    bool beginFrame(const Rect &dirtyRect) override;
+    bool beginFrame(const Rect &dirtyRectPhysical, const Rect &dirtyRectLogical, Rect &outDrawablePhysical,
+                    Rect &outDrawableLogical) override;
     void endFrame() override;
     bool present() override;
 

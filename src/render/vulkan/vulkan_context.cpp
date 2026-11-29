@@ -57,11 +57,7 @@ VulkanContext::~VulkanContext() {
 void VulkanContext::shutdown() {
     if (vkDevice_ == VK_NULL_HANDLE) return;
     vkDeviceWaitIdle(vkDevice_);
-    destroyCanvas();
-    if (canvasFramebuffer_) {
-        vkDestroyFramebuffer(vkDevice_, canvasFramebuffer_, nullptr);
-        canvasFramebuffer_ = VK_NULL_HANDLE;
-    }
+    destroyCanvas();    // scFramebuffers_ + stencil（SC 图归 swapchain，随链销毁）
     for (auto &s : imageAvailableSemaphores_)
         if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
     imageAvailableSemaphores_.clear();
@@ -152,19 +148,19 @@ bool VulkanContext::initialize(void *nativeHandle) {
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t5).count());
 
     auto t6 = std::chrono::steady_clock::now();
-    if (!createCanvasImage()) {
+    if (!createStencilImage()) {
         shutdown();
         return false;
     }
-    Log::info("[startup] ctx.createCanvasImage = {} ms",
+    Log::info("[startup] ctx.createStencilImage = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t6).count());
 
     auto t7 = std::chrono::steady_clock::now();
-    if (!createCanvasFramebuffer()) {
+    if (!createScFramebuffers()) {
         shutdown();
         return false;
     }
-    Log::info("[startup] ctx.createCanvasFramebuffer = {} ms",
+    Log::info("[startup] ctx.createScFramebuffers = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t7).count());
 
     auto t8 = std::chrono::steady_clock::now();
@@ -238,6 +234,7 @@ bool VulkanContext::resize(int w, int h) {
     swapchainImageViews_.clear();
     swapchainImages_.clear();
     accumulatedDirtyRects_.clear();
+    accumulatedDamageLogical_.clear();    // 新链各图内容失效，双域账本一并重置
     swapchainImageLayouts_.clear();
 
     if (!createSwapchain(oldSwapchain)) {
@@ -252,19 +249,20 @@ bool VulkanContext::resize(int w, int h) {
     // 新链已建立，安全销毁旧链
     if (oldSwapchain != VK_NULL_HANDLE) { vkDestroySwapchainKHR(vkDevice_, oldSwapchain, nullptr); }
 
-    if (!createCanvasImage() || !createCanvasFramebuffer()) {
-        Log::error("resize: canvas recreation failed ({}x{})", targetW, targetH, std::source_location::current());
-        // 画布缺失新链同样不可呈现——释放进"无 swapchain"恢复态（beginFrame
-        // 帧首重试，画布残件由下次 resize 的 destroyCanvas 清理）
+    if (!createStencilImage() || !createScFramebuffers()) {
+        Log::error("resize: sc framebuffer recreation failed ({}x{})", targetW, targetH,
+                   std::source_location::current());
+        // stencil/帧缓冲缺失新链同样不可呈现——释放进"无 swapchain"恢复态
+        // （beginFrame 帧首重试，残件由下次 resize 的 destroyCanvas 清理）
         cleanupSwapchain();
         return false;
     }
 
     currentImageIndex_ = 0;
     frameIndex_ = 0;
-    justRecreated_ = true;    // ← 下一成功帧强制全量重绘（canvas 已是 undefined/黑）
+    justRecreated_ = true;    // ← 下一成功帧强制全量重绘（新链各图 layout UNDEFINED，内容全部失效）
 
-    Log::info("resize: recreated swapchain+canvas {}x{} → {}x{} (event {}x{})", oldW, oldH, swapchainExtent_.width,
+    Log::info("resize: recreated swapchain+framebuffers {}x{} → {}x{} (event {}x{})", oldW, oldH, swapchainExtent_.width,
               swapchainExtent_.height, w, h, std::source_location::current());
     return true;
 }
@@ -446,10 +444,20 @@ bool VulkanContext::createLogicalDevice() {
     return true;
 }
 // ================================================================
-// beginFrame — 获取 swapchain + 开始 canvas render pass
-// 返回 FrameToken 或 nullopt（swapchain 不可用）
+// beginFrame — 获取 swapchain + 结转伤害账本 + 开主 pass（直渲当前 SC 图）
+// 返回 FrameToken（drawable=U 物理域 / drawableLogical=U 逻辑域）或
+// nullopt（swapchain 不可用）
+// 增量绘制核心：U = 本帧伤害 ∪ 当前图陈旧区 H_i；带外像素 = 该图上次呈现
+// 后未被动过的区域（内容没变过），旧像素即最新像素，不画即正确；带内用
+// 本帧保留式清单重放覆盖，画出来即最新状态。U 必须"实际重绘"而非只框住：
+// renderArea/scissor 用 U 物理域，回放剔除带用 U 逻辑域（FrameToken
+// drawableLogical 供 render_thread 传给 replay）——只框不画会让陈旧区
+// 永不修正（闪烁/残留根因）。三兜底升级全量：首用（layout UNDEFINED）/
+// justRecreated / U 面积>65% 屏幕——判定对象从旧拷贝方案的"拷贝区域"
+// 平移为"重放区域"。
 // ================================================================
-std::optional<FrameToken> VulkanContext::beginFrame() {
+std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysical,
+                                                    const Rect &frameDamageLogical) {
     // ── ⓪' swapchain 缺失（上次 resize 失败遗留）：先尝试重建——缺失态下
     //    每帧对 NULL 句柄 acquire 属非法调用（画面永久冻结且无法自愈）；
     //    surface 仍不可用（最小化等）则跳帧，下帧再试 ──
@@ -561,26 +569,61 @@ std::optional<FrameToken> VulkanContext::beginFrame() {
     // （VulkanBackend::prePassRecord），语义与原 beginFrame 内调用一致。
     if (prePassHook_) prePassHook_(commandBuffers_[frameIndex_]);
 
-    // ── ④ 开始 canvas render pass（LOAD_OP_LOAD，全屏 renderArea）──
+    // ── ④ 伤害账本结转 + 可画域计算（增量绘制核心，无持久画布）──
+    // U 双域 = 本帧伤害 ∪ 当前图陈旧区 H_i（像素对齐取整）；三兜底升级全量。
+    // 当前图账本不在此时清零——present 成功后才清（present 失败重试时 H_i
+    // 未消费，重试帧 U 不缩水，幂等）；其余图并入本帧伤害（union 幂等）
+    const bool firstUse = swapchainImageLayouts_[currentImageIndex_] == VK_IMAGE_LAYOUT_UNDEFINED;
+    auto [U, ULogical] = resolveFrameDamage(frameDamagePhysical, frameDamageLogical);
+    const double screenArea = static_cast<double>(swapchainExtent_.width) * swapchainExtent_.height;
+    if (firstUse || justRecreated_ || (U.width * U.height) > screenArea * 0.65) {
+        U = Rect{0.0f, 0.0f, static_cast<float>(swapchainExtent_.width), static_cast<float>(swapchainExtent_.height)};
+        ULogical = U;    // 双域同步全量（逻辑域与清单 bounds 同系）
+    }
+    justRecreated_ = false;    // 兜底已消费（原 consumeJustRecreated 语义并入）
+
+    // ── ④' 主图布局就位：tracked → COLOR_ATTACHMENT（与 pass initialLayout 对齐）──
+    // 首用 UNDEFINED（内容弃用，全量兜底已覆盖）/ 上帧呈现后 PRESENT_SRC，均需
+    // 显式转换；pass 结束 finalLayout 自动回 PRESENT_SRC（endFrame 记账）。
+    // UNDEFINED 按规范要求 TOP_OF_PIPE 源阶段
+    {
+        VkImageMemoryBarrier toColor{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        toColor.srcAccessMask = 0;
+        toColor.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        toColor.oldLayout = swapchainImageLayouts_[currentImageIndex_];
+        toColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        toColor.srcQueueFamilyIndex = toColor.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toColor.image = swapchainImages_[currentImageIndex_];
+        toColor.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(commandBuffers_[frameIndex_], VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &toColor);
+        swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    }
+
+    // ── ⑤ 主 pass：直渲当前 SC image（framebuffer=当前图，renderArea=U）──
+    // LOAD_OP_LOAD 保留带外历史像素（增量正确性根基）；renderArea 收口到 U
+    // 免 tile GPU 全屏 on-tile load（renderArea 外 load/store 不触碰，规范保证）
     VkRenderPassBeginInfo rpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rpInfo.renderPass = renderPass_;
-    rpInfo.framebuffer = canvasFramebuffer_;
-    rpInfo.renderArea = {{0, 0}, swapchainExtent_};
+    rpInfo.framebuffer = scFramebuffers_[currentImageIndex_];
+    rpInfo.renderArea = {{static_cast<std::int32_t>(U.x), static_cast<std::int32_t>(U.y)},
+                         {static_cast<std::uint32_t>(U.width), static_cast<std::uint32_t>(U.height)}};
     VkClearValue cvs[2];
-    cvs[0].color = {{0.96f, 0.96f, 0.96f, 1.0f}};
+    cvs[0].color = {{0.96f, 0.96f, 0.96f, 1.0f}};    // LOAD_OP_LOAD 下不生效，占位防驱动告警
     cvs[1].depthStencil = {1.0f, 0};
     rpInfo.clearValueCount = 2;
     rpInfo.pClearValues = cvs;
     vkCmdBeginRenderPass(commandBuffers_[frameIndex_], &rpInfo, VK_SUBPASS_CONTENTS_INLINE);
 
-    // ── ⑤ Viewport / Scissor 默认全屏 ──
+    // ── ⑥ Viewport 全屏 / Scissor = U（回放绘制被硬件限制在可画域内）──
     VkViewport vp{0,    0,   static_cast<float>(swapchainExtent_.width), static_cast<float>(swapchainExtent_.height),
                   0.0f, 1.0f};
     vkCmdSetViewport(commandBuffers_[frameIndex_], 0, 1, &vp);
-    VkRect2D sc{{0, 0}, swapchainExtent_};
+    VkRect2D sc{{static_cast<std::int32_t>(U.x), static_cast<std::int32_t>(U.y)},
+                {static_cast<std::uint32_t>(U.width), static_cast<std::uint32_t>(U.height)}};
     vkCmdSetScissor(commandBuffers_[frameIndex_], 0, 1, &sc);
 
-    // ── ⑥ Stencil 初始状态 ──
+    // ── ⑦ Stencil 初始状态 ──
     vkCmdSetStencilReference(commandBuffers_[frameIndex_], VK_STENCIL_FACE_FRONT_AND_BACK, 0);
     vkCmdSetStencilCompareMask(commandBuffers_[frameIndex_], VK_STENCIL_FACE_FRONT_AND_BACK, 0x00);
     vkCmdSetStencilWriteMask(commandBuffers_[frameIndex_], VK_STENCIL_FACE_FRONT_AND_BACK, 0x00);
@@ -590,153 +633,21 @@ std::optional<FrameToken> VulkanContext::beginFrame() {
         .extent = swapchainExtent_,
         .vertexBuffer = vertexBuffer_,
         .indexBuffer = indexBuffer_,
+        .drawable = U,
+        .drawableLogical = ULogical,
     };
 }
 // ================================================================
-// endFrame — 结束 render pass + blit canvas → swapchain + barrier
+// endFrame — 结束 render pass（finalLayout=PRESENT_SRC_KHR 自动达呈现布局）
+// 无持久画布后不再有 canvas→SC 拷贝段：正常帧零手动 barrier、零拷贝带宽；
+// 伤害账本已在 beginFrame 结转（resolveFrameDamage），present 直接提交
 // ================================================================
 void VulkanContext::endFrame() {
-    VkCommandBuffer cb = commandBuffers_[frameIndex_];
-    vkCmdEndRenderPass(cb);
-
-    // ── ① canvas 执行屏障（同 layout，不同 access）──
-    VkImageMemoryBarrier canvasPreBar{};
-    canvasPreBar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    canvasPreBar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    canvasPreBar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    canvasPreBar.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    canvasPreBar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    canvasPreBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    canvasPreBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    canvasPreBar.image = canvasImage_;
-    canvasPreBar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
-                         nullptr, 0, nullptr, 1, &canvasPreBar);
-
-    // ── ② swapchain 布局转换（满足 UNDEFINED 需要 TOP_OF_PIPE 的规范要求）──
-    VkImageMemoryBarrier swPreBar{};
-    swPreBar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    swPreBar.srcAccessMask = 0;
-    swPreBar.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    swPreBar.oldLayout = swapchainImageLayouts_[currentImageIndex_];
-    swPreBar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    swPreBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    swPreBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    swPreBar.image = swapchainImages_[currentImageIndex_];
-    swPreBar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(cb,
-                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,    // ← 规范要求
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &swPreBar);
-
-    // ────────────────────────────────────────────────
-    // ① 获取当前 SC image 的累积脏区
-    // ────────────────────────────────────────────────
-    Rect &accumulated = accumulatedDirtyRects_[currentImageIndex_];
-
-    // ────────────────────────────────────────────────
-    // ② 首帧判定: SC image layout 为 UNDEFINED 时
-    //    说明此 image 从未被拷贝过,其内容不可用,必须全量拷贝
-    //    对应场景: 程序启动后首次使用该 SC image、
-    //             resize 后新 swapchain 的 image
-    // ────────────────────────────────────────────────
-    bool firstUse = (swapchainImageLayouts_[currentImageIndex_] == VK_IMAGE_LAYOUT_UNDEFINED);
-
-    // ────────────────────────────────────────────────
-    // ③ 全量拷贝条件:
-    //     a) firstUse    — SC image 从未初始化,内容无效
-    //     b) acc 为空    — 累积脏区为空(理论上不会发生,
-    //                      但作为防御)
-    // ────────────────────────────────────────────────
-    bool fullCopy = firstUse || accumulated.isEmpty();
-
-    // ────────────────────────────────────────────────
-    // ④ 回退阈值: 累积脏区面积超过屏幕 65% → 全量
-    //    原理: 多帧脏区并集膨胀到接近全屏时,部分拷贝的
-    //           DMA 开销 ≈ 全量,且全量驱动优化更好
-    // ────────────────────────────────────────────────
-    if (!fullCopy) {
-        double accArea = accumulated.width * accumulated.height;
-        double screenArea = (double)swapchainExtent_.width * swapchainExtent_.height;
-        if (accArea > screenArea * 0.65) { fullCopy = true; }
-    }
-
-    // ────────────────────────────────────────────────
-    // ⑤ 默认: 全量拷贝参数(覆盖整个 Canvas/Swapchain)
-    // ────────────────────────────────────────────────
-    std::uint32_t sx = 0, sy = 0;
-    std::uint32_t sw = swapchainExtent_.width;
-    std::uint32_t sh = swapchainExtent_.height;
-
-    // ────────────────────────────────────────────────
-    // ⑥ 增量拷贝: 从累积脏区提取拷贝子区域
-    //    sx,sy = 脏区左上角(限制在屏幕范围内)
-    //    sw,sh = 脏区宽高(裁剪到不超过屏幕边界)
-    //    → vkCmdCopyImage 只传输这个子区域的像素
-    // ────────────────────────────────────────────────
-    if (!fullCopy) {
-        sx = (std::uint32_t)std::max(0.0f, accumulated.x);
-        sy = (std::uint32_t)std::max(0.0f, accumulated.y);
-        sw = std::min((std::uint32_t)accumulated.width, swapchainExtent_.width - sx);
-        sh = std::min((std::uint32_t)accumulated.height, swapchainExtent_.height - sy);
-        sw = std::max(1u, sw);    // Vulkan 禁止 0 尺寸 extent
-        sh = std::max(1u, sh);
-    }
-
-    Log::info("[Ctx] copy firstUse={} fullCopy={} acc=({:.0f},{:.0f},{:.0f},{:.0f}) region=({},{},{},{})", firstUse,
-              fullCopy, accumulated.x, accumulated.y, accumulated.width, accumulated.height, sx, sy, sw, sh);
-
-    // ────────────────────────────────────────────────
-    // ⑦ 构建 VkImageCopy 结构
-    //    srcOffset/dstOffset 相同 → 逐像素对齐拷贝
-    //    extent = 全屏 或 累积脏区子区域
-    // ────────────────────────────────────────────────
-    VkImageCopy copyRegion{};
-    copyRegion.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copyRegion.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copyRegion.srcOffset = {(std::int32_t)sx, (std::int32_t)sy, 0};
-    copyRegion.dstOffset = {(std::int32_t)sx, (std::int32_t)sy, 0};
-    copyRegion.extent = {sw, sh, 1};
-
-    // ────────────────────────────────────────────────
-    // ⑧ 执行拷贝
-    // ────────────────────────────────────────────────
-    vkCmdCopyImage(cb, canvasImage_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swapchainImages_[currentImageIndex_],
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copyRegion);
-
-    // ────────────────────────────────────────────────
-    // ⑨ 重置当前 SC image 的累积脏区
-    //    此 image 已同步到 Canvas 最新状态,
-    //    下次它再被选中时从零开始累积
-    // ────────────────────────────────────────────────
-    accumulated = {};
-
-    // ── 合并 barrier: canvas(TRANSFER_SRC→COLOR) + swapchain(TRANSFER_DST→PRESENT_SRC) ──
-    VkImageMemoryBarrier postBarriers[2]{};
-    postBarriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    postBarriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    postBarriers[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    postBarriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    postBarriers[0].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    postBarriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    postBarriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    postBarriers[0].image = canvasImage_;
-    postBarriers[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-    postBarriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    postBarriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    postBarriers[1].dstAccessMask = 0;
-    postBarriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    postBarriers[1].newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    postBarriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    postBarriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    postBarriers[1].image = swapchainImages_[currentImageIndex_];
-    postBarriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0,
-                         nullptr, 0, nullptr, 2, postBarriers);
+    vkCmdEndRenderPass(commandBuffers_[frameIndex_]);
+    // pass finalLayout 已把颜色附件转到 PRESENT_SRC——记账供下帧 beginFrame
+    // 的布局就位 barrier（PRESENT→COLOR）与首用判定（UNDEFINED）使用
     swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    vkEndCommandBuffer(cb);
+    vkEndCommandBuffer(commandBuffers_[frameIndex_]);
 }
 
 // ================================================================
@@ -794,7 +705,15 @@ bool VulkanContext::present() {
     if (presentResult == VK_SUBOPTIMAL_KHR) { suboptimalPending_ = true; }
 
     frameIndex_ = (frameIndex_ + 1) % MAX_FRAMES_IN_FLIGHT;
-    return presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR;
+    const bool ok = presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR;
+    if (ok) {
+        // 呈现成功：本图 U 区已上屏，陈旧账清零（物理+逻辑双域）。账本在此清
+        // 而非 beginFrame——present 失败重试时 H_i 未消费，重试帧 U 不缩水
+        // （幂等），丢帧后该图下次 acquire 仍会重放陈旧区自愈
+        accumulatedDirtyRects_[currentImageIndex_] = {};
+        accumulatedDamageLogical_[currentImageIndex_] = {};
+    }
+    return ok;
 }
 // ======================================================================
 // 交换链
@@ -844,7 +763,8 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
     sci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     sci.imageExtent = swapchainExtent_;
     sci.imageArrayLayers = 1;
-    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT;    // 玻璃捕获源=当前 SC 图（直渲 swapchain，无离屏画布）
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform = caps.currentTransform;
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -857,6 +777,7 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
     swapchainImages_.resize(n);
 
     accumulatedDirtyRects_.resize(n);
+    accumulatedDamageLogical_.resize(n);
     swapchainImageLayouts_.resize(n, VK_IMAGE_LAYOUT_UNDEFINED);
 
     vkGetSwapchainImagesKHR(vkDevice_, swapchain_, &n, swapchainImages_.data());
@@ -884,13 +805,18 @@ void VulkanContext::cleanupSwapchain() {
     swapchainImages_.clear();
 
     accumulatedDirtyRects_.clear();
+    accumulatedDamageLogical_.clear();
     swapchainImageLayouts_.clear();
 }
 // ================================================================
-// RenderPass — Canvas 颜色（1x, LOAD_OP_LOAD）+ DepthStencil（1x, LOAD）
-// DepthStencil 用 LOAD + ATTACHMENT initialLayout：液态玻璃帧中途中断/恢复主
-// pass 时模板内容不丢（stencil 裁剪内玻璃可见）。每帧开头由 beginFrame
-// 显式 vkCmdClearDepthStencilImage 清一次（depth=1, stencil=0）。
+// RenderPass — 主色附件（SC image, 1x, LOAD_OP_LOAD, finalLayout=PRESENT_SRC）
+// + DepthStencil（1x, LOAD）
+// 无持久画布：颜色附件即被 acquire 的 SC image，pass 结束自动达 present
+// 布局（正常帧零手动 barrier）；LOAD_OP_LOAD 保留直渲增量所需的历史内容
+// （带外旧像素即最新像素）。DepthStencil 用 LOAD + ATTACHMENT initialLayout：
+// 液态玻璃帧中途中断/恢复主 pass 时模板内容不丢（stencil 裁剪内玻璃可见）。
+// 每帧开头由 beginFrame 显式 vkCmdClearDepthStencilImage 清一次
+// （depth=1, stencil=0），跨帧无需保留。
 // ================================================================
 bool VulkanContext::createRenderPass() {
     VkAttachmentDescription colorAtt{};
@@ -901,7 +827,7 @@ bool VulkanContext::createRenderPass() {
     colorAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     colorAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     colorAtt.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    colorAtt.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    colorAtt.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;    // pass 结束直达 present（无 canvas→SC 拷贝段）
 
     VkAttachmentDescription stencilAtt{};
     stencilAtt.format = VK_FORMAT_D24_UNORM_S8_UINT;
@@ -930,18 +856,31 @@ bool VulkanContext::createRenderPass() {
     return vkCreateRenderPass(vkDevice_, &rpInfo, nullptr, &renderPass_) == VK_SUCCESS;
 }
 // ================================================================
-// createCanvasFramebuffer — 单份持久 canvas
+// createScFramebuffers — 每张 SC image 一个 framebuffer（直渲 swapchain，
+// 无持久画布）；颜色附件各绑各的 view，stencil 附件共享单份 view
+// （帧首显式清一次，跨帧不承载内容）。随 swapchain 生命周期重建。
 // ================================================================
-bool VulkanContext::createCanvasFramebuffer() {
-    VkImageView atts[] = {canvasView_, canvasStencilView_};
-    VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    fb.renderPass = renderPass_;
-    fb.attachmentCount = 2;
-    fb.pAttachments = atts;
-    fb.width = swapchainExtent_.width;
-    fb.height = swapchainExtent_.height;
-    fb.layers = 1;
-    return vkCreateFramebuffer(vkDevice_, &fb, nullptr, &canvasFramebuffer_) == VK_SUCCESS;
+bool VulkanContext::createScFramebuffers() {
+    scFramebuffers_.resize(swapchainImageViews_.size());
+    for (std::size_t i = 0; i < swapchainImageViews_.size(); i++) {
+        VkImageView atts[] = {swapchainImageViews_[i], canvasStencilView_};
+        VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fb.renderPass = renderPass_;
+        fb.attachmentCount = 2;
+        fb.pAttachments = atts;
+        fb.width = swapchainExtent_.width;
+        fb.height = swapchainExtent_.height;
+        fb.layers = 1;
+        if (vkCreateFramebuffer(vkDevice_, &fb, nullptr, &scFramebuffers_[i]) != VK_SUCCESS) {
+            // 失败即清全部已建项，防半成品残留（resize 进入"无链"恢复态重试）
+            for (std::size_t j = 0; j <= i; j++) {
+                if (scFramebuffers_[j]) vkDestroyFramebuffer(vkDevice_, scFramebuffers_[j], nullptr);
+            }
+            scFramebuffers_.clear();
+            return false;
+        }
+    }
+    return true;
 }
 // ================================================================
 // 顶点 / 索引缓冲
@@ -1102,37 +1041,12 @@ VkShaderModule VulkanContext::createShaderModule(VkDevice device, const std::uin
     return mod;
 }
 // ================================================================
-// createCanvasImage — 创建持久画布 + Stencil（单份，不随 swapchain 轮转）
+// createStencilImage — Stencil 附件（D24S8, 1x, 单份，不随 swapchain 轮转）
+// 无持久颜色画布：主色即各 SC image（直渲 swapchain），此处只建模板。
+// 帧首每帧显式清一次（跨帧不承载内容），玻璃中断/恢复靠 pass LOAD 保留帧内值
 // ================================================================
-bool VulkanContext::createCanvasImage() {
+bool VulkanContext::createStencilImage() {
     VkExtent2D ext = swapchainExtent_;
-
-    // ── 颜色画布（COLOR_ATTACHMENT | TRANSFER_SRC | TRANSFER_DST）──
-    VkImageCreateInfo imgInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    imgInfo.imageType = VK_IMAGE_TYPE_2D;
-    imgInfo.format = swapchainFormat_;
-    imgInfo.extent = {ext.width, ext.height, 1};
-    imgInfo.mipLevels = 1;
-    imgInfo.arrayLayers = 1;
-    imgInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    imgInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    imgInfo.usage =
-        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(vkDevice_, &imgInfo, nullptr, &canvasImage_) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr;
-    vkGetImageMemoryRequirements(vkDevice_, canvasImage_, &mr);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size,
-                            findMemoryType(vkPhysicalDevice_, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    if (vkAllocateMemory(vkDevice_, &ai, nullptr, &canvasMemory_) != VK_SUCCESS) return false;
-    // 绑定失败后续渲染/拷贝对非法句柄操作——按画布创建失败收场（resize 转"无链"恢复态）
-    if (vkBindImageMemory(vkDevice_, canvasImage_, canvasMemory_, 0) != VK_SUCCESS) return false;
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = canvasImage_;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = swapchainFormat_;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(vkDevice_, &vi, nullptr, &canvasView_) != VK_SUCCESS) return false;
 
     // ── Stencil 附件（D24S8, 1x, 单份）──
     // TRANSFER_DST：beginFrame 帧首 vkCmdClearDepthStencilImage 需要（pass 内 LOAD 保留，
@@ -1162,34 +1076,9 @@ bool VulkanContext::createCanvasImage() {
     sView.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
     if (vkCreateImageView(vkDevice_, &sView, nullptr, &canvasStencilView_) != VK_SUCCESS) return false;
 
-    // ── 首帧初始化：vkCmdClearColorImage 清除 canvas ──
+    // ── 初始化 Stencil Image 布局（UNDEFINED→ATTACHMENT；颜色画布已不存在，
+    //    SC 图首用帧由全量兜底重放负责内容）──
     runOneOff(vkDevice_, commandPool_, vkQueue_, [this](VkCommandBuffer initCb) {
-        VkImageMemoryBarrier bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        bar.srcAccessMask = 0;
-        bar.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        bar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        bar.image = canvasImage_;
-        bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdPipelineBarrier(initCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
-                             0, nullptr, 1, &bar);
-
-        VkClearColorValue clearColor{};
-        clearColor.float32[0] = 0.96f;
-        clearColor.float32[1] = 0.96f;
-        clearColor.float32[2] = 0.96f;
-        clearColor.float32[3] = 1.0f;
-        VkImageSubresourceRange clearRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(initCb, canvasImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clearColor, 1, &clearRange);
-
-        bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        bar.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        bar.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        vkCmdPipelineBarrier(initCb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-                             0, nullptr, 0, nullptr, 1, &bar);
-
-        // 初始化 Stencil Image 布局
         VkImageMemoryBarrier stencilBar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         stencilBar.srcAccessMask = 0;
         stencilBar.dstAccessMask =
@@ -1209,10 +1098,12 @@ bool VulkanContext::createCanvasImage() {
 // destroyCanvas
 // ================================================================
 void VulkanContext::destroyCanvas() {
-    if (canvasFramebuffer_) {
-        vkDestroyFramebuffer(vkDevice_, canvasFramebuffer_, nullptr);
-        canvasFramebuffer_ = VK_NULL_HANDLE;
+    // framebuffer 引用 SC image view 与 stencil view，须先于两者销毁
+    // （直渲 swapchain：此处只销毁每图帧缓冲 + stencil，SC 图归 swapchain 管）
+    for (auto fb : scFramebuffers_) {
+        if (fb) vkDestroyFramebuffer(vkDevice_, fb, nullptr);
     }
+    scFramebuffers_.clear();
     if (canvasStencilView_) {
         vkDestroyImageView(vkDevice_, canvasStencilView_, nullptr);
         canvasStencilView_ = VK_NULL_HANDLE;
@@ -1224,18 +1115,6 @@ void VulkanContext::destroyCanvas() {
     if (canvasStencilMemory_) {
         vkFreeMemory(vkDevice_, canvasStencilMemory_, nullptr);
         canvasStencilMemory_ = VK_NULL_HANDLE;
-    }
-    if (canvasView_) {
-        vkDestroyImageView(vkDevice_, canvasView_, nullptr);
-        canvasView_ = VK_NULL_HANDLE;
-    }
-    if (canvasImage_) {
-        vkDestroyImage(vkDevice_, canvasImage_, nullptr);
-        canvasImage_ = VK_NULL_HANDLE;
-    }
-    if (canvasMemory_) {
-        vkFreeMemory(vkDevice_, canvasMemory_, nullptr);
-        canvasMemory_ = VK_NULL_HANDLE;
     }
 }
 // ── accessor 实现 ──
@@ -1264,36 +1143,105 @@ VkBuffer VulkanContext::indexBuffer() const {
     return indexBuffer_;
 }
 
-void VulkanContext::accumulateDirtyRect(const Rect &dirtyRect) {
-    double dw = std::ceil(dirtyRect.width);
-    double dh = std::ceil(dirtyRect.height);
-    Rect r{std::max(0.0f, (float)dirtyRect.x), std::max(0.0f, (float)dirtyRect.y), std::max(1.0f, (float)dw),
-           std::max(1.0f, (float)dh)};
-    for (auto &acc : accumulatedDirtyRects_) { acc = acc.isEmpty() ? r : acc.unionRect(r); }
+// ================================================================
+// resolveFrameDamage — 伤害账本结转 + 本帧可画域计算（无持久画布核心）
+//
+// 语义（直渲 swapchain 增量正确性根基）：
+//   H_i = accumulatedDirtyRects_[i] = 该图自上次呈现以来内容发生变化的并集
+//   （陈旧区地图，物理+逻辑双域）。U = 本帧伤害 ∪ H_acquired：U 外像素 =
+//   该图上次呈现后从未被任何帧伤害触及（没变过），旧像素即最新像素，不画
+//   即正确；U 内陈旧，本帧保留式清单重放覆盖（剔除带必须用 U 逻辑域），
+//   画出来即最新状态。
+// 结转：其余图并入本帧伤害（它们未被刷新，陈旧度增长；union 幂等，present
+// 失败重试安全）。当前图不清账——present 成功后清（此刻 U 内已上屏），
+// 重试帧 H_i 保持原样 → U 不缩水 → 陈旧区仍被重放。
+// 取整：floor/ceil 像素对齐（原 VulkanBackend::beginFrame 逻辑移入，
+// renderArea/scissor 与账本同源同矩形）。
+// ================================================================
+std::pair<Rect, Rect> VulkanContext::resolveFrameDamage(const Rect &frameDamagePhysical,
+                                                        const Rect &frameDamageLogical) {
+    // 本帧伤害像素对齐（物理域，≥1px 防 0 尺寸 scissor）
+    const double dw = std::ceil(frameDamagePhysical.x + frameDamagePhysical.width);
+    const double dh = std::ceil(frameDamagePhysical.y + frameDamagePhysical.height);
+    Rect frame{std::max(0.0f, static_cast<float>(std::floor(frameDamagePhysical.x))),
+               std::max(0.0f, static_cast<float>(std::floor(frameDamagePhysical.y))),
+               std::max(1.0f, static_cast<float>(dw - std::floor(frameDamagePhysical.x))),
+               std::max(1.0f, static_cast<float>(dh - std::floor(frameDamagePhysical.y)))};
+    // 逻辑域伤害只做界内裁剪（与清单 bounds 同系，不取整——剔除带判交用）
+    Rect frameLogical = frameDamageLogical;
+    frameLogical.x = std::max(0.0f, frameLogical.x);
+    frameLogical.y = std::max(0.0f, frameLogical.y);
+    frameLogical.width = std::min(frameLogical.width, swapchainExtent_.width - frameLogical.x);
+    frameLogical.height = std::min(frameLogical.height, swapchainExtent_.height - frameLogical.y);
+
+    // U = 本帧伤害 ∪ 当前图陈旧区 H_i（双域并集，物理域裁剪到屏内）
+    Rect &acquiredPhys = accumulatedDirtyRects_[currentImageIndex_];
+    Rect &acquiredLog = accumulatedDamageLogical_[currentImageIndex_];
+    Rect U = acquiredPhys.isEmpty() ? frame : frame.unionRect(acquiredPhys);
+    U.x = std::max(0.0f, U.x);
+    U.y = std::max(0.0f, U.y);
+    U.width = std::min(U.width, swapchainExtent_.width - U.x);
+    U.height = std::min(U.height, swapchainExtent_.height - U.y);
+    U.width = std::max(1.0f, U.width);
+    U.height = std::max(1.0f, U.height);
+    Rect ULogical = acquiredLog.isEmpty() ? frameLogical : frameLogical.unionRect(acquiredLog);
+    ULogical.x = std::max(0.0f, ULogical.x);
+    ULogical.y = std::max(0.0f, ULogical.y);
+    ULogical.width = std::min(ULogical.width, swapchainExtent_.width - ULogical.x);
+    ULogical.height = std::min(ULogical.height, swapchainExtent_.height - ULogical.y);
+
+    // 结转账本：其余图并入本帧伤害（玻璃扩带后）；当前图不动（present 成功后清）
+    for (std::size_t i = 0; i < accumulatedDirtyRects_.size(); i++) {
+        if (i == currentImageIndex_) continue;
+        auto &accPhys = accumulatedDirtyRects_[i];
+        auto &accLog = accumulatedDamageLogical_[i];
+        accPhys = accPhys.isEmpty() ? frame : accPhys.unionRect(frame);
+        accLog = accLog.isEmpty() ? frameLogical : accLog.unionRect(frameLogical);
+    }
+    return {U, ULogical};
 }
 
 void VulkanContext::endRenderPass() {
+    // pass finalLayout 自动达 PRESENT_SRC——玻璃捕获需 TRANSFER_SRC 布局，
+    // 此处补转换并记账（PRESENT_SRC 不可作拷贝源，规范约束）
     vkCmdEndRenderPass(commandBuffers_[frameIndex_]);
+    VkCommandBuffer cb = commandBuffers_[frameIndex_];
+    VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    toSrc.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toSrc.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toSrc.srcQueueFamilyIndex = toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.image = swapchainImages_[currentImageIndex_];
+    toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
+                         nullptr, 0, nullptr, 1, &toSrc);
+    swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 }
 
 void VulkanContext::beginMainRenderPass() {
+    // 恢复主 pass（玻璃中断后）：TRANSFER_SRC→COLOR barrier + LOAD_OP_LOAD
+    // 保留主图（当前 SC 图）与模板；stencil 布局未动（D24S8 attachment 仍在
+    // DEPTH_STENCIL_ATTACHMENT，跨中断保留）。renderArea 全屏：玻璃帧低频，
+    // LOAD 全屏语义与旧画布方案一致，增量收益由 scissor 保证
     VkCommandBuffer cb = commandBuffers_[frameIndex_];
     VkImageMemoryBarrier bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;    // endRenderPass 后的实际布局
     bar.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     bar.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
     bar.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     bar.srcQueueFamilyIndex = bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    bar.image = canvasImage_;
+    bar.image = swapchainImages_[currentImageIndex_];    // 主图=当前 SC 图（无持久画布）
     bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &bar);
+    swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rp.renderPass = renderPass_;
-    rp.framebuffer = canvasFramebuffer_;
+    rp.framebuffer = scFramebuffers_[currentImageIndex_];
     rp.renderArea = {{0, 0}, swapchainExtent_};
     VkClearValue cvs[2];
-    cvs[0].color = {{0,0,0,0}};
+    cvs[0].color = {{0,0,0,0}};    // LOAD_OP_LOAD 下不生效，占位
     cvs[1].depthStencil = {1.0f, 0};
     rp.clearValueCount = 2; rp.pClearValues = cvs;
     vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);

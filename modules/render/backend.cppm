@@ -32,10 +32,18 @@ public:
     virtual bool resize(int width, int height) = 0;
 
     /**
-     * @brief 开始一帧渲染
-     * @param dirtyRect 脏区域 (物理像素坐标), 空=全屏
+     * @brief 开始一帧渲染（直渲 swapchain，无持久画布）
+     *
+     * 后端内部结转 per-image 伤害账本并计算本帧可画域
+     * U = 本帧伤害 ∪ 该 image 历史脏区（陈旧区必须实际重绘，不只是框住），
+     * renderArea/scissor = U 物理域；回放剔除须用 U 逻辑域（经出口返回）。
+     * @param dirtyRectPhysical 本帧伤害（物理像素，玻璃扩带后）
+     * @param dirtyRectLogical 本帧伤害（逻辑坐标，与清单 bounds 同系）
+     * @param outDrawablePhysical [out] 可画域 U 物理域
+     * @param outDrawableLogical [out] 可画域 U 逻辑域（回放剔除带）
      */
-    virtual bool beginFrame(const Rect &dirtyRect) = 0;
+    virtual bool beginFrame(const Rect &dirtyRectPhysical, const Rect &dirtyRectLogical,
+                            Rect &outDrawablePhysical, Rect &outDrawableLogical) = 0;
 
     /** @brief 结束一帧渲染 */
     virtual void endFrame() = 0;

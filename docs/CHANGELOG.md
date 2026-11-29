@@ -1,5 +1,24 @@
 # 更新日志
 
+# 0.2.9 — 2026-11-29
+### 性能
+- **渲染架构：删除持久离屏画布，主 pass 直渲 swapchain**——swapchain 每张
+  image 维护双域（物理/逻辑）伤害历史账本，帧可画域 U = 本帧伤害 ∪ 该图
+  历史脏区（首用/swapchain 重建/面积>65% 三兜底升级全量），
+  renderArea=scissor=U 物理域、清单回放剔除带=U 逻辑域；render pass
+  finalLayout 直达 PRESENT_SRC，canvas→SC 拷贝段整体删除。收益：每窗口省
+  一份全屏 RGBA 画布显存（1920×1200 约 9.2M，4K 约 33M）+ 增量帧像素流量
+  从"画+拷贝读写"约 3 份降为 1 份 + GPU 依赖链少一环；UI 线程保留式清单
+  录制与回放剔除机制不变。玻璃捕获源改为当前 SC 图（中断段补
+  PRESENT→TRANSFER_SRC 布局合法化 barrier），捕获/合成通路语义不变
+### 修复
+- **直渲初版增量重放带不含该 image 历史脏区**：scissor 已扩到 U 而回放
+  剔除带仍为本帧伤害，历史脏区被框住却无人重画——swapchain 三图轮转时
+  旧内容闪现/局部残留；剔除带改用 U 逻辑域（FrameToken 回传）后消除
+- **present 失败重试不幂等**：伤害账本原在 beginFrame 即清当前图，重试帧
+  重放范围缩水致陈旧区漏画；改为 present 成功后清零，重试范围不缩水、
+  丢帧后该图下次呈现自愈
+
 # 0.2.8 — 2026-11-27
 ### 构建
 - **Linux 编译护栏：两处无守卫的 windows.h**（`src/app/crash_reporter.cpp`、

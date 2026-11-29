@@ -124,30 +124,21 @@ void VulkanBackend::prePassRecord(VkCommandBuffer cb) {
 
 // ================================================================
 // beginFrame — 获取 FrameToken + 设置裁剪初始状态
+// ctx.beginFrame 内部已结转伤害账本并做全量兜底（首用/重建/65% 阈值），
+// 可画域 U 双域经 FrameToken 回传：物理域 scissor（ctx 已设，此处对齐
+// clip 可画域），逻辑域经出口交 render_thread 作回放剔除带——陈旧区 H_i
+// 必须在剔除带内实际重放，只框不画等于没修（闪烁/残留根因）
 // ================================================================
-bool VulkanBackend::beginFrame(const Rect &dirtyRect) {
-    auto token = ctx_.beginFrame();    // 内含帧首预处理钩子（prePassRecord）
+bool VulkanBackend::beginFrame(const Rect &dirtyRectPhysical, const Rect &dirtyRectLogical,
+                               Rect &outDrawablePhysical, Rect &outDrawableLogical) {
+    auto token = ctx_.beginFrame(dirtyRectPhysical, dirtyRectLogical);
     if (!token) return false;
     currentToken_ = std::move(token);
 
-    std::int32_t sx = std::max(0, static_cast<std::int32_t>(std::floor(dirtyRect.x)));
-    std::int32_t sy = std::max(0, static_cast<std::int32_t>(std::floor(dirtyRect.y)));
-    std::uint32_t sw =
-        std::max(1u, static_cast<std::uint32_t>(std::ceil(dirtyRect.x + dirtyRect.width) - std::floor(dirtyRect.x)));
-    std::uint32_t sh =
-        std::max(1u, static_cast<std::uint32_t>(std::ceil(dirtyRect.y + dirtyRect.height) - std::floor(dirtyRect.y)));
-
-    if (ctx_.consumeJustRecreated()) {
-        Log::info("beginFrame: swapchain recreated -> force full redraw {}x{}", currentToken_->extent.width,
-                  currentToken_->extent.height);
-        sx = 0;
-        sy = 0;
-        sw = currentToken_->extent.width;
-        sh = currentToken_->extent.height;
-    }
-
-    VkRect2D sc{{sx, sy}, {sw, sh}};
-    vkCmdSetScissor(currentToken_->commandBuffer, 0, 1, &sc);
+    // 可画域 U = FrameToken.drawable（物理像素，ctx 已取整/兜底；scissor 同值已设）
+    const Rect &U = currentToken_->drawable;
+    VkRect2D sc{{static_cast<std::int32_t>(U.x), static_cast<std::int32_t>(U.y)},
+                {static_cast<std::uint32_t>(U.width), static_cast<std::uint32_t>(U.height)}};
     clip_.beginFrame(currentToken_->extent, sc);
     // 以 ctx 帧槽分槽重置顶点写入（fence 等待周期与槽轮转同源，槽复用
     // 距 3 帧 = fence 距，CPU 重写不再与在飞帧 GPU 读竞争）
@@ -155,8 +146,8 @@ bool VulkanBackend::beginFrame(const Rect &dirtyRect) {
     triangle_.resetOffset(frameSlot);
     mesh_.resetOffset(frameSlot);
 
-    ctx_.accumulateDirtyRect(Rect{(float)sx, (float)sy, (float)sw, (float)sh});
-
+    outDrawablePhysical = currentToken_->drawable;
+    outDrawableLogical = currentToken_->drawableLogical;
     return true;
 }
 
@@ -356,11 +347,12 @@ void VulkanBackend::backdropBlur(const BackdropBlurCmd &cmd) {
         Rect{0, 0, static_cast<float>(currentToken_->extent.width), static_cast<float>(currentToken_->extent.height)});
     cap = Rect{std::round(cap.x), std::round(cap.y), std::round(cap.width), std::round(cap.height)};
     if (cap.isEmpty()) return;
-    // ① 中断主 pass（canvas → TRANSFER_SRC）
+    // ① 中断主 pass（当前 SC 图 → TRANSFER_SRC，endRenderPass 内补 PRESENT→TRANSFER barrier）
     ctx_.endRenderPass();
-    // ② 捕获 + 离屏模糊（capture→pingA→pingB）；σ 换算到屏幕 px 并封顶
+    // ② 捕获 + 离屏模糊（capture→pingA→pingB）；捕获源=当前 SC 图（直渲
+    // swapchain 无持久画布；中断段已 TRANSFER_SRC 合法化）。σ 换算到屏幕 px 并封顶
     float sigma = std::clamp(cmd.radius * cmd.scale, 0.0f, 64.0f);
-    bool ok = backdrop_.draw(currentToken_->commandBuffer, currentToken_->extent, ctx_.canvasImage(),
+    bool ok = backdrop_.draw(currentToken_->commandBuffer, currentToken_->extent, ctx_.currentRenderImage(),
                              currentToken_->extent.width, currentToken_->extent.height, ctx_.physicalDevice(),
                              cap, sigma);
     // ③ 恢复主 pass（LOAD_OP_LOAD 保留画布 + 模板跨中断保留）+ 复位裁剪动态状态

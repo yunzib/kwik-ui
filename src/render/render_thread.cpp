@@ -249,17 +249,22 @@ bool RenderThread::processCommands(const FrameSubmit &frame) {
     // 玻璃合成 = 全元素重捕获 + 写整块矩形，非带幂等：带只盖一部分时带外
     // 子级被剔除不重画（合成覆盖子内容 → "消失"）、带内外捕获时点不同
     // （接缝）。扩到整块后 scissor 覆盖合成区、子级全部在带内重画。
-    // beginFrame 内部既有的账本登记按扩展后 scissor 走，per-image 补拷自洽。
     Rect dirtyPhysical = frame.dirtyRect;
     Rect dirtyLogical = frame.dirtyRectLogical;
     for (int i = 0; i < 8 && frame.displayList->expandDamageForBackdrop(dirtyLogical, dirtyPhysical); ++i) {
     }
 
-    if (!backend_->beginFrame(dirtyPhysical)) return false;   // acquire失败/自愈跳帧 → 保槽重试
+    // 直渲 swapchain（无持久画布）：beginFrame 结转 per-image 伤害账本，
+    // 可画域 U = 本帧伤害 ∪ 该图历史脏区 H_i（物理+逻辑双域）。回放剔除带
+    // 必须用 U 逻辑域——H_i 陈旧区要在剔除带内实际重放，只框 scissor 不画
+    // 等于没修（闪烁/残留根因）；带外像素 = 该图未被伤害触及，旧像素即正确
+    Rect drawablePhysical{}, drawableLogical{};
+    if (!backend_->beginFrame(dirtyPhysical, dirtyLogical, drawablePhysical, drawableLogical)) {
+        return false;    // acquire失败/自愈跳帧 → 保槽重试
+    }
 
-    // 单一回放路径：复合根清单 + 伤害带剔除（带外子树整棵跳过）。
-    // dirtyLogical 与清单 bounds 同为逻辑坐标；物理带已用于 scissor
-    frame.displayList->replay(*backend_, dirtyLogical);
+    // 单一回放路径：复合根清单 + 可画域剔除（带外子树整棵跳过）
+    frame.displayList->replay(*backend_, drawableLogical);
 
     backend_->endFrame();
     bool ok = backend_->present();                       // present失败 → 保槽重试

@@ -334,7 +334,7 @@ struct CountingBackend : RenderBackend {
     bool initialize(void *) override { return true; }
     void shutdown() override {}
     bool resize(int, int) override { return true; }
-    bool beginFrame(const Rect &) override { return true; }
+    bool beginFrame(const Rect &, const Rect &, Rect &, Rect &) override { return true; }
     void endFrame() override {}
     bool present() override { return true; }
     void drawGlyph(const DrawGlyphCmd &) override {}

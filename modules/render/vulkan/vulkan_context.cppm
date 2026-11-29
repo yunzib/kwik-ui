@@ -70,6 +70,13 @@ export struct FrameToken {
     VkExtent2D extent;
     VkBuffer vertexBuffer;
     VkBuffer indexBuffer;
+    // 本帧可画域 U = 本帧伤害 ∪ 当前 SC 图陈旧区 H_i（已取整/兜底）。
+    // 直渲 swapchain（无持久画布）后 renderArea/scissor 用物理域 drawable，
+    // DisplayList::replay 剔除带用逻辑域 drawableLogical——陈旧区 H_i 必须
+    // 实际重绘（在剔除带内），只框 scissor 不画等于没修（闪烁/残留根因）。
+    // 伤害账本结转、全量兜底均已在 beginFrame 内闭环
+    Rect drawable;
+    Rect drawableLogical;
 };
 
 // ── DeviceContext: 子渲染器 upload 操作所需的最小设备句柄集 ──
@@ -98,10 +105,21 @@ public:
     bool resize(int width, int height);    // 返回 bool
 
     // ── 帧控制 ──
-    std::optional<FrameToken> beginFrame();
+    /** @brief 结转伤害账本 + 开帧（无持久画布的增量绘制核心）
+     *
+     *  内部流程：acquire/fence/清 DS/prePassHook（同旧版）→ 伤害结转 →
+     *  主 pass 直渲当前 SC image（framebuffer=当前图，renderArea=scissor=U）。
+     *  伤害结转：U = 本帧伤害 ∪ 当前图陈旧区 H_i（该图自上次呈现以来未刷新
+     *  区域的并集）；首用（layout UNDEFINED）/justRecreated/U>65% 屏幕三兜底
+     *  升级全量。带外像素 = 该图未被动过的区域，旧像素即最新像素，不画即
+     *  正确。当前图账本在 present 成功后清零（present 失败重试幂等：H_i
+     *  未消费，重试帧重放范围不变）；其余图在本帧并入本帧伤害。
+     *  @param frameDamagePhysical 本帧伤害带（物理像素，玻璃不动点扩带后）
+     *  @param frameDamageLogical 本帧伤害带（逻辑域，与清单 bounds 同系）
+     *  @return FrameToken（drawable=U 物理域，drawableLogical=U 逻辑域） */
+    std::optional<FrameToken> beginFrame(const Rect &frameDamagePhysical, const Rect &frameDamageLogical);
     void endFrame();
     bool present();
-    void accumulateDirtyRect(const Rect &dirtyRect);   // 累积脏区 + 首帧回退
 
     /** @brief 帧首预处理钩子（V1 推流）：beginFrame 内、fence 等待与命令缓冲
      *         开始之后、主 render pass 之前回调——录 transfer 类命令的唯一
@@ -139,22 +157,18 @@ public:
     bool createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props, VkBuffer &buffer,
                       VkDeviceMemory &memory);
 
-    bool consumeJustRecreated() {
-        bool v = justRecreated_;
-        justRecreated_ = false;
-        return v;
-    }
+    // justRecreated_ 已由 beginFrame 内部消费（全量兜底并入），不再公开
 
-    /** @brief 立即结束当前主 render pass（canvas → TRANSFER_SRC）。液态玻璃帧中途中断用。 */
+    /** @brief 立即结束当前主 render pass（当前 SC 图自动达 PRESENT_SRC，
+     *  随后录 PRESENT→TRANSFER_SRC barrier 合法化捕获拷贝）。液态玻璃帧中途中断用。 */
     void endRenderPass();
 
-    /** @brief 重启主 render pass（TRANSFER_SRC→COLOR_ATTACHMENT barrier + LOAD_OP_LOAD 保留画布 + 复位动态状态） */
+    /** @brief 重启主 render pass（TRANSFER_SRC→COLOR_ATTACHMENT barrier + LOAD_OP_LOAD
+     *  保留主图+模板 + 复位动态状态）。直渲 swapchain 后主图=当前 SC 图 */
     void beginMainRenderPass();
 
-    /** @brief 当前主色画布 / 宽 / 高（backdrop 捕获用） */
-    VkImage canvasImage() const { return canvasImage_; }
-    std::uint32_t canvasWidth() const { return swapchainExtent_.width; }
-    std::uint32_t canvasHeight() const { return swapchainExtent_.height; }
+    /** @brief 当前正在渲染的 SC image（backdrop 捕获源；中断段已 TRANSFER_SRC 合法化） */
+    VkImage currentRenderImage() const { return swapchainImages_[currentImageIndex_]; }
 
     /** @brief 当前帧槽（0..kMaxFramesInFlight-1，present 后轮转；resize 中
      *  waitIdle 后归零）——staging 分槽渲染器据此对齐 fence 等待周期 */
@@ -190,31 +204,35 @@ private:
     std::vector<VkFence> inFlightFences_;
     std::uint32_t frameIndex_ = 0;
     std::uint32_t currentImageIndex_ = 0;
-    VkImage canvasImage_ = VK_NULL_HANDLE;
-    VkDeviceMemory canvasMemory_ = VK_NULL_HANDLE;
-    VkImageView canvasView_ = VK_NULL_HANDLE;
+    // 无持久画布：主 pass 直渲当前 SC image（每张一个 framebuffer，共享 stencil view）
+    std::vector<VkFramebuffer> scFramebuffers_;
     VkImage canvasStencilImage_ = VK_NULL_HANDLE;
     VkDeviceMemory canvasStencilMemory_ = VK_NULL_HANDLE;
     VkImageView canvasStencilView_ = VK_NULL_HANDLE;
-    VkFramebuffer canvasFramebuffer_ = VK_NULL_HANDLE;
 
-    bool justRecreated_ = false;        ///< swapchain/canvas 刚重建，首个成功帧需全量重绘
+    bool justRecreated_ = false;        ///< swapchain 刚重建，首个成功帧需全量重绘（旧图内容全部失效）
     bool suboptimalPending_ = false;    ///< acquire/present 报告过 SUBOPTIMAL，下帧主动重建
                                         ///< （部分驱动尺寸不匹配时只报 SUBOPTIMAL 不报 OUT_OF_DATE，
                                         ///<   若无视会导致画面被驱动拉伸——本次拉伸 bug 的防御位）
 
-    std::vector<Rect> accumulatedDirtyRects_;             // per-SC-image 脏区并集
+    std::vector<Rect> accumulatedDirtyRects_;             // per-SC-image 伤害历史（陈旧区地图 H_i，物理域）
+    std::vector<Rect> accumulatedDamageLogical_;          // 同上逻辑域（回放剔除带用，与清单 bounds 同系）
     std::vector<VkImageLayout> swapchainImageLayouts_;    // per-SC-image layout 追踪
+
+    /** @brief 结转伤害账本并返回本帧可画域 U 双域版本（伤害∪H_i，像素对齐、裁剪到屏内）
+     *  其余图并入本帧伤害；当前图不清账（present 成功后清，重试幂等）。
+     *  @return first=U 物理域，second=U 逻辑域。由 beginFrame 内调用 */
+    std::pair<Rect, Rect> resolveFrameDamage(const Rect &frameDamagePhysical, const Rect &frameDamageLogical);
 
     bool createInstance(void *nativeHandle);
     bool pickPhysicalDevice();
     bool createLogicalDevice();
-    bool createCanvasImage();
+    bool createStencilImage();
     void destroyCanvas();
     bool createSwapchain(VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE);
     void cleanupSwapchain();
     bool createRenderPass();
-    bool createCanvasFramebuffer();
+    bool createScFramebuffers();
     bool createVertexBuffer();
     bool createCommandBuffers();
     bool createSyncObjects();

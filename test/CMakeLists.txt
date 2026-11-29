@@ -130,7 +130,7 @@ if(KWIK_BUILD_EXAMPLES)
     if(WIN32)
         add_executable(vk_smoke ${CMAKE_CURRENT_SOURCE_DIR}/vk_smoke.cpp)
         find_package(Vulkan REQUIRED)          # 本地查找, 不依赖 Render.cmake 的启用状态
-        target_link_libraries(vk_smoke PRIVATE Vulkan::Vulkan user32 gdi32)
+        target_link_libraries(vk_smoke PRIVATE Vulkan::Vulkan user32 gdi32 psapi)
     endif()
 
 endif()

@@ -1,14 +1,45 @@
 // vk_smoke.cpp — 最小 Vulkan 冒烟测试：测驱动/ICD 逐进程内存地板
-// 用法: vk_smoke [width] [height]   默认 1920x1080
-// 无任何渲染/无 kwik 代码, 只建 instance/device/surface/swapchain 后空转
+// 用法: vk_smoke [width] [height] [autoExitSec]   默认 1920x1080，autoExitSec=0 关窗退出
+// 无任何渲染/无 kwik 代码, 只建 instance/device/surface/swapchain 后空转。
+// 每阶段打印进程内存快照（工作集/提交字节，Psapi）+ 显存预算（VK_EXT_memory_budget）：
+// 与 example.exe 的任务管理器读数对照，即可拆出 Vulkan 占比
 #define WIN32_LEAN_AND_MEAN
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <windows.h>
+#include <psapi.h>
 #include <vulkan/vulkan.h>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <cstdint>
 #include <vector>
+
+static double lastWS = 0, lastCommit = 0;    // 上一阶段快照（算增量用）
+
+// 进程内存快照：WorkingSetSize = 任务管理器"内存"列口径（私有工作集近似），
+// PrivateUsage = 提交字节（PROCESS_MEMORY_COUNTERS_EX 专属字段）
+static void memSnapshot(const char *phase) {
+    PROCESS_MEMORY_COUNTERS_EX mc{};
+    mc.cb = sizeof(mc);
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&mc), sizeof(mc));
+    double ws = mc.WorkingSetSize / 1048576.0, commit = mc.PrivateUsage / 1048576.0;
+    std::printf("[%s] 工作集 %.1fM (Δ%+.1f)  提交 %.1fM (Δ%+.1f)\n", phase, ws, ws - lastWS, commit, commit - lastCommit);
+    lastWS = ws;
+    lastCommit = commit;
+}
+
+// 显存预算（VK_EXT_memory_budget）：budget=该堆驱动允许上限，used=当前已用
+// ——含本进程全部 Vulkan 分配（swapchain 等），iGPU/共享内存场景即任务管理器可见部分
+static void reportBudget(VkPhysicalDevice gpu) {
+    VkPhysicalDeviceMemoryProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    props2.pNext = &budget;
+    vkGetPhysicalDeviceMemoryProperties2(gpu, &props2);
+    for (std::uint32_t i = 0; i < props2.memoryProperties.memoryHeapCount; i++) {
+        double b = budget.heapBudget[i] / 1048576.0, u = budget.heapUsage[i] / 1048576.0;
+        if (b > 1.0) std::printf("[heap%u] budget %.0fM  used %.1fM\n", i, b, u);
+    }
+}
 
 static VkInstance g_instance = VK_NULL_HANDLE;
 static VkSurfaceKHR g_surface = VK_NULL_HANDLE;
@@ -16,6 +47,7 @@ static VkDevice g_device = VK_NULL_HANDLE;
 static VkSwapchainKHR g_swapchain = VK_NULL_HANDLE;
 static VkQueue g_queue = VK_NULL_HANDLE;
 static std::uint32_t g_queueFamily = 0;
+static VkPhysicalDevice g_gpu = VK_NULL_HANDLE;
 
 static bool ok(VkResult r, const char *what) {
     if (r == VK_SUCCESS) return true;
@@ -29,7 +61,17 @@ static bool createInstance() {
     app.applicationVersion = 1;
     app.apiVersion = VK_API_VERSION_1_0;
 
+    // memory_budget 用于显存占用拆分（探测支持才启用，缺扩展不阻塞）
     std::vector<const char *> ext = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+    std::uint32_t n = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> avail(n);
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, avail.data());
+    for (auto &e : avail)
+        if (std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) {
+            ext.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            break;
+        }
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app;
     ci.enabledExtensionCount = (std::uint32_t)ext.size();
@@ -65,6 +107,7 @@ static bool createDeviceAndSwapchain(HWND hwnd, std::uint32_t w, std::uint32_t h
     std::vector<VkPhysicalDevice> gpus(gpuCount);
     vkEnumeratePhysicalDevices(g_instance, &gpuCount, gpus.data());
     VkPhysicalDevice gpu = gpus[0];
+    g_gpu = gpu;
 
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(gpu, &props);
@@ -160,48 +203,61 @@ static void presentAFewFrames() {
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     std::uint32_t w = 1920, h = 1080;
-    // 也可用命令行: vk_smoke 2880 1800
+    int autoExitSec = 0;
+    // 也可用命令行: vk_smoke 2880 1800 5（第三个参数=自动退出秒数，0=关窗退出）
     if (__argc >= 3) {
         w = (std::uint32_t)std::atoi(__argv[1]);
         h = (std::uint32_t)std::atoi(__argv[2]);
     }
+    if (__argc >= 4) autoExitSec = std::atoi(__argv[3]);
 
+    memSnapshot("① 纯窗口前（进程基线）");
     if (!createInstance()) return 1;
+    memSnapshot("② Vulkan instance 创建后");
     HWND hwnd = nullptr;
     if (!createWindowAndSurface(hwnd, w, h)) return 1;
+    memSnapshot("③ 窗口+surface 创建后");
     if (!createDeviceAndSwapchain(hwnd, w, h)) return 1;
+    memSnapshot("④ device+swapchain 创建后");
+    reportBudget(g_gpu);
     presentAFewFrames();
+    Sleep(1000);    // 让驱动回收临时分配、页稳定后再取终值
+    memSnapshot("⑤ 3 帧空提交+稳定 1s 后");
 
-    std::printf(">>> ready: GPU 初始化完毕, 空转中. 在任务管理器查看内存. 关闭窗口退出.\n");
+    std::printf(">>> ready %ux%u: 空转中. 任务管理器对照 / 关闭窗口退出.\n", w, h);
 
     MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    auto start = GetTickCount64();
+    // PeekMessage 轮询（GetMessage 无消息时阻塞，自动退出计时轮不到）
+    for (;;) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) return (int)msg.wParam;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (autoExitSec > 0 && GetTickCount64() - start > (std::uint64_t)autoExitSec * 1000) {
+            std::printf(">>> auto-exit after %ds\n", autoExitSec);
+            return 0;
+        }
         Sleep(1);    // 空转, 模拟空闲帧循环
     }
-    return 0;
 }
 
 // 2. 编译（llvm-mingw，需 Vulkan SDK 环境变量 VULKAN_SDK）
 // clang++ vk_smoke.cpp -O2 -std=c++17 -o vk_smoke.exe -I"%VULKAN_SDK%\Include" -L"%VULKAN_SDK%\Lib" -lvulkan-1 -luser32
-// -lgdi32 -static
-// 3. 运行 + 读数
-// vk_smoke.exe 1920 1080      # 对应你的 1K
-// vk_smoke.exe 2880 1800      # 对应你的 2K
+// -lgdi32 -lpsapi -static
+// 3. 运行 + 读数（现在程序自报每阶段快照，无需任务管理器）
+// vk_smoke.exe 1920 1200 4    # 与 example 默认窗同尺寸，4s 自动退出
+// vk_smoke.exe 2880 1800 4    # 2K 全屏
 
-// 实际测试：./ vk_smoke.exe 2880 1800 41.4 ./ vk_smoke.exe 41.2
-
-// 1K（1920×1080，共 62M）
-// 成分	                            大小
-// Vulkan 驱动地板（冒烟实测）	        41.0M
-// 画布 RGBA	                        7.9M
-// 深度-模板 D24S8	                    7.9M
-// 应用自身（JS+字体+View 树+代码）	≈ 5.2M
-
-// 2K（2880×1800，共 93M）
-// 成分	大小
-// Vulkan 驱动地板（冒烟实测）	        41.0M
-// 画布 RGBA	                        19.8M
-// 深度-模板 D24S8	                    19.8M
-// 应用自身（反推）	                ≈ 12.4M
+// 实测 2026-11-29（Intel Arc 140V 核显——iGPU 显存计入进程内存；独显场景
+// 下述 device+swapchain 增量不进任务管理器）：
+//   ① 进程基线 6.1M ② instance +21.0M（loader/ICD 地板）
+//   ④ device+swapchain(3 图) +29.9M@1920×1200 / +32.6M@2880×1800
+//   ⑤ 稳定后 ≈57.4M 工作集 / 51.2M 提交——裸 Vulkan 地板与分辨率基本无关
+// 对照 example.exe（同尺寸，去持久画布后）任务管理器 ≈71.8M：
+//   57.4M 裸 Vulkan + ~9.2M stencil(D24S8) + ~1M glyph 首页 + ~4M 应用
+//   （QuickJS/字体/树/管线/descPool）——账目闭合。持久画布删除前此处
+//   还应再加一份画布 RGBA（1920×1200 即 9.2M）。
+// 历史数据（画布仍在时，已过期留档）：1K 全家桶 62M / 2K 93M，
+//   其中驱动地板旧测 41.0M（无 memory_budget，旧 loader）。
