@@ -22,6 +22,7 @@ module;
 module kwik.render.vulkan.image_renderer;
 import kwik.render.vulkan.context;
 import kwik.render.vulkan.pipeline_factory;    // 管线工厂（§四）
+import kwik.render.vulkan.clip_manager;        // SdfClip（0.2.10 SDF 裁剪）
 import kwik.render.command;
 import kwik.core.types;
 import std;
@@ -71,14 +72,6 @@ void ImageRenderer::destroy() {
         vkDestroyPipeline(device_, imagePipeline_, nullptr);
         imagePipeline_ = VK_NULL_HANDLE;
     }
-    if (imageClipPipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(device_, imageClipPipeline_, nullptr);
-        imageClipPipeline_ = VK_NULL_HANDLE;
-    }
-    if (imageClipPipelineLayout_ != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(device_, imageClipPipelineLayout_, nullptr);
-        imageClipPipelineLayout_ = VK_NULL_HANDLE;
-    }
     if (imagePipelineLayout_ != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(device_, imagePipelineLayout_, nullptr);
         imagePipelineLayout_ = VK_NULL_HANDLE;
@@ -108,8 +101,8 @@ bool ImageRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     device_ = device;
     vertexBuffer_ = vertexBuffer;
     indexBuffer_ = indexBuffer;
-    // ── 管线经工厂创建（清单 §四）。主/clip 手写版 depth-stencil 逐值相同，
-    //    统一 StencilTestEqual，逐值迁移像素不变。clip 复用 setLayout。
+    // ── 管线经工厂创建（清单 §四）。0.2.10 SDF 裁剪：stencil 裁剪变体删除，
+    //    圆角覆盖 = 片元 SDF（clip 参数随 push constants 下发）。
     static const VkVertexInputBindingDescription vtxBind{0, 2 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
     static const VkVertexInputAttributeDescription vtxAttr{0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
     static const VkDescriptorSetLayoutBinding dslBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
@@ -121,8 +114,7 @@ bool ImageRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     pd.attrs = {&vtxAttr, 1};
     pd.pushSize = sizeof(ImagePushConstants);
     pd.blend = PipeDesc::Blend::SrcOver;
-    pd.depthStencil = PipeDesc::DS::StencilTestEqual;
-    pd.stencilDynStates = true;
+    pd.depthStencil = PipeDesc::DS::Off;
     pd.descBindings = {&dslBinding, 1};
     pd.renderPass = renderPass;
 
@@ -132,15 +124,10 @@ bool ImageRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     imagePipelineLayout_ = mainPipe.layout;
     imageDescSetLayout_ = mainPipe.setLayout;
 
-    pd.externalSetLayout = imageDescSetLayout_;    // clip 变体复用 setLayout
-    auto clipPipe = makePipeline(device_, cache, pd);
-    if (clipPipe.pipeline == VK_NULL_HANDLE) return false;
-    imageClipPipeline_ = clipPipe.pipeline;
-    imageClipPipelineLayout_ = clipPipe.layout;
 
-    // ── YUV 流纹理管线（V1 推流批 2）：三平面 combined sampler + 88B push
-    //    （84B image 布局 + mode 字）。深度模板态同 image（StencilTestEqual
-    //    + 动态比较掩码：无裁剪时掩码 0 恒通过），裁剪/非裁剪共用此一条 ──
+    // ── YUV 流纹理管线（V1 推流批 2）：三平面 combined sampler + 108B push
+    //    （104B image 布局含 clip 段 + mode 字）。0.2.10 SDF 裁剪：深度模板态
+    //    消亡（DS::Off），裁剪 = 片元 SDF，裁剪/非裁剪共用此一条 ──
     static const VkDescriptorSetLayoutBinding yuvBindings[3] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -582,9 +569,9 @@ void ImageRenderer::freeTexture(const TextureData &t) {
 // drawImage
 // ================================================================
 void ImageRenderer::drawImage(VkCommandBuffer cb, VkExtent2D extent, const DrawImageCmd &cmd, float globalAlpha,
-                              const Transform2D &t) {
+                              const Transform2D &t, const SdfClip *clip) {
     if (streamAliases_.count(cmd.textureId)) {    // 流纹理别名 → 环槽绘制（V1 推流）
-        drawStream(cb, extent, cmd, globalAlpha, t, false);
+        drawStream(cb, extent, cmd, globalAlpha, t, clip);
         return;
     }
     auto it = textures_.find(cmd.textureId);
@@ -614,6 +601,12 @@ void ImageRenderer::drawImage(VkCommandBuffer cb, VkExtent2D extent, const DrawI
     pc.m10 = t.m10;
     pc.m11 = t.m11;
     pc.m12 = t.m12;
+    // ── SDF 圆角裁剪（0.2.10）：clip 为空 = 无裁剪哨兵（halfW<0）──
+    pc.clipCx = clip ? clip->cx : 0.0f;
+    pc.clipCy = clip ? clip->cy : 0.0f;
+    pc.clipHalfW = clip ? clip->halfW : -1.0f;
+    pc.clipHalfH = clip ? clip->halfH : -1.0f;
+    pc.clipRadius = clip ? clip->radius : 0.0f;
     vkCmdPushConstants(cb, imagePipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(ImagePushConstants), &pc);
     VkDeviceSize off = 0;
@@ -621,46 +614,6 @@ void ImageRenderer::drawImage(VkCommandBuffer cb, VkExtent2D extent, const DrawI
     vkCmdBindIndexBuffer(cb, indexBuffer_, 0, VK_INDEX_TYPE_UINT16);
     vkCmdDrawIndexed(cb, 6, 1, 0, 0, 0);
 }
-// ================================================================
-// drawImageClipped — stencil 测试版
-// ================================================================
-void ImageRenderer::drawImageClipped(VkCommandBuffer cb, VkExtent2D extent, const DrawImageCmd &cmd, float globalAlpha,
-                                     const Transform2D &t) {
-    if (streamAliases_.count(cmd.textureId)) {    // 流纹理别名 → 环槽绘制（clip 管线）
-        drawStream(cb, extent, cmd, globalAlpha, t, true);
-        return;
-    }
-    auto it = textures_.find(cmd.textureId);
-    if (it == textures_.end()) return;
-    auto &tex = it->second;
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, imageClipPipeline_);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, imagePipelineLayout_, 0, 1, &tex.descSet, 0, nullptr);
-    ImagePushConstants pc{};
-    pc.posX = cmd.rect.x;
-    pc.posY = cmd.rect.y;
-    pc.sizeX = cmd.rect.width;
-    pc.sizeY = cmd.rect.height;
-    pc.uvU0 = cmd.uvU0;
-    pc.uvV0 = cmd.uvV0;
-    pc.uvU1 = cmd.uvU1;
-    pc.uvV1 = cmd.uvV1;
-    pc.colorR = 1.0f;
-    pc.colorG = 1.0f;
-    pc.colorB = 1.0f;
-    pc.colorA = cmd.opacity * globalAlpha;
-    pc.viewportW = static_cast<float>(extent.width);
-    pc.viewportH = static_cast<float>(extent.height);
-    pc.cornerRadius = cmd.cornerRadius;
-    pc.m00 = t.m00;
-    pc.m01 = t.m01;
-    pc.m02 = t.m02;
-    pc.m10 = t.m10;
-    pc.m11 = t.m11;
-    pc.m12 = t.m12;
-    vkCmdPushConstants(cb, imagePipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(ImagePushConstants), &pc);
-    VkDeviceSize off = 0;
-    vkCmdBindVertexBuffers(cb, 0, 1, &vertexBuffer_, &off);
-    vkCmdBindIndexBuffer(cb, indexBuffer_, 0, VK_INDEX_TYPE_UINT16);
-    vkCmdDrawIndexed(cb, 6, 1, 0, 0, 0);
-}
+
+// drawImageClipped — 已随 stencil 路径删除（0.2.10 SDF 裁剪）：drawImage
+// 统一携带 SdfClip*，片元按物理屏幕空间圆角盒 SDF 乘覆盖系数

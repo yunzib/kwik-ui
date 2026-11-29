@@ -4,8 +4,9 @@
  * 顶点变换（2×3 矩阵 + 源 UV 窗口插值）与圆角 SDF 抗锯齿覆盖率。
  * push 常量由各着色器自行声明后按字段传入——不做结构嵌套：std430 会把
  * 含 float4 的嵌套结构尺寸补齐到 16 的倍数（84B → 96B），致着色器侧字段
- * 偏移与 C++ 侧（ImagePushConstants 84B + mode）错位。
+ * 偏移与 C++ 侧（ImagePushConstants 104B（含 clip 段）+ mode）错位。
  */
+#include "clip_common.slang"    // SDF 圆角裁剪（0.2.10）
 
 // ── Vertex → Fragment 传参 ─────────────────────────────────
 struct VertOutput {

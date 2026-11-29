@@ -1,5 +1,26 @@
 # 更新日志
 
+# 0.2.10 — 2026-11-29
+### 性能
+- **裁剪架构：stencil-then-cover 全路径删除，圆角裁剪改片元 SDF 覆盖**——
+  depth 附件 D24S8→D16_UNORM 纯 depth（格式探测 D16→D32→D24S8，仅 mesh 3D
+  消费），stencil 附件、掩码写入 pass、glyph/image/backdrop 裁剪变体管线、
+  rect 掩码管线、stencil 动态态整体消亡（管线工厂 DS 枚举收敛
+  Off/DepthWrite、动态态 5→2）。裁剪盒以物理屏幕空间圆角 SDF 下发（
+  halfW<0 = 无裁剪哨兵，片元零额外开销）：rect push 常量已满额 128B，走
+  set 0 小 UBO（3 帧槽 × 256B 步距 host-coherent，每绘制绑定）；glyph/
+  image/yuv/backdrop 走 push 常量 +20B；片元 smoothstep 半像素覆盖率乘入
+  alpha（与 WebRender/Chromium 简单裁剪的解析覆盖同型）。收益：1920×1200
+  全屏附件 9.2M→4.6M 恒省（与是否使用裁剪无关）+ 裁剪 push/pop 不再录
+  掩码绘制与模板态切换；嵌套裁剪 AABB 交集语义不变，圆角 SDF 取 level-0
+  （旋转降级 AABB，v1 既定）
+### 修复
+- **增量重绘伤害带不含 AA 外扩环**：fill/gradient/stroke 的绘制 quad 恒向
+  四侧外扩 1 逻辑 px（SDF AA 过渡带外半幅画在元素 bounds 外），而
+  effectBounds 无阴影/描边时与本体框重合——按钮变色等重编帧外扩环不在
+  伤害带内无人重画，旧色 AA 边缘残留为发丝竖线（点击后按钮右侧浅竖线）；
+  effectBounds 增加 1px 基线外延（阴影/描边外延取 max 不回退）
+
 # 0.2.9 — 2026-11-29
 ### 性能
 - **渲染架构：删除持久离屏画布，主 pass 直渲 swapchain**——swapchain 每张

@@ -4,6 +4,7 @@
  * Sampler2DArray 为内置 combined image sampler，
  * 绑定于 binding(0,0)，与 GLSL sampler2DArray 完全等价。
  */
+#include "clip_common.slang"
 
 // ── Push Constants ───────────────────────────────────────────
 struct GlyphPushConstants {
@@ -16,7 +17,9 @@ struct GlyphPushConstants {
     float pageIndex;
     float m00, m01, m02;    // ← 矩阵
     float m10, m11, m12;
-};
+    // ── SDF 圆角裁剪（0.2.10，物理屏幕空间；halfW<0 = 无裁剪哨兵）──
+    float clipCx, clipCy, clipHalfW, clipHalfH, clipRadius;
+};    // 总计 27 floats = 108B（镜像 C++ GlyphPushConstants）
 
 [[vk::push_constant]] ConstantBuffer<GlyphPushConstants> pc;
 
@@ -51,5 +54,8 @@ VertOutput vertexMain(float2 inPosition : ATTR0) {
 float4 fragmentMain(VertOutput input) : SV_Target0 {
     float alpha = glyphAtlas.Sample(float3(input.fragUV, pc.pageIndex)).r;
     float correctedAlpha = pow(alpha, 1.0 / pc.textContrast);
-    return float4(pc.color.rgb, pc.color.a * correctedAlpha);
+    // SDF 圆角裁剪（0.2.10）：片元覆盖率乘入 alpha（哨兵 halfW<0 时恒 1）
+    float cov = clipCoverage(input.position, float4(pc.clipCx, pc.clipCy, pc.clipHalfW, pc.clipHalfH),
+                             pc.clipRadius);
+    return float4(pc.color.rgb, pc.color.a * correctedAlpha * cov);
 }

@@ -21,6 +21,7 @@ module;
 module kwik.render.vulkan.glyph_renderer;
 import kwik.render.vulkan.context;
 import kwik.render.vulkan.pipeline_factory;    // 管线工厂（§四）
+import kwik.render.vulkan.clip_manager;        // SdfClip（0.2.10 SDF 裁剪）
 import kwik.render.command;
 import kwik.core.types;
 import kwik.core.log;    // 上传/绑定失败日志
@@ -65,12 +66,7 @@ void GlyphRenderer::destroy() {
         vkDestroyPipeline(device_, glyphPipeline_, nullptr);
         glyphPipeline_ = VK_NULL_HANDLE;
     }
-    if (glyphClipPipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(device_, glyphClipPipeline_, nullptr);
-        glyphClipPipeline_ = VK_NULL_HANDLE;
-    }
     if (glyphPipelineLayout_ != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(device_, glyphClipPipelineLayout_, nullptr);
         vkDestroyPipelineLayout(device_, glyphPipelineLayout_, nullptr);
         glyphPipelineLayout_ = VK_NULL_HANDLE;
     }
@@ -84,9 +80,8 @@ bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     device_ = device;
     vertexBuffer_ = vertexBuffer;
     indexBuffer_ = indexBuffer;
-    // ── 管线经工厂创建（清单 §四）。手写版主/clip 两份 depth-stencil 逐值相同
-    //    （EQUAL 不写 + 5 动态态），统一为 StencilTestEqual——逐值迁移，像素不变。
-    //    clip 变体复用 setLayout；pipelineLayout 工厂各建一份等价对象，行为一致。
+    // ── 管线经工厂创建（清单 §四）。0.2.10 SDF 裁剪：stencil 裁剪变体删除，
+    //    圆角覆盖 = 片元 SDF（clip 参数随 push constants 下发）。
     static const VkVertexInputBindingDescription vtxBind{0, 2 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
     static const VkVertexInputAttributeDescription vtxAttr{0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
     static const VkDescriptorSetLayoutBinding dslBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
@@ -98,8 +93,7 @@ bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     pd.attrs = {&vtxAttr, 1};
     pd.pushSize = sizeof(GlyphPushConstants);
     pd.blend = PipeDesc::Blend::SrcOver;
-    pd.depthStencil = PipeDesc::DS::StencilTestEqual;
-    pd.stencilDynStates = true;
+    pd.depthStencil = PipeDesc::DS::Off;
     pd.descBindings = {&dslBinding, 1};
     pd.renderPass = renderPass;
 
@@ -108,12 +102,6 @@ bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     glyphPipeline_ = mainPipe.pipeline;
     glyphPipelineLayout_ = mainPipe.layout;
     glyphDescSetLayout_ = mainPipe.setLayout;
-
-    pd.externalSetLayout = glyphDescSetLayout_;    // clip 变体复用 setLayout
-    auto clipPipe = makePipeline(device_, cache, pd);
-    if (clipPipe.pipeline == VK_NULL_HANDLE) return false;
-    glyphClipPipeline_ = clipPipe.pipeline;
-    glyphClipPipelineLayout_ = clipPipe.layout;
 
 
     // ── Glyph atlas 1024x1024 R8G8B8A8_UNORM (FreeType LCD 子像素 RGBA 位图) ───────────
@@ -225,7 +213,7 @@ bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
 // drawGlyph
 // ================================================================
 void GlyphRenderer::drawGlyph(VkCommandBuffer cb, VkExtent2D extent, const DrawGlyphCmd &cmd, float globalAlpha,
-                              const Transform2D &t) {
+                              const Transform2D &t, const SdfClip *clip) {
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, glyphPipeline_);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, glyphPipelineLayout_, 0, 1, &glyphDescSet_, 0,
                             nullptr);
@@ -254,6 +242,12 @@ void GlyphRenderer::drawGlyph(VkCommandBuffer cb, VkExtent2D extent, const DrawG
     pc.m10 = t.m10;
     pc.m11 = t.m11;
     pc.m12 = t.m12;
+    // ── SDF 圆角裁剪（0.2.10）：clip 为空 = 无裁剪哨兵（halfW<0）──
+    pc.clipCx = clip ? clip->cx : 0.0f;
+    pc.clipCy = clip ? clip->cy : 0.0f;
+    pc.clipHalfW = clip ? clip->halfW : -1.0f;
+    pc.clipHalfH = clip ? clip->halfH : -1.0f;
+    pc.clipRadius = clip ? clip->radius : 0.0f;
     vkCmdPushConstants(cb, glyphPipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(GlyphPushConstants), &pc);
     VkDeviceSize off = 0;
@@ -362,43 +356,5 @@ void GlyphRenderer::uploadPendingGlyphs(const DeviceContext &dc) {
     vkFreeMemory(dc.device, stagingMem, nullptr);
 }
 
-// ================================================================
-// drawGlyphClipped — stencil 测试版
-// ================================================================
-void GlyphRenderer::drawGlyphClipped(VkCommandBuffer cb, VkExtent2D extent, const DrawGlyphCmd &cmd, float globalAlpha,
-                                     const Transform2D &t) {
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, glyphClipPipeline_);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, glyphPipelineLayout_, 0, 1, &glyphDescSet_, 0,
-                            nullptr);
-    GlyphPushConstants pc{};
-    pc.posX = cmd.x;
-    pc.posY = cmd.y;
-    pc.sizeX = cmd.width;
-    pc.sizeY = cmd.height;
-    pc.uvU0 = cmd.uvLeft;
-    pc.uvV0 = cmd.uvTop;
-    pc.uvU1 = cmd.uvRight;
-    pc.uvV1 = cmd.uvBottom;
-    pc.colorR = cmd.color.r / 255.f;
-    pc.colorG = cmd.color.g / 255.f;
-    pc.colorB = cmd.color.b / 255.f;
-    pc.colorA = cmd.color.a / 255.f * globalAlpha;
-    pc.viewportW = static_cast<float>(extent.width);
-    pc.viewportH = static_cast<float>(extent.height);
-    // Rec. 709 亮度系数计算 gamma 校正量
-    float luma = cmd.color.r * (0.2126f / 255.f) + cmd.color.g * (0.7152f / 255.f) + cmd.color.b * (0.0722f / 255.f);
-    pc.textContrast = 1.0f + luma * 1.2f;
-    pc.pageIndex = cmd.pageIndex;
-    pc.m00 = t.m00;
-    pc.m01 = t.m01;
-    pc.m02 = t.m02;
-    pc.m10 = t.m10;
-    pc.m11 = t.m11;
-    pc.m12 = t.m12;
-    vkCmdPushConstants(cb, glyphPipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(GlyphPushConstants), &pc);
-    VkDeviceSize off = 0;
-    vkCmdBindVertexBuffers(cb, 0, 1, &vertexBuffer_, &off);
-    vkCmdBindIndexBuffer(cb, indexBuffer_, 0, VK_INDEX_TYPE_UINT16);
-    vkCmdDrawIndexed(cb, 6, 1, 0, 0, 0);
-}
+// drawGlyphClipped — 已随 stencil 路径删除（0.2.10 SDF 裁剪）：drawGlyph
+// 统一携带 SdfClip*，片元按物理屏幕空间圆角盒 SDF 乘覆盖系数

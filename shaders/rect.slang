@@ -2,8 +2,10 @@
  * @brief 圆角矩形着色器
  *
  * 支持 Fill(0) / Stroke(1) / Shadow(2) 三种绘制模式。
- * Push constants 布局 96 bytes，与 C++ PushConstants 对齐。
+ * Push constants 布局 128 bytes，与 C++ PushConstants 对齐（已满额——
+ * 0.2.10 SDF 圆角裁剪盒走 set 0 binding 0 的 clip UBO，每绘制按帧槽绑定）。
  */
+#include "clip_common.slang"
 
 // ── Push Constants ───────────────────────────────────────────
 struct RectPushConstants {
@@ -30,6 +32,15 @@ struct RectPushConstants {
 };
 
 [[vk::push_constant]] ConstantBuffer<RectPushConstants> pc;
+
+// ── SDF 圆角裁剪 UBO（set 0 binding 0，fragment；0.2.10）────────
+// box=(cx,cy,halfW,halfH) 物理屏幕空间（halfW<0 = 无裁剪哨兵）、misc.x=radius，
+// 32B 槽（3 帧槽 × 256B 步距，host-coherent，见 vulkan_rect_renderer.cpp）
+struct ClipData {
+    float4 box;
+    float4 misc;
+};
+[[vk::binding(0, 0)]] ConstantBuffer<ClipData> clipUBO;
 
 // ── Vertex → Fragment 传参 ─────────────────────────────────
 struct VertOutput {
@@ -102,13 +113,16 @@ float4 fragmentMain(VertOutput input) : SV_Target0 {
     float rawAA = length(fwidth(pos));
     float aa    = clamp(rawAA, 0.10, 0.6);
 
+    // SDF 圆角裁剪覆盖率（UBO 哨兵 halfW<0 时恒 1），乘入各 mode 输出
+    float clipCov = clipCoverage(input.position, clipUBO.box, clipUBO.misc.x);
+
     if (input.fragDrawMode == 3u) {
         // ── 胶囊（线段 + round cap）：fragBorderColor 复用为端点 a/b ──
         float2 a = input.fragBorderColor.xy;
         float2 b = input.fragBorderColor.zw;
         float sdfSeg = sdSegment(pos, a, b) - input.fragRadius;
         float alpha = (1.0 - smoothstep(-aa, aa, sdfSeg)) * input.fragOpacity;
-        return float4(input.fragFillColor.rgb, input.fragFillColor.a * alpha);
+        return float4(input.fragFillColor.rgb, input.fragFillColor.a * alpha * clipCov);
     }
 
     if (input.fragDrawMode == 4u) {
@@ -117,7 +131,7 @@ float4 fragmentMain(VertOutput input) : SV_Target0 {
         float t = clamp(dot(pos - input.fragShadowOffset, d) / max(dot(d, d), 1e-6), 0.0, 1.0);
         float4 col = lerp(input.fragFillColor, input.fragBorderColor, t);
         float alpha = (1.0 - smoothstep(-aa, aa, sdf)) * input.fragOpacity;
-        return float4(col.rgb, col.a * alpha);
+        return float4(col.rgb, col.a * alpha * clipCov);
     }
     if (input.fragDrawMode == 5u) {
         // ── 径向渐变：中心距离 / 半径 → t → 插值 ──
@@ -126,7 +140,7 @@ float4 fragmentMain(VertOutput input) : SV_Target0 {
         float t = clamp(length(pos - c) / r, 0.0, 1.0);
         float4 col = lerp(input.fragFillColor, input.fragBorderColor, t);
         float alpha = (1.0 - smoothstep(-aa, aa, sdf)) * input.fragOpacity;
-        return float4(col.rgb, col.a * alpha);
+        return float4(col.rgb, col.a * alpha * clipCov);
     }
 
     if (input.fragDrawMode == 2u) {
@@ -149,7 +163,7 @@ float4 fragmentMain(VertOutput input) : SV_Target0 {
         float  sigma = max(input.fragShadowBlur, aa) * 0.5;
         float fall = exp(-dd * dd / (2.0 * sigma * sigma));
         float alpha = fall * input.fragOpacity;
-        return float4(input.fragFillColor.rgb, input.fragFillColor.a * alpha);
+        return float4(input.fragFillColor.rgb, input.fragFillColor.a * alpha * clipCov);
     } else if (input.fragDrawMode == 1u) {
         // ── 描边 ──────────────────────────────────────────────
         float2 innerHalf  = float2(0.5) - input.fragBorderWidth / input.fragSize;
@@ -159,10 +173,10 @@ float4 fragmentMain(VertOutput input) : SV_Target0 {
         float  outerAlpha = 1.0 - smoothstep(-aa, aa, sdf);
         float  innerAlpha = 1.0 - smoothstep(-aa, aa, innerSDF);
         float  borderAlpha = (outerAlpha - innerAlpha) * input.fragOpacity;
-        return float4(input.fragBorderColor.rgb, input.fragBorderColor.a * borderAlpha);
+        return float4(input.fragBorderColor.rgb, input.fragBorderColor.a * borderAlpha * clipCov);
     } else {
         // ── 填充 ──────────────────────────────────────────────
         float alpha = (1.0 - smoothstep(-aa, aa, sdf)) * input.fragOpacity;
-        return float4(input.fragFillColor.rgb, input.fragFillColor.a * alpha);
+        return float4(input.fragFillColor.rgb, input.fragFillColor.a * alpha * clipCov);
     }
 }

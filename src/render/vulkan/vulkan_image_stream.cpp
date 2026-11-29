@@ -31,6 +31,7 @@ module;
 #include <string.h>
 module kwik.render.vulkan.image_renderer;
 import kwik.render.vulkan.context;
+import kwik.render.vulkan.clip_manager;    // SdfClip（0.2.10 SDF 裁剪）
 import kwik.render.command;
 import kwik.render.video_stream;
 import kwik.core.types;
@@ -518,7 +519,7 @@ void ImageRenderer::recordStreamUploads(const DeviceContext &dc, VkCommandBuffer
 }
 
 void ImageRenderer::drawStream(VkCommandBuffer cb, VkExtent2D extent, const DrawImageCmd &cmd, float globalAlpha,
-                               const Transform2D &t, bool clipped) {
+                               const Transform2D &t, const SdfClip *clip) {
     auto sa = streamAliases_.find(cmd.textureId);
     if (sa == streamAliases_.end()) return;
     auto it = streams_.find(sa->second);
@@ -528,11 +529,11 @@ void ImageRenderer::drawStream(VkCommandBuffer cb, VkExtent2D extent, const Draw
     // 采样最近写入槽：上传时先推进 ringIndex 再写，故 ringIndex 即最近写槽
     // （该槽经后屏障已转 SHADER_READ_ONLY；未写过的槽仍为 UNDEFINED，不可采样）
     StreamSlot &slot = st.res.slots[st.ringIndex];
-    // 管线：RGB 复用 image 主/clip 管线；YUV 走 yuv 管线（裁剪/非裁剪共用一条）
+    // 管线：RGB 复用 image 主管线；YUV 走 yuv 管线（0.2.10 SDF 裁剪：裁剪
+    // 变体删除，clip 随 push constants 下发，片元 SDF 覆盖）
     const bool yuv = st.plan.yuv;
-    VkPipelineLayout layout = yuv ? yuvPipelineLayout_ : (clipped ? imageClipPipelineLayout_ : imagePipelineLayout_);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      yuv ? yuvPipeline_ : (clipped ? imageClipPipeline_ : imagePipeline_));
+    VkPipelineLayout layout = yuv ? yuvPipelineLayout_ : imagePipelineLayout_;
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, yuv ? yuvPipeline_ : imagePipeline_);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &slot.descSet, 0, nullptr);
     ImagePushConstants pc{};
     pc.posX = cmd.rect.x;
@@ -556,8 +557,14 @@ void ImageRenderer::drawStream(VkCommandBuffer cb, VkExtent2D extent, const Draw
     pc.m10 = t.m10;
     pc.m11 = t.m11;
     pc.m12 = t.m12;
+    // ── SDF 圆角裁剪（0.2.10）：clip 为空 = 无裁剪哨兵（halfW<0）──
+    pc.clipCx = clip ? clip->cx : 0.0f;
+    pc.clipCy = clip ? clip->cy : 0.0f;
+    pc.clipHalfW = clip ? clip->halfW : -1.0f;
+    pc.clipHalfH = clip ? clip->halfH : -1.0f;
+    pc.clipRadius = clip ? clip->radius : 0.0f;
     if (yuv) {
-        const YuvPushConstants ypc{pc, yuvModeFor(st.desc)};    // 84B image 段 + mode 字
+        const YuvPushConstants ypc{pc, yuvModeFor(st.desc)};    // image 段（含 clip）+ mode 字
         vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(YuvPushConstants), &ypc);
     } else {

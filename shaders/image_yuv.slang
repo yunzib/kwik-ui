@@ -16,7 +16,7 @@
  */
 #include "image_common.slang"
 
-// ── Push Constants（= ImagePushConstants 84B + mode 4B，平铺不嵌套）──
+// ── Push Constants（= ImagePushConstants 104B（含 clip 段）+ mode 4B，平铺不嵌套）──
 struct YuvPushConstants {
     float2 pos;
     float2 size;
@@ -26,8 +26,10 @@ struct YuvPushConstants {
     float cornerRadius;
     float m00, m01, m02;    // 矩阵（行主序 2×3）
     float m10, m11, m12;
+    // ── SDF 圆角裁剪（0.2.10，物理屏幕空间；halfW<0 = 无裁剪哨兵）──
+    float clipCx, clipCy, clipHalfW, clipHalfH, clipRadius;
     uint mode;              // 见文件头位表
-};
+};    // 总计 27 floats = 108B（镜像 C++ YuvPushConstants）
 
 [[vk::push_constant]] ConstantBuffer<YuvPushConstants> pc;
 
@@ -89,5 +91,7 @@ float4 fragmentMain(VertOutput input) : SV_Target0 {
     rgb = saturate(rgb);
 
     // 不透明（YUV 无 alpha）；输出约定与 image.slang 一致：(rgb, 覆盖率) × opacity
-    return float4(rgb, roundedCornerAlpha(input)) * input.fragColor.a;
+    float cov = clipCoverage(input.position, float4(pc.clipCx, pc.clipCy, pc.clipHalfW, pc.clipHalfH),
+                             pc.clipRadius);
+    return float4(rgb, roundedCornerAlpha(input) * cov) * input.fragColor.a;
 }

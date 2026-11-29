@@ -1,12 +1,16 @@
 /** @brief 液态玻璃：合成（模糊图贴元素框 + 圆角 SDF + 液态玻璃边缘折射/高光）
  *  blur/raw 纹理为固定 canvas/4 尺寸，blit 到与画布同位置的子区域，
  *  故 UV = 世界像素 / 视口尺寸（viewport == canvas extent）。 */
+#include "clip_common.slang"    // SDF 圆角裁剪（0.2.10）
+
 struct QuadPushConstants {
     float posX; float posY; float sizeX; float sizeY;   // 元素逻辑框（未外扩）
     float cornerRadius; float refraction; float specular; float _pad0;
     float m00; float m01; float m02; float m10; float m11; float m12;
     float viewportW; float viewportH;
-};
+    // ── SDF 圆角裁剪（0.2.10，物理屏幕空间；halfW<0 = 无裁剪哨兵）──
+    float clipCx; float clipCy; float clipHalfW; float clipHalfH; float clipRadius;
+};    // 总计 21 floats = 84B（镜像 C++ QuadPushConstants）
 [[vk::push_constant]] ConstantBuffer<QuadPushConstants> pc;
 [[vk::binding(0, 0)]] Sampler2D blurTex;   // pingB：分离高斯结果（覆盖捕获盒）
 [[vk::binding(1, 0)]] Sampler2D rawTex;    // capture：未模糊降采样图（折射锐利细节）
@@ -30,7 +34,8 @@ float4 vertexMain(float2 inPosition : ATTR0,
 }
 
 [shader("fragment")]
-float4 fragmentMain(float2 fragPos : TEXCOORD0, float2 worldPos : TEXCOORD1) : SV_Target0 {
+float4 fragmentMain(float2 fragPos : TEXCOORD0, float2 worldPos : TEXCOORD1,
+                    float4 fragPosition : SV_Position) : SV_Target0 {
     float2 size = float2(pc.sizeX, pc.sizeY);
     float2 pos = fragPos * size;                // 0..1 → 元素本地像素（同 rect.slang: fragPos*fragSize）
     float2 center = size * 0.5;
@@ -66,5 +71,8 @@ float4 fragmentMain(float2 fragPos : TEXCOORD0, float2 worldPos : TEXCOORD1) : S
         float bias = 0.65 + 0.35 * dot(dir, float2(-0.6, -0.8));
         c.rgb += pc.specular * rim * rim * rim * bias;
     }
-    return float4(c.rgb, alpha);
+    // SDF 圆角裁剪（0.2.10）：片元覆盖率乘入 alpha（哨兵 halfW<0 时恒 1）
+    float cov = clipCoverage(fragPosition, float4(pc.clipCx, pc.clipCy, pc.clipHalfW, pc.clipHalfH),
+                             pc.clipRadius);
+    return float4(c.rgb, alpha * cov);
 }

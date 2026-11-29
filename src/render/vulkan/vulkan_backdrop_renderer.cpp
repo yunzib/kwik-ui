@@ -20,6 +20,7 @@ module;
 module kwik.render.vulkan.backdrop_renderer;
 import kwik.render.vulkan.context;
 import kwik.render.vulkan.pipeline_factory;    // 管线工厂（§四）
+import kwik.render.vulkan.clip_manager;        // SdfClip（0.2.10 SDF 裁剪）
 import kwik.render.command;
 import kwik.core.types;
 import std;
@@ -42,8 +43,7 @@ bool BackdropRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysical
     //    共用）；binding1 = 原始捕获图（composite 折射采样）。blur shader 仅声明
     //    binding0，binding1 静态未使用（合法），统一布局省一套 descSetLayout。
     //    blur 全屏覆盖无需混合（Blend::Write 全通道直写）；composite SrcOver。
-    //    四条均为 2 动态态（viewport/scissor）。逐值迁移，像素不变（clip 变体
-    //    静态 ref 修正除外，见下）。
+    //    四条均为 2 动态态（viewport/scissor）。逐值迁移，像素不变。
     static const VkVertexInputBindingDescription vtxBind{0, 2 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
     static const VkVertexInputAttributeDescription vtxAttr{0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
     static const VkDescriptorSetLayoutBinding sbs[2] = {
@@ -58,7 +58,6 @@ bool BackdropRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysical
     pd.pushSize = sizeof(BlurPushConstants);
     pd.blend = PipeDesc::Blend::Write;
     pd.depthStencil = PipeDesc::DS::Off;
-    pd.stencilDynStates = false;
     pd.descBindings = {sbs, 2};
     pd.renderPass = offscreenPass_;
 
@@ -86,16 +85,9 @@ bool BackdropRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysical
     compositePipeline_ = bc.pipeline;
     quadLayout_ = bc.layout;
 
-    // clip 变体：StencilTestEqual，静态 ref=1（掩码写 1，EQUAL 即"裁剪内通过"）。
-    //    修正存量 bug：手写版 VkStencilOpState{} 零初始化致静态 ref=0，语义反转
-    //    （裁剪内丢弃/裁剪外通过）；本管线未声明 stencil 动态态，运行时
-    //    vkCmdSetStencilReference 对它无效——与 rect/glyph/image clip 变体实际的
-    //    ref=1 对齐。glass.js ⑤"裁剪内玻璃"场景目视验证。
-    pd.depthStencil = PipeDesc::DS::StencilTestEqual;
-    pd.externalLayout = quadLayout_;    // 与 composite 同 layout
-    auto bk = makePipeline(device_, cache, pd);
-    if (bk.pipeline == VK_NULL_HANDLE) return false;
-    compositeClipPipeline_ = bk.pipeline;
+    // clip 变体已随 stencil 路径删除（0.2.10 SDF 裁剪）：圆角覆盖 = 片元
+    // SDF（clip 参数随 QuadPushConstants 下发）。glass ⑤"裁剪内玻璃"场景
+    // 语义不变（旧变体此处曾有 ref=0 语义反转的存量 bug，一并消亡）。
 
     return true;
 }
@@ -360,10 +352,9 @@ bool BackdropRenderer::draw(VkCommandBuffer cb, VkExtent2D ctx, VkImage canvas,
 //             （纹理与画布同构），圆角 SDF + 折射
 // ================================================================
 void BackdropRenderer::composite(VkCommandBuffer cb, VkExtent2D ctx,
-                                 const BackdropBlurCmd &cmd, bool clipped) {
+                                 const BackdropBlurCmd &cmd, const SdfClip *clip) {
     if (pingB_.view == VK_NULL_HANDLE) return;
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      clipped ? compositeClipPipeline_ : compositePipeline_);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline_);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, quadLayout_,
                             0, 1, &pingB_.descSet, 0, nullptr);
     QuadPushConstants pc{};
@@ -375,6 +366,12 @@ void BackdropRenderer::composite(VkCommandBuffer cb, VkExtent2D ctx,
     pc.m00 = cmd.t.m00; pc.m01 = cmd.t.m01; pc.m02 = cmd.t.m02;
     pc.m10 = cmd.t.m10; pc.m11 = cmd.t.m11; pc.m12 = cmd.t.m12;
     pc.viewportW = (float)ctx.width; pc.viewportH = (float)ctx.height;
+    // ── SDF 圆角裁剪（0.2.10）：clip 为空 = 无裁剪哨兵（halfW<0）──
+    pc.clipCx = clip ? clip->cx : 0.0f;
+    pc.clipCy = clip ? clip->cy : 0.0f;
+    pc.clipHalfW = clip ? clip->halfW : -1.0f;
+    pc.clipHalfH = clip ? clip->halfH : -1.0f;
+    pc.clipRadius = clip ? clip->radius : 0.0f;
     vkCmdPushConstants(cb, quadLayout_,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof(QuadPushConstants), &pc);
@@ -417,7 +414,6 @@ void BackdropRenderer::destroy() {
     if (blurHPipeline_)  { vkDestroyPipeline(device_, blurHPipeline_, nullptr);  blurHPipeline_ = VK_NULL_HANDLE; }
     if (blurVPipeline_)  { vkDestroyPipeline(device_, blurVPipeline_, nullptr);  blurVPipeline_ = VK_NULL_HANDLE; }
     if (compositePipeline_)     { vkDestroyPipeline(device_, compositePipeline_, nullptr);     compositePipeline_ = VK_NULL_HANDLE; }
-    if (compositeClipPipeline_) { vkDestroyPipeline(device_, compositeClipPipeline_, nullptr); compositeClipPipeline_ = VK_NULL_HANDLE; }
     if (blurLayout_) { vkDestroyPipelineLayout(device_, blurLayout_, nullptr); blurLayout_ = VK_NULL_HANDLE; }
     if (quadLayout_) { vkDestroyPipelineLayout(device_, quadLayout_, nullptr); quadLayout_ = VK_NULL_HANDLE; }
     if (offscreenPass_) { vkDestroyRenderPass(device_, offscreenPass_, nullptr); offscreenPass_ = VK_NULL_HANDLE; }

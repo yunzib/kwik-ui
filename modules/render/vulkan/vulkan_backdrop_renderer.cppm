@@ -19,6 +19,7 @@ module;
 export module kwik.render.vulkan.backdrop_renderer;
 import kwik.render.command;
 import kwik.core.types;
+import kwik.render.vulkan.clip_manager;    // SdfClip（0.2.10 SDF 裁剪）
 
 import std;
 
@@ -44,8 +45,10 @@ export struct QuadPushConstants {
     float cornerRadius, refraction, specular, _pad0;
     float m00, m01, m02, m10, m11, m12;
     float viewportW, viewportH;                      // = canvas extent（纹理与画布同构，UV=world/viewport）
+    // ── SDF 圆角裁剪（0.2.10，物理屏幕空间；halfW<0 = 无裁剪哨兵）──
+    float clipCx, clipCy, clipHalfW, clipHalfH, clipRadius;
 };
-static_assert(sizeof(QuadPushConstants) == 64, "QuadPushConstants size mismatch");
+static_assert(sizeof(QuadPushConstants) == 84, "QuadPushConstants size mismatch");
 
 /**
  * @brief 液态玻璃 backdrop 后端渲染器
@@ -72,8 +75,10 @@ public:
     bool draw(VkCommandBuffer cb, VkExtent2D ctx, VkImage canvas, std::uint32_t canvasW, std::uint32_t canvasH,
               VkPhysicalDevice phys, const Rect &cap, float sigmaScreen);
 
-    /** 主 pass 恢复后：合成到元素 rect（UV=世界坐标/视口，无需 cap） */
-    void composite(VkCommandBuffer cb, VkExtent2D ctx, const BackdropBlurCmd &cmd, bool clipped);
+    /** 主 pass 恢复后：合成到元素 rect（UV=世界坐标/视口，无需 cap）。
+     *  0.2.10 SDF 裁剪：clip 为空 = 无圆角裁剪；非空时片元按物理屏幕空间
+     *  圆角盒 SDF 乘覆盖系数（取代旧 stencil 裁剪变体管线） */
+    void composite(VkCommandBuffer cb, VkExtent2D ctx, const BackdropBlurCmd &cmd, const SdfClip *clip);
 
 private:
     void destroyTargets();
@@ -104,5 +109,4 @@ private:
     VkPipeline blurHPipeline_ = VK_NULL_HANDLE;
     VkPipeline blurVPipeline_ = VK_NULL_HANDLE;
     VkPipeline compositePipeline_ = VK_NULL_HANDLE;
-    VkPipeline compositeClipPipeline_ = VK_NULL_HANDLE;
 };

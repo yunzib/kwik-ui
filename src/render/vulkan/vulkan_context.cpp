@@ -57,7 +57,7 @@ VulkanContext::~VulkanContext() {
 void VulkanContext::shutdown() {
     if (vkDevice_ == VK_NULL_HANDLE) return;
     vkDeviceWaitIdle(vkDevice_);
-    destroyCanvas();    // scFramebuffers_ + stencil（SC 图归 swapchain，随链销毁）
+    destroyCanvas();    // scFramebuffers_ + depth（SC 图归 swapchain，随链销毁）
     for (auto &s : imageAvailableSemaphores_)
         if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
     imageAvailableSemaphores_.clear();
@@ -148,11 +148,11 @@ bool VulkanContext::initialize(void *nativeHandle) {
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t5).count());
 
     auto t6 = std::chrono::steady_clock::now();
-    if (!createStencilImage()) {
+    if (!createDepthImage()) {
         shutdown();
         return false;
     }
-    Log::info("[startup] ctx.createStencilImage = {} ms",
+    Log::info("[startup] ctx.createDepthImage = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t6).count());
 
     auto t7 = std::chrono::steady_clock::now();
@@ -249,10 +249,10 @@ bool VulkanContext::resize(int w, int h) {
     // 新链已建立，安全销毁旧链
     if (oldSwapchain != VK_NULL_HANDLE) { vkDestroySwapchainKHR(vkDevice_, oldSwapchain, nullptr); }
 
-    if (!createStencilImage() || !createScFramebuffers()) {
+    if (!createDepthImage() || !createScFramebuffers()) {
         Log::error("resize: sc framebuffer recreation failed ({}x{})", targetW, targetH,
                    std::source_location::current());
-        // stencil/帧缓冲缺失新链同样不可呈现——释放进"无 swapchain"恢复态
+        // depth/帧缓冲缺失新链同样不可呈现——释放进"无 swapchain"恢复态
         // （beginFrame 帧首重试，残件由下次 resize 的 destroyCanvas 清理）
         cleanupSwapchain();
         return false;
@@ -532,30 +532,30 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(commandBuffers_[frameIndex_], &bi);
 
-    // ── ③' 每帧显式清深度/模板一次（depth=1, stencil=0）──
-    // pass 用 LOAD 保留（液态玻璃中断/恢复不丢模板），清深改由帧首完成：
-    // UNDEFINED→TRANSFER_DST（弃旧内容）→ clear → DEPTH_STENCIL_ATTACHMENT（= initialLayout）
+    // ── ③' 每帧显式清深度一次（depth=1；0.2.10 SDF 裁剪后无 stencil）──
+    // pass 用 LOAD 保留（液态玻璃中断/恢复不丢深度），清深改由帧首完成：
+    // UNDEFINED→TRANSFER_DST（弃旧内容）→ clear → DEPTH_ATTACHMENT（= initialLayout）
     {
         VkCommandBuffer cbk = commandBuffers_[frameIndex_];
-        VkImageSubresourceRange dsRange{VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
+        VkImageSubresourceRange dsRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
         VkImageMemoryBarrier toClear{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         toClear.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         toClear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         toClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         toClear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        toClear.image = canvasStencilImage_;
+        toClear.image = canvasDepthImage_;
         toClear.subresourceRange = dsRange;
         toClear.srcQueueFamilyIndex = toClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         vkCmdPipelineBarrier(cbk, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &toClear);
         VkClearDepthStencilValue dsv{1.0f, 0};
-        vkCmdClearDepthStencilImage(cbk, canvasStencilImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dsv, 1, &dsRange);
+        vkCmdClearDepthStencilImage(cbk, canvasDepthImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dsv, 1, &dsRange);
         VkImageMemoryBarrier toAtt{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         toAtt.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         toAtt.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         toAtt.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         toAtt.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        toAtt.image = canvasStencilImage_;
+        toAtt.image = canvasDepthImage_;
         toAtt.subresourceRange = dsRange;
         toAtt.srcQueueFamilyIndex = toAtt.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         vkCmdPipelineBarrier(cbk, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -810,13 +810,13 @@ void VulkanContext::cleanupSwapchain() {
 }
 // ================================================================
 // RenderPass — 主色附件（SC image, 1x, LOAD_OP_LOAD, finalLayout=PRESENT_SRC）
-// + DepthStencil（1x, LOAD）
+// + Depth（D16_UNORM, 1x, LOAD；0.2.10 SDF 裁剪后无 stencil——圆角裁剪 =
+// 片元 SDF 覆盖，D24S8 全屏附件退役为 D16 纯 depth，仅 mesh 3D 消费）
 // 无持久画布：颜色附件即被 acquire 的 SC image，pass 结束自动达 present
 // 布局（正常帧零手动 barrier）；LOAD_OP_LOAD 保留直渲增量所需的历史内容
-// （带外旧像素即最新像素）。DepthStencil 用 LOAD + ATTACHMENT initialLayout：
-// 液态玻璃帧中途中断/恢复主 pass 时模板内容不丢（stencil 裁剪内玻璃可见）。
-// 每帧开头由 beginFrame 显式 vkCmdClearDepthStencilImage 清一次
-// （depth=1, stencil=0），跨帧无需保留。
+// （带外旧像素即最新像素）。Depth 用 LOAD + ATTACHMENT initialLayout：
+// 液态玻璃帧中途中断/恢复主 pass 时深度内容不丢。每帧开头由 beginFrame
+// 显式清一次 depth=1，跨帧无需保留。
 // ================================================================
 bool VulkanContext::createRenderPass() {
     VkAttachmentDescription colorAtt{};
@@ -829,25 +829,25 @@ bool VulkanContext::createRenderPass() {
     colorAtt.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     colorAtt.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;    // pass 结束直达 present（无 canvas→SC 拷贝段）
 
-    VkAttachmentDescription stencilAtt{};
-    stencilAtt.format = VK_FORMAT_D24_UNORM_S8_UINT;
-    stencilAtt.samples = VK_SAMPLE_COUNT_1_BIT;
-    stencilAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    stencilAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    stencilAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    stencilAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
-    stencilAtt.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    stencilAtt.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    VkAttachmentDescription depthAtt{};
+    depthAtt.format = depthFormat_;
+    depthAtt.samples = VK_SAMPLE_COUNT_1_BIT;
+    depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    depthAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depthAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAtt.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depthAtt.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
     VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkAttachmentReference stencilRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference depthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &colorRef;
-    subpass.pDepthStencilAttachment = &stencilRef;
+    subpass.pDepthStencilAttachment = &depthRef;
 
-    VkAttachmentDescription atts[] = {colorAtt, stencilAtt};
+    VkAttachmentDescription atts[] = {colorAtt, depthAtt};
     VkRenderPassCreateInfo rpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     rpInfo.attachmentCount = 2;
     rpInfo.pAttachments = atts;
@@ -857,13 +857,13 @@ bool VulkanContext::createRenderPass() {
 }
 // ================================================================
 // createScFramebuffers — 每张 SC image 一个 framebuffer（直渲 swapchain，
-// 无持久画布）；颜色附件各绑各的 view，stencil 附件共享单份 view
+// 无持久画布）；颜色附件各绑各的 view，depth 附件共享单份 view
 // （帧首显式清一次，跨帧不承载内容）。随 swapchain 生命周期重建。
 // ================================================================
 bool VulkanContext::createScFramebuffers() {
     scFramebuffers_.resize(swapchainImageViews_.size());
     for (std::size_t i = 0; i < swapchainImageViews_.size(); i++) {
-        VkImageView atts[] = {swapchainImageViews_[i], canvasStencilView_};
+        VkImageView atts[] = {swapchainImageViews_[i], canvasDepthView_};
         VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fb.renderPass = renderPass_;
         fb.attachmentCount = 2;
@@ -1041,19 +1041,35 @@ VkShaderModule VulkanContext::createShaderModule(VkDevice device, const std::uin
     return mod;
 }
 // ================================================================
-// createStencilImage — Stencil 附件（D24S8, 1x, 单份，不随 swapchain 轮转）
-// 无持久颜色画布：主色即各 SC image（直渲 swapchain），此处只建模板。
-// 帧首每帧显式清一次（跨帧不承载内容），玻璃中断/恢复靠 pass LOAD 保留帧内值
+// createDepthImage — Depth 附件（1x，单份，不随 swapchain 轮转）
+// 0.2.10 SDF 裁剪后无 stencil：D24S8 全屏附件退役为 D16_UNORM 纯 depth
+// （4B→2B/px，1920×1200 省 4.6M），仅 mesh 3D 消费。无持久颜色画布：
+// 主色即各 SC image（直渲 swapchain）。帧首每帧显式清一次（跨帧不承载
+// 内容），玻璃中断/恢复靠 pass LOAD 保留帧内值。
+// 格式探测：D16 → D32 → D24S8（首个支持 depth attachment 用途者）
 // ================================================================
-bool VulkanContext::createStencilImage() {
+bool VulkanContext::createDepthImage() {
     VkExtent2D ext = swapchainExtent_;
 
-    // ── Stencil 附件（D24S8, 1x, 单份）──
-    // TRANSFER_DST：beginFrame 帧首 vkCmdClearDepthStencilImage 需要（pass 内 LOAD 保留，
-    // 液态玻璃中断/恢复主 pass 时模板不丢）
+    // ── 格式探测：D16 → D32 → D24S8（首个支持 depth attachment 用途者）──
+    const VkFormat candidates[] = {VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT};
+    depthFormat_ = VK_FORMAT_D16_UNORM;
+    for (auto fmt : candidates) {
+        VkImageFormatProperties p{};
+        if (vkGetPhysicalDeviceImageFormatProperties(vkPhysicalDevice_, fmt, VK_IMAGE_TYPE_2D,
+                                                     VK_IMAGE_TILING_OPTIMAL,
+                                                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, &p) == VK_SUCCESS) {
+            depthFormat_ = fmt;
+            break;
+        }
+    }
+
+    // ── Depth 附件（1x，单份）──
+    // TRANSFER_DST：beginFrame 帧首显式清需要（pass 内 LOAD 保留，
+    // 液态玻璃中断/恢复主 pass 时深度不丢）
     VkImageCreateInfo sImg{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     sImg.imageType = VK_IMAGE_TYPE_2D;
-    sImg.format = VK_FORMAT_D24_UNORM_S8_UINT;
+    sImg.format = depthFormat_;
     sImg.extent = {ext.width, ext.height, 1};
     sImg.mipLevels = 1;
     sImg.arrayLayers = 1;
@@ -1061,36 +1077,36 @@ bool VulkanContext::createStencilImage() {
     sImg.tiling = VK_IMAGE_TILING_OPTIMAL;
     sImg.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     sImg.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(vkDevice_, &sImg, nullptr, &canvasStencilImage_) != VK_SUCCESS) return false;
+    if (vkCreateImage(vkDevice_, &sImg, nullptr, &canvasDepthImage_) != VK_SUCCESS) return false;
     VkMemoryRequirements smr;
-    vkGetImageMemoryRequirements(vkDevice_, canvasStencilImage_, &smr);
+    vkGetImageMemoryRequirements(vkDevice_, canvasDepthImage_, &smr);
     VkMemoryAllocateInfo sAlloc{
         VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, smr.size,
         findMemoryType(vkPhysicalDevice_, smr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    if (vkAllocateMemory(vkDevice_, &sAlloc, nullptr, &canvasStencilMemory_) != VK_SUCCESS) return false;
-    if (vkBindImageMemory(vkDevice_, canvasStencilImage_, canvasStencilMemory_, 0) != VK_SUCCESS) return false;
+    if (vkAllocateMemory(vkDevice_, &sAlloc, nullptr, &canvasDepthMemory_) != VK_SUCCESS) return false;
+    if (vkBindImageMemory(vkDevice_, canvasDepthImage_, canvasDepthMemory_, 0) != VK_SUCCESS) return false;
     VkImageViewCreateInfo sView{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    sView.image = canvasStencilImage_;
+    sView.image = canvasDepthImage_;
     sView.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    sView.format = VK_FORMAT_D24_UNORM_S8_UINT;
-    sView.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(vkDevice_, &sView, nullptr, &canvasStencilView_) != VK_SUCCESS) return false;
+    sView.format = depthFormat_;
+    sView.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(vkDevice_, &sView, nullptr, &canvasDepthView_) != VK_SUCCESS) return false;
 
-    // ── 初始化 Stencil Image 布局（UNDEFINED→ATTACHMENT；颜色画布已不存在，
+    // ── 初始化 Depth Image 布局（UNDEFINED→ATTACHMENT；颜色画布已不存在，
     //    SC 图首用帧由全量兜底重放负责内容）──
     runOneOff(vkDevice_, commandPool_, vkQueue_, [this](VkCommandBuffer initCb) {
-        VkImageMemoryBarrier stencilBar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        stencilBar.srcAccessMask = 0;
-        stencilBar.dstAccessMask =
+        VkImageMemoryBarrier depthBar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        depthBar.srcAccessMask = 0;
+        depthBar.dstAccessMask =
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
-        stencilBar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        stencilBar.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        stencilBar.srcQueueFamilyIndex = stencilBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        stencilBar.image = canvasStencilImage_;
-        stencilBar.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
+        depthBar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        depthBar.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depthBar.srcQueueFamilyIndex = depthBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        depthBar.image = canvasDepthImage_;
+        depthBar.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
         vkCmdPipelineBarrier(initCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 0,
-                             0, nullptr, 0, nullptr, 1, &stencilBar);
+                             0, nullptr, 0, nullptr, 1, &depthBar);
     });
     return true;
 }
@@ -1098,23 +1114,23 @@ bool VulkanContext::createStencilImage() {
 // destroyCanvas
 // ================================================================
 void VulkanContext::destroyCanvas() {
-    // framebuffer 引用 SC image view 与 stencil view，须先于两者销毁
-    // （直渲 swapchain：此处只销毁每图帧缓冲 + stencil，SC 图归 swapchain 管）
+    // framebuffer 引用 SC image view 与 depth view，须先于两者销毁
+    // （直渲 swapchain：此处只销毁每图帧缓冲 + depth，SC 图归 swapchain 管）
     for (auto fb : scFramebuffers_) {
         if (fb) vkDestroyFramebuffer(vkDevice_, fb, nullptr);
     }
     scFramebuffers_.clear();
-    if (canvasStencilView_) {
-        vkDestroyImageView(vkDevice_, canvasStencilView_, nullptr);
-        canvasStencilView_ = VK_NULL_HANDLE;
+    if (canvasDepthView_) {
+        vkDestroyImageView(vkDevice_, canvasDepthView_, nullptr);
+        canvasDepthView_ = VK_NULL_HANDLE;
     }
-    if (canvasStencilImage_) {
-        vkDestroyImage(vkDevice_, canvasStencilImage_, nullptr);
-        canvasStencilImage_ = VK_NULL_HANDLE;
+    if (canvasDepthImage_) {
+        vkDestroyImage(vkDevice_, canvasDepthImage_, nullptr);
+        canvasDepthImage_ = VK_NULL_HANDLE;
     }
-    if (canvasStencilMemory_) {
-        vkFreeMemory(vkDevice_, canvasStencilMemory_, nullptr);
-        canvasStencilMemory_ = VK_NULL_HANDLE;
+    if (canvasDepthMemory_) {
+        vkFreeMemory(vkDevice_, canvasDepthMemory_, nullptr);
+        canvasDepthMemory_ = VK_NULL_HANDLE;
     }
 }
 // ── accessor 实现 ──

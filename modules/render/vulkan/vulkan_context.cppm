@@ -38,9 +38,11 @@ export struct GlyphPushConstants {
     float textContrast; float pageIndex;
     float m00, m01, m02;    // ← 矩阵（offset 64）
     float m10, m11, m12;    //    offset 76
-    // 总计 88 字节
+    // ── SDF 圆角裁剪（0.2.10，物理屏幕空间；halfW<0 = 无裁剪哨兵）──
+    float clipCx, clipCy, clipHalfW, clipHalfH, clipRadius;
+    // 总计 108 字节
 };
-static_assert(sizeof(GlyphPushConstants) == 88, "GlyphPushConstants size mismatch");
+static_assert(sizeof(GlyphPushConstants) == 108, "GlyphPushConstants size mismatch");
 
 // ── 图片绘制 Push Constants ──
 export struct ImagePushConstants {
@@ -51,18 +53,20 @@ export struct ImagePushConstants {
     float cornerRadius;
     float m00, m01, m02;    // ← 矩阵
     float m10, m11, m12;
-    // 总计 84 字节
+    // ── SDF 圆角裁剪（0.2.10，物理屏幕空间；halfW<0 = 无裁剪哨兵）──
+    float clipCx, clipCy, clipHalfW, clipHalfH, clipRadius;
+    // 总计 104 字节
 };
-static_assert(sizeof(ImagePushConstants) == 84, "ImagePushConstants size mismatch");
+static_assert(sizeof(ImagePushConstants) == 104, "ImagePushConstants size mismatch");
 
 // ── YUV 图像绘制 Push Constants（V1 推流批 2，镜像 shaders/image_yuv.slang）──
-// = ImagePushConstants 84B + mode 4B（位表见 image_yuv.slang 文件头）。
+// = ImagePushConstants 104B（含 clip 段）+ mode 4B（位表见 image_yuv.slang 文件头）。
 // 着色器侧平铺声明（不嵌套结构——std430 会把嵌套结构补齐到 16 倍数致偏移错位）
 export struct YuvPushConstants {
-    ImagePushConstants base;    // 与 image 管线同布局（offset 0..83）
-    std::uint32_t mode;              // offset 84
+    ImagePushConstants base;    // 与 image 管线同布局（offset 0..103）
+    std::uint32_t mode;              // offset 104
 };
-static_assert(sizeof(YuvPushConstants) == 88, "YuvPushConstants size mismatch");
+static_assert(sizeof(YuvPushConstants) == 108, "YuvPushConstants size mismatch");
 
 // ── FrameToken: 每帧由 beginFrame 产出，子渲染器通过此对象获取 Vulkan 句柄 ──
 export struct FrameToken {
@@ -175,7 +179,7 @@ public:
     std::uint32_t frameIndex() const { return frameIndex_; }
 
 private:
-    VkFormat depthStencilFormat_ = VK_FORMAT_D24_UNORM_S8_UINT;
+    VkFormat depthStencilFormat_ = VK_FORMAT_D24_UNORM_S8_UINT;    // 遗留未消费（depth 实际选型见 depthFormat_）
     std::function<void(VkCommandBuffer)> prePassHook_;    ///< 帧首预处理（见 setPrePassHook；渲染线程调用）
     PFN_vkGetMemoryHostPointerPropertiesEXT getHostPointerProps_ = nullptr;    ///< 宿主内存导入（未启用为空）
     VkDeviceSize hostImportAlignment_ = 0;                                     ///< 导入对齐要求
@@ -204,11 +208,13 @@ private:
     std::vector<VkFence> inFlightFences_;
     std::uint32_t frameIndex_ = 0;
     std::uint32_t currentImageIndex_ = 0;
-    // 无持久画布：主 pass 直渲当前 SC image（每张一个 framebuffer，共享 stencil view）
+    // 无持久画布：主 pass 直渲当前 SC image（每张一个 framebuffer，共享 depth view；
+    // 0.2.10 SDF 裁剪后附件为 D16 纯 depth，仅 mesh 3D 消费）
     std::vector<VkFramebuffer> scFramebuffers_;
-    VkImage canvasStencilImage_ = VK_NULL_HANDLE;
-    VkDeviceMemory canvasStencilMemory_ = VK_NULL_HANDLE;
-    VkImageView canvasStencilView_ = VK_NULL_HANDLE;
+    VkImage canvasDepthImage_ = VK_NULL_HANDLE;
+    VkDeviceMemory canvasDepthMemory_ = VK_NULL_HANDLE;
+    VkImageView canvasDepthView_ = VK_NULL_HANDLE;
+    VkFormat depthFormat_ = VK_FORMAT_D16_UNORM;    ///< 由 createDepthImage 探测确定（D16→D32→D24S8）
 
     bool justRecreated_ = false;        ///< swapchain 刚重建，首个成功帧需全量重绘（旧图内容全部失效）
     bool suboptimalPending_ = false;    ///< acquire/present 报告过 SUBOPTIMAL，下帧主动重建
@@ -227,7 +233,7 @@ private:
     bool createInstance(void *nativeHandle);
     bool pickPhysicalDevice();
     bool createLogicalDevice();
-    bool createStencilImage();
+    bool createDepthImage();
     void destroyCanvas();
     bool createSwapchain(VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE);
     void cleanupSwapchain();

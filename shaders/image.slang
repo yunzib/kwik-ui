@@ -17,7 +17,9 @@ struct ImagePushConstants {
     float cornerRadius;
     float m00, m01, m02;    // 矩阵（行主序 2×3）
     float m10, m11, m12;
-};
+    // ── SDF 圆角裁剪（0.2.10，物理屏幕空间；halfW<0 = 无裁剪哨兵）──
+    float clipCx, clipCy, clipHalfW, clipHalfH, clipRadius;
+};    // 总计 26 floats = 104B（镜像 C++ ImagePushConstants）
 
 [[vk::push_constant]] ConstantBuffer<ImagePushConstants> pc;
 
@@ -36,6 +38,8 @@ VertOutput vertexMain(float2 inPosition : ATTR0) {
 [shader("fragment")]
 float4 fragmentMain(VertOutput input) : SV_Target0 {
     float4 texColor = imageTex.Sample(input.fragUV);
-    // 无圆角时覆盖率恒 1（等价原直出 float4(rgb, a) * opacity）
-    return float4(texColor.rgb, texColor.a * roundedCornerAlpha(input)) * input.fragColor.a;
+    // 无圆角/无裁剪时覆盖率恒 1（等价原直出 float4(rgb, a) * opacity）
+    float cov = clipCoverage(input.position, float4(pc.clipCx, pc.clipCy, pc.clipHalfW, pc.clipHalfH),
+                             pc.clipRadius);
+    return float4(texColor.rgb, texColor.a * roundedCornerAlpha(input) * cov) * input.fragColor.a;
 }

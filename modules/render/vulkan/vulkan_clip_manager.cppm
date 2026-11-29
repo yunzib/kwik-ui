@@ -19,11 +19,24 @@ export module kwik.render.vulkan.clip_manager;
 import std;
 import kwik.core.types;
 
+/** @brief 圆角裁剪 SDF（物理屏幕空间，轴对齐；0.2.10 SDF 裁剪取代 stencil）
+ *
+ *  cx/cy = 圆角盒中心（物理像素），halfW/halfH = 半宽/半高，radius = 圆角半径。
+ *  halfW < 0 = 无裁剪哨兵。仅 level-0 圆角裁剪携带（嵌套裁剪历来是 scissor
+ *  矩形交集，语义不变）。旋转矩阵下退化为 AABB 圆角盒（与现行嵌套同级降级）
+ *  ——物理盒由 VulkanBackend 烘焙（t 变换 + sqrt|det| 缩放）。
+ */
+export struct SdfClip {
+    float cx, cy;
+    float halfW, halfH;
+    float radius;
+};
+
 export class ClipManager {
 public:
     ClipManager() = default;
     void beginFrame(const VkExtent2D &, const VkRect2D &initialScissor);
-    void pushClipRoundedRect(VkCommandBuffer cmd, const Rect &rect, float radius);
+    void pushClipRoundedRect(VkCommandBuffer cmd, const Rect &rect, float radius, const SdfClip &sdf);
     void resetClip(VkCommandBuffer cmd);
     void saveState();
     void restoreState(VkCommandBuffer cmd);
@@ -38,6 +51,12 @@ public:
     /** @brief 当前最内侧裁剪矩形（物理），无裁剪返回 nullopt */
     std::optional<Rect> currentScissor() const;
 
+    /** @brief 当前活动圆角裁剪 SDF；无返回 nullopt。渲染器据此装配片元
+     *  SDF 覆盖参数（随 push constants / rect UBO 下发） */
+    const SdfClip *currentSdf() const {
+        return activeSdf_ ? &*activeSdf_ : nullptr;
+    }
+
     /** @brief 当前可画域（物理）：裁剪栈顶；空栈回退伤害带 scissor
      *  （beginFrame 已对渲染区求交）——mesh 等自带视口命令的求交基准 */
     Rect effectiveBounds() const;
@@ -50,13 +69,15 @@ public:
     VkRect2D toScissor(const Rect &r) const;
 
     /** @brief 无栈扰动地把 2D 默认动态态重新应用到 GPU：scissor（栈顶或
-     *  伤害带）+ viewport 回全屏 + 模板状态（render pass 重启后恢复、
-     *  mesh/backdrop 等自带视口命令收尾用） */
+     *  伤害带）+ viewport 回全屏（render pass 重启后恢复、mesh/backdrop 等
+     *  自带视口命令收尾用；0.2.10 SDF 裁剪后无模板态） */
     void reapplyState(VkCommandBuffer cmd);
 
 private:
     std::vector<Rect> clipStack_;
     std::vector<std::vector<Rect>> clipSaveStack_;
+    std::optional<SdfClip> activeSdf_;                  ///< level-0 圆角裁剪 SDF（嵌套期间保持）
+    std::vector<std::optional<SdfClip>> sdfSaveStack_;  ///< save/restore 配对的 SDF 快照
     float globalAlpha_ = 1.0f;
     std::vector<float> alphaSaveStack_;
     VkRect2D initialScissor_ = {{0, 0}, {0, 0}};

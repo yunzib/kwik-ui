@@ -20,6 +20,7 @@ import std;
 import kwik.core.types;
 import kwik.render.command;
 import kwik.render.vulkan.context;
+import kwik.render.vulkan.clip_manager;    // SdfClip（0.2.10 SDF 裁剪）
 import kwik.render.text.types;
 
 
@@ -34,19 +35,17 @@ public:
     void destroy();
 
     void uploadPendingGlyphs(const DeviceContext &dc);
+    /** @brief 单字形绘制（0.2.10 SDF 裁剪：clip 为空 = 无圆角裁剪；非空时片元
+     *  按物理屏幕空间圆角盒 SDF 乘覆盖系数，取代旧 stencil 裁剪变体） */
     void drawGlyph(VkCommandBuffer cb, VkExtent2D extent, const DrawGlyphCmd &cmd, float globalAlpha,
-                   const Transform2D &t);
-    void drawGlyphClipped(VkCommandBuffer cb, VkExtent2D extent, const DrawGlyphCmd &cmd, float globalAlpha,
-                          const Transform2D &t);
+                   const Transform2D &t, const SdfClip *clip = nullptr);
 
 private:
     VkDevice device_ = VK_NULL_HANDLE;
     VkBuffer vertexBuffer_ = VK_NULL_HANDLE;
     VkBuffer indexBuffer_ = VK_NULL_HANDLE;
     VkPipeline glyphPipeline_ = VK_NULL_HANDLE;
-    VkPipeline glyphClipPipeline_ = VK_NULL_HANDLE;
     VkPipelineLayout glyphPipelineLayout_ = VK_NULL_HANDLE;
-    VkPipelineLayout glyphClipPipelineLayout_ = VK_NULL_HANDLE;    // clip 变体（工厂各建等价 layout）
     VkDescriptorSetLayout glyphDescSetLayout_ = VK_NULL_HANDLE;
     VkDescriptorPool glyphDescPool_ = VK_NULL_HANDLE;
     VkDescriptorSet glyphDescSet_ = VK_NULL_HANDLE;

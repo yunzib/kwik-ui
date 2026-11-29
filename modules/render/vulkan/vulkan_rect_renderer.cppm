@@ -18,13 +18,25 @@ module;
 export module kwik.render.vulkan.rect_renderer;
 import std;
 import kwik.core.types;
+import kwik.render.vulkan.clip_manager;    // SdfClip（0.2.10 SDF 裁剪）
 
 export class RectRenderer {
 public:
     RectRenderer() = default;
     ~RectRenderer();
-    bool create(VkDevice device, VkPipelineCache cache, VkRenderPass renderPass, VkBuffer vertexBuffer, VkBuffer indexBuffer);
+    bool create(VkDevice device, VkPhysicalDevice physicalDevice, VkPipelineCache cache, VkRenderPass renderPass,
+                VkBuffer vertexBuffer, VkBuffer indexBuffer);
     void destroy();
+
+    /** @brief 帧槽对齐：绑定本帧 clip UBO 槽位并写入"无裁剪"哨兵（fence
+     *  等待周期与 ctx 帧槽同源，槽复用距 3 帧 = fence 距，CPU 重写不与在飞
+     *  帧 GPU 读竞争）。由 VulkanBackend::beginFrame 调用 */
+    void beginFrameSlot(std::uint32_t frameSlot);
+
+    /** @brief 裁剪推进/回退时把当前 SdfClip 写入本帧 UBO 槽（32B memcpy，
+     *  host-coherent 即写即对后续命令提交可见）。由 VulkanBackend 在
+     *  pushClip/popState 后调用 */
+    void updateClipSdf(std::uint32_t frameSlot, const SdfClip &sdf);
 
     void clear(VkCommandBuffer cmd, VkExtent2D extent, const Color &color);
     void fillRect(VkCommandBuffer cmd, VkExtent2D extent, const Rect &rect, const Color &color, const Transform2D &t);
@@ -39,8 +51,8 @@ public:
                            float strokeWidth, float globalAlpha, const Transform2D &t);
     void drawShadow(VkCommandBuffer cmd, VkExtent2D extent, const Rect &rect, float radius, const Shadow &shadow,
                     float globalAlpha, const Transform2D &t);
-    void writeStencilMask(VkCommandBuffer cmd, VkExtent2D extent, const Rect &rect, float radius, const Transform2D &t);
-    void disableStencilTest(VkCommandBuffer cmd);
+    // 0.2.10 SDF 裁剪：writeStencilMask/disableStencilTest 与 stencil 掩码
+    // 管线随 stencil 路径删除（圆角覆盖 = 片元读 clip UBO）
 
 private:
     VkDevice device_ = VK_NULL_HANDLE;
@@ -50,5 +62,13 @@ private:
     VkPipeline fillPipeline_ = VK_NULL_HANDLE;
     VkPipeline strokePipeline_ = VK_NULL_HANDLE;
     VkPipeline shadowPipeline_ = VK_NULL_HANDLE;
-    VkPipeline stencilPipeline_ = VK_NULL_HANDLE;
+    // ── clip UBO（set 0：片元读当前圆角裁剪 SDF；rect push 常量已满额
+    //    128B，裁剪参数走小 UBO，每绘制绑定）──
+    VkDescriptorSetLayout clipSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorPool clipDescPool_ = VK_NULL_HANDLE;
+    VkBuffer clipUbo_ = VK_NULL_HANDLE;
+    VkDeviceMemory clipUboMemory_ = VK_NULL_HANDLE;
+    std::byte *clipUboMapped_ = nullptr;                ///< 常驻映射（3 帧槽 × 256B 步距，按槽基址 memcpy）
+    VkDescriptorSet clipSets_[3] = {};                  ///< 每帧槽一份（offset = 槽×256B）
+    std::uint32_t frameSlot_ = 0;
 };

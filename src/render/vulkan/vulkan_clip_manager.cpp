@@ -50,6 +50,7 @@ void ClipManager::beginFrame(const VkExtent2D &extent, const VkRect2D &initialSc
     clipStack_.clear();
     clipSaveStack_.clear();
     alphaSaveStack_.clear();
+    activeSdf_.reset();
     // 伤害带 scissor 同样收口：backend 只对偏移保证非负，不保证对 extent 求交；
     // int 域用 int64 中转防回卷。空栈回退（resetClip/restoreState/reapplyState）
     // 都直接使用它，必须在源头保证合法。
@@ -63,7 +64,8 @@ void ClipManager::beginFrame(const VkExtent2D &extent, const VkRect2D &initialSc
     renderExtent_ = extent;
 }
 
-void ClipManager::pushClipRoundedRect(VkCommandBuffer cmd, const Rect &rect, float /*radius*/) {
+void ClipManager::pushClipRoundedRect(VkCommandBuffer cmd, const Rect &rect, float /*radius*/, const SdfClip &sdf) {
+    activeSdf_ = sdf;    // level-0 圆角裁剪 SDF（嵌套期间保持不变）
     // 嵌套求交语义：新 clip 只能「缩小当前可画区」（外层视口/伤害带约束在嵌套链上
     // 永续）。此前为「替换」语义——陈旧在途快照的越界矩形会把伤害带 scissor 整个
     // 顶掉，其内容画进伤害带之外（代码卡盖住顶栏语言按钮的直接机制）。
@@ -80,6 +82,9 @@ void ClipManager::pushClipRoundedRect(VkCommandBuffer cmd, const Rect &rect, flo
 
 void ClipManager::resetClip(VkCommandBuffer cmd) {
     if (!clipStack_.empty()) clipStack_.pop_back();
+    // 回到 level 0：level-0 圆角裁剪离场，SDF 清除（对齐旧 stencil 语义——
+    // 模板掩码同样只在回到无裁剪时关闭）
+    if (clipStack_.empty()) activeSdf_.reset();
     VkRect2D sc = clipStack_.empty() ? initialScissor_    // beginFrame 已对渲染区求交
                                      : clampToRenderArea(clipStack_.back(), renderExtent_);
     vkCmdSetScissor(cmd, 0, 1, &sc);
@@ -88,6 +93,7 @@ void ClipManager::resetClip(VkCommandBuffer cmd) {
 void ClipManager::saveState() {
     clipSaveStack_.push_back(clipStack_);
     alphaSaveStack_.push_back(globalAlpha_);
+    sdfSaveStack_.push_back(activeSdf_);
 }
 
 void ClipManager::restoreState(VkCommandBuffer cmd) {
@@ -98,6 +104,10 @@ void ClipManager::restoreState(VkCommandBuffer cmd) {
     if (!alphaSaveStack_.empty()) {
         globalAlpha_ = alphaSaveStack_.back();
         alphaSaveStack_.pop_back();
+    }
+    if (!sdfSaveStack_.empty()) {
+        activeSdf_ = std::move(sdfSaveStack_.back());
+        sdfSaveStack_.pop_back();
     }
     VkRect2D sc = clipStack_.empty() ? initialScissor_ : clampToRenderArea(clipStack_.back(), renderExtent_);
     vkCmdSetScissor(cmd, 0, 1, &sc);
@@ -136,13 +146,5 @@ void ClipManager::reapplyState(VkCommandBuffer cmd) {
     // 小视口的 NDC 区（G3D 页滚动后其余内容"消失"的回归根因）
     VkViewport vp{0, 0, static_cast<float>(renderExtent_.width), static_cast<float>(renderExtent_.height), 0.0f, 1.0f};
     vkCmdSetViewport(cmd, 0, 1, &vp);
-    if (clipStack_.empty()) {
-        vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
-        vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0x00);
-        vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0x00);
-    } else {
-        vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 1);
-        vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
-        vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
-    }
+    // 0.2.10 SDF 裁剪：模板态已随 stencil 路径删除（圆角覆盖 = 片元 SDF）
 }

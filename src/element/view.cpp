@@ -316,6 +316,10 @@ Rect View::paintBounds() const {
 
 // ============================================================================
 // effectBounds — 绘制影响范围（paintBounds + 特效外延，契约 #7）
+// 基线外延 1px：fill/gradient/stroke 的绘制 quad 恒向四侧外扩 kSdfPad=1
+// 逻辑 px（vulkan_rect_renderer，shader SDF 加回偏移后 alpha≈0.5 落在
+// 原始几何边上，AA 过渡带外半幅 ~0.6px 画在 bounds 外）——伤害域不含
+// 外扩环时，增量重绘帧该环无人重画，旧色 AA 边缘残留为发丝竖线。
 // 阴影 quad = 本体偏移 (offsetX,offsetY) 再四向扩 1.5·blurRadius+
 // max(spread,0)+1（真实画在
 // 体外，必须外延）；描边压在本体外 borderWidth。玻璃 backdropBlur 不外延：
@@ -325,7 +329,7 @@ Rect View::paintBounds() const {
 // ============================================================================
 Rect View::effectBounds() const {
     Rect b = paintBounds();
-    float padL = 0.0f, padT = 0.0f, padR = 0.0f, padB = 0.0f;
+    float padL = 1.0f, padT = 1.0f, padR = 1.0f, padB = 1.0f;    // AA 外扩基线（见函数头注释）
     if (props.shadow.has_value()) {
         const auto &sh = *props.shadow;
         // 与 RectRenderer::drawShadow 的 quad 扩边量对齐（1.5·blur +

@@ -99,29 +99,10 @@ PipeBundle makePipeline(VkDevice device, VkPipelineCache cache, const PipeDesc &
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
-    // depth/stencil：主 pass 子通道带 D24S8 附件——禁用态也必须提供该结构
+    // depth：主 pass 子通道带 D16 附件——禁用态也必须提供该结构
+    //（0.2.10 SDF 裁剪后无 stencil；D16_UNORM 全屏附件，mesh 3D 专用）
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     switch (d.depthStencil) {
-    case PipeDesc::DS::StencilTestEqual:
-        ds.stencilTestEnable = VK_TRUE;
-        ds.front.compareOp = VK_COMPARE_OP_EQUAL;
-        ds.front.reference = 1;               // 动态态覆盖（VK_DYNAMIC_STATE_STENCIL_REFERENCE）
-        ds.front.compareMask = 0xFF;
-        ds.front.writeMask = 0;
-        ds.back = ds.front;
-        break;
-    case PipeDesc::DS::StencilWrite:
-        // rect 掩码写入管线逐值：仅 passOp=REPLACE，fail/depthFail=KEEP
-        ds.stencilTestEnable = VK_TRUE;
-        ds.front.failOp = VK_STENCIL_OP_KEEP;
-        ds.front.passOp = VK_STENCIL_OP_REPLACE;
-        ds.front.depthFailOp = VK_STENCIL_OP_KEEP;
-        ds.front.compareOp = VK_COMPARE_OP_ALWAYS;
-        ds.front.reference = 1;
-        ds.front.compareMask = 0xFF;
-        ds.front.writeMask = 0xFF;
-        ds.back = ds.front;
-        break;
     case PipeDesc::DS::DepthWrite:
         ds.depthTestEnable = VK_TRUE;
         ds.depthWriteEnable = VK_TRUE;
@@ -132,8 +113,7 @@ PipeBundle makePipeline(VkDevice device, VkPipelineCache cache, const PipeDesc &
         break;    // 全关
     }
 
-    // 混合形态。手写版此形态为附件零初始化：MaskOnly 不混合且【不写颜色通道】
-    // （纯 stencil 用途）colorWriteMask 保持 0；Write 不混合但全通道直写（离屏 blur）
+    // 混合形态。Write 不混合但全通道直写（离屏 blur）
     VkPipelineColorBlendAttachmentState cba{};
     switch (d.blend) {
     case PipeDesc::Blend::SrcOver:
@@ -151,28 +131,16 @@ PipeBundle makePipeline(VkDevice device, VkPipelineCache cache, const PipeDesc &
         cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                              VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         break;
-    case PipeDesc::Blend::MaskOnly:
-        break;
     }
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &cba;
 
-    // 动态态（5 含 stencil 三项 / 2 仅 viewport+scissor）
-    VkDynamicState dyn5[5]{
-        VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-        VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
-        VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-    };
+    // 动态态：viewport+scissor 两态（stencil 动态态随 stencil 路径删除）
     VkDynamicState dyn2[2]{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    if (d.stencilDynStates) {
-        dy.dynamicStateCount = 5;
-        dy.pDynamicStates = dyn5;
-    } else {
-        dy.dynamicStateCount = 2;
-        dy.pDynamicStates = dyn2;
-    }
+    dy.dynamicStateCount = 2;
+    dy.pDynamicStates = dyn2;
 
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     ci.stageCount = 2;

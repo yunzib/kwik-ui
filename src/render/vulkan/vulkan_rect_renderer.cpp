@@ -23,7 +23,7 @@ import kwik.render.vulkan.context;
 import kwik.render.vulkan.pipeline_factory;    // 管线工厂（§四）
 import kwik.core.types;
 import std;
-// ── PushConstants (96 byte, 必须与 rect.vert/rect.frag 对齐) ──────
+// ── PushConstants (128 byte, 必须与 rect.slang 对齐) ──────
 namespace {
 struct PushConstants {
     float topLeftX, topLeftY;
@@ -54,23 +54,36 @@ void RectRenderer::destroy() {
     if (fillPipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(device_, fillPipeline_, nullptr);
     if (strokePipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(device_, strokePipeline_, nullptr);
     if (shadowPipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(device_, shadowPipeline_, nullptr);
-    if (stencilPipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(device_, stencilPipeline_, nullptr);
     if (pipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
-    fillPipeline_ = strokePipeline_ = shadowPipeline_ = stencilPipeline_ = VK_NULL_HANDLE;
+    fillPipeline_ = strokePipeline_ = shadowPipeline_ = VK_NULL_HANDLE;
     pipelineLayout_ = VK_NULL_HANDLE;
+    // ── clip UBO（0.2.10 SDF 裁剪）──
+    if (clipDescPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, clipDescPool_, nullptr);
+    if (clipSetLayout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, clipSetLayout_, nullptr);
+    if (clipUbo_ != VK_NULL_HANDLE) vkDestroyBuffer(device_, clipUbo_, nullptr);
+    if (clipUboMemory_ != VK_NULL_HANDLE) vkFreeMemory(device_, clipUboMemory_, nullptr);
+    clipDescPool_ = VK_NULL_HANDLE;
+    clipSetLayout_ = VK_NULL_HANDLE;
+    clipUbo_ = VK_NULL_HANDLE;
+    clipUboMemory_ = VK_NULL_HANDLE;
+    clipUboMapped_ = nullptr;
+    frameSlot_ = 0;
 }
 // ================================================================
-// create — 创建 fill / stroke / shadow / stencil 四条管线
+// create — 创建 fill / stroke / shadow 三条管线 + clip UBO
 // ================================================================
-bool RectRenderer::create(VkDevice device, VkPipelineCache cache, VkRenderPass renderPass, VkBuffer vertexBuffer, VkBuffer indexBuffer) {
+bool RectRenderer::create(VkDevice device, VkPhysicalDevice physicalDevice, VkPipelineCache cache, VkRenderPass renderPass,
+                          VkBuffer vertexBuffer, VkBuffer indexBuffer) {
     device_ = device;
     vertexBuffer_ = vertexBuffer;
     indexBuffer_ = indexBuffer;
     // ── 管线经工厂创建（清单 §四）：fill/stroke/shadow 同参三份（drawMode 在
-    //    push constant 区分）+ stencil 掩码写入变体（不混合 + passOp=REPLACE）。
-    //    四条共用一份 pipelineLayout（首建复用）。
+    //    push constant 区分）。0.2.10 SDF 裁剪：stencil 掩码写入管线删除，
+    //    圆角覆盖 = 片元读 clip UBO（set 0）。
     static const VkVertexInputBindingDescription vtxBind{0, 2 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
     static const VkVertexInputAttributeDescription vtxAttr{0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
+    static const VkDescriptorSetLayoutBinding clipBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+                                                          VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     PipeDesc pd;
     pd.vertSpv = kwik::shader::kRectVert;  pd.vertSize = kwik::shader::kRectVertSize;
     pd.fragSpv = kwik::shader::kRectFrag;  pd.fragSize = kwik::shader::kRectFragSize;
@@ -78,30 +91,89 @@ bool RectRenderer::create(VkDevice device, VkPipelineCache cache, VkRenderPass r
     pd.attrs = {&vtxAttr, 1};
     pd.pushSize = sizeof(PushConstants);
     pd.blend = PipeDesc::Blend::SrcOver;
-    pd.depthStencil = PipeDesc::DS::StencilTestEqual;
-    pd.stencilDynStates = true;
+    pd.depthStencil = PipeDesc::DS::Off;
+    pd.descBindings = {&clipBinding, 1};
     pd.renderPass = renderPass;
 
     auto b0 = makePipeline(device_, cache, pd);
     if (b0.pipeline == VK_NULL_HANDLE) { destroy(); return false; }
     fillPipeline_ = b0.pipeline;
     pipelineLayout_ = b0.layout;
+    clipSetLayout_ = b0.setLayout;
 
-    pd.externalLayout = pipelineLayout_;    // 后三条复用
+    pd.externalLayout = pipelineLayout_;    // 后两条复用
+    pd.externalSetLayout = clipSetLayout_;
     auto bs = makePipeline(device_, cache, pd);
     auto bh = makePipeline(device_, cache, pd);
     if (bs.pipeline == VK_NULL_HANDLE || bh.pipeline == VK_NULL_HANDLE) { destroy(); return false; }
     strokePipeline_ = bs.pipeline;
     shadowPipeline_ = bh.pipeline;
 
-    // stencil 掩码写入：不写颜色 + StencilWrite
-    pd.blend = PipeDesc::Blend::MaskOnly;
-    pd.depthStencil = PipeDesc::DS::StencilWrite;
-    auto bn = makePipeline(device_, cache, pd);
-    if (bn.pipeline == VK_NULL_HANDLE) { destroy(); return false; }
-    stencilPipeline_ = bn.pipeline;
+    // ── clip UBO：3 帧槽 × 256B 步距（minUniformBufferOffsetAlignment 上限
+    //    常见 256；host-coherent 即写即对后续命令提交可见）──
+    constexpr VkDeviceSize kSlotStride = 256;
+    if (!VulkanContext::createBuffer(device, physicalDevice, 3 * kSlotStride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                     clipUbo_, clipUboMemory_)) {
+        destroy();
+        return false;
+    }
+    if (vkMapMemory(device_, clipUboMemory_, 0, 3 * kSlotStride, 0,
+                    reinterpret_cast<void **>(&clipUboMapped_)) != VK_SUCCESS) {
+        destroy();
+        return false;
+    }
+    // 初始哨兵：halfW<0 = 无裁剪
+    const SdfClip noClip{0.0f, 0.0f, -1.0f, -1.0f, 0.0f};
+    for (int i = 0; i < 3; i++) {
+        std::memcpy(clipUboMapped_ + i * kSlotStride, &noClip, sizeof(SdfClip));
+    }
+
+    // ── 描述符：每帧槽一份 set（offset = 槽×256B），池 3 份 ──
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = 3;
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes = &ps;
+    if (vkCreateDescriptorPool(device_, &pi, nullptr, &clipDescPool_) != VK_SUCCESS) {
+        destroy();
+        return false;
+    }
+    for (int i = 0; i < 3; i++) {
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = clipDescPool_;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &clipSetLayout_;
+        if (vkAllocateDescriptorSets(device_, &ai, &clipSets_[i]) != VK_SUCCESS) {
+            destroy();
+            return false;
+        }
+        VkDescriptorBufferInfo bi{clipUbo_, i * kSlotStride, sizeof(SdfClip) + sizeof(float) * 3};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = clipSets_[i];
+        w.dstBinding = 0;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        w.pBufferInfo = &bi;
+        vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
+    }
+    frameSlot_ = 0;
 
     return true;
+}
+// ================================================================
+// beginFrameSlot / updateClipSdf — clip UBO 帧槽对齐与推进
+// 步距 = 256B（槽基址 = 映射基址 + 槽×256B；SdfClip 20B 写入即可）
+// ================================================================
+void RectRenderer::beginFrameSlot(std::uint32_t frameSlot) {
+    frameSlot_ = frameSlot % 3;
+    constexpr VkDeviceSize kSlotStride = 256;
+    SdfClip none{0.0f, 0.0f, -1.0f, -1.0f, 0.0f};    // 帧首哨兵：无裁剪
+    std::memcpy(clipUboMapped_ + frameSlot_ * kSlotStride, &none, sizeof(SdfClip));
+}
+void RectRenderer::updateClipSdf(std::uint32_t frameSlot, const SdfClip &sdf) {
+    constexpr VkDeviceSize kSlotStride = 256;
+    std::memcpy(clipUboMapped_ + (frameSlot % 3) * kSlotStride, &sdf, sizeof(SdfClip));
 }
 // ================================================================
 // 绘制方法
@@ -129,6 +201,9 @@ void RectRenderer::fillRoundedRect(VkCommandBuffer cmd, VkExtent2D extent, const
     else if (gradient.type == GradientType::Radial) mode = 5;
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fillPipeline_);
+    // clip UBO（set 0）：本绘制读取当前圆角裁剪 SDF（0.2.10 SDF 裁剪）
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &clipSets_[frameSlot_], 0,
+                            nullptr);
     // AA 外扩：同 strokeRoundedRect（fill/gradient 模式共用此入口）
     constexpr float kSdfPad = 1.0f;
     PushConstants pc{};
@@ -169,6 +244,8 @@ void RectRenderer::fillRoundedRect(VkCommandBuffer cmd, VkExtent2D extent, const
 void RectRenderer::drawSegment(VkCommandBuffer cmd, VkExtent2D extent, float ax, float ay, float bx, float by,
                                float halfW, const Color &color, float globalAlpha, const Transform2D &t) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fillPipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &clipSets_[frameSlot_], 0,
+                            nullptr);    // clip UBO（SDF 裁剪）
     // 胶囊包围盒 = 两端点 ± halfW
     float x0 = std::min(ax, bx) - halfW;
     float y0 = std::min(ay, by) - halfW;
@@ -211,6 +288,8 @@ void RectRenderer::drawSegment(VkCommandBuffer cmd, VkExtent2D extent, float ax,
 void RectRenderer::strokeRoundedRect(VkCommandBuffer cmd, VkExtent2D extent, const Rect &rect, float radius,
                                      const Color &color, float strokeWidth, float globalAlpha, const Transform2D &t) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, strokePipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &clipSets_[frameSlot_], 0,
+                            nullptr);    // clip UBO（SDF 裁剪）
     PushConstants pc{};
     // AA 外扩（栅格化只覆盖像素中心在 quad 内的片元——不外扩时描边外缘过渡带
     // 被裁成仅形内半带）：quad 外扩 1 逻辑 px、size/radius 同步放大，shader 端
@@ -247,6 +326,8 @@ void RectRenderer::strokeRoundedRect(VkCommandBuffer cmd, VkExtent2D extent, con
 void RectRenderer::drawShadow(VkCommandBuffer cmd, VkExtent2D extent, const Rect &rect, float radius,
                               const Shadow &shadow, float globalAlpha, const Transform2D &t) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &clipSets_[frameSlot_], 0,
+                            nullptr);    // clip UBO（SDF 裁剪）
     VkDeviceSize off = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuffer_, &off);
     vkCmdBindIndexBuffer(cmd, indexBuffer_, 0, VK_INDEX_TYPE_UINT16);
@@ -292,41 +373,6 @@ void RectRenderer::drawShadow(VkCommandBuffer cmd, VkExtent2D extent, const Rect
     vkCmdDrawIndexed(cmd, 6, 1, 0, 0, 0);
 }
 // ================================================================
-// writeStencilMask — 将圆角矩形 SDF 写入 stencil buffer
+// writeStencilMask / disableStencilTest — 已随 stencil 路径删除（0.2.10
+// SDF 裁剪）：圆角覆盖 = 片元读 clip UBO（set 0，本渲染器 create 装配）
 // ================================================================
-void RectRenderer::writeStencilMask(VkCommandBuffer cmd, VkExtent2D extent, const Rect &rect, float radius,
-                                    const Transform2D &t) {
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, stencilPipeline_);
-    VkDeviceSize off = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuffer_, &off);
-    vkCmdBindIndexBuffer(cmd, indexBuffer_, 0, VK_INDEX_TYPE_UINT16);
-    PushConstants pc{};
-    pc.topLeftX = rect.x;
-    pc.topLeftY = rect.y;
-    pc.sizeX = rect.width;
-    pc.sizeY = rect.height;
-    pc.fillR = 1.0f;
-    pc.fillG = 1.0f;
-    pc.fillB = 1.0f;
-    pc.fillA = 1.0f;
-    pc.radius = radius;
-    pc.opacity = 1.0f;
-    pc.drawMode = 0;
-    pc.viewportW = static_cast<float>(extent.width);
-    pc.viewportH = static_cast<float>(extent.height);
-    pc.m00 = t.m00;
-    pc.m01 = t.m01;
-    pc.m02 = t.m02;
-    pc.m10 = t.m10;
-    pc.m11 = t.m11;
-    pc.m12 = t.m12;
-    vkCmdPushConstants(cmd, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(PushConstants), &pc);
-    vkCmdDrawIndexed(cmd, 6, 1, 0, 0, 0);
-}
-// ================================================================
-// disableStencilTest — 关闭 stencil 测试
-// ================================================================
-void RectRenderer::disableStencilTest(VkCommandBuffer cmd) {
-    vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0x00);
-}

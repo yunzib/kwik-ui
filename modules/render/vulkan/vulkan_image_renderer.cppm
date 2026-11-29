@@ -20,6 +20,7 @@ import std;
 import kwik.core.types;
 import kwik.render.command;
 import kwik.render.vulkan.context;
+import kwik.render.vulkan.clip_manager;    // SdfClip（0.2.10 SDF 裁剪）
 import kwik.render.video_stream;    // VideoStream / FrameDesc / FrameLayout（流纹理）
 
 export class ImageRenderer {
@@ -52,10 +53,10 @@ public:
     /** @brief 查询某 id 的异步上传结果（UI 线程调用，查询即摘除该 id 回执）
      *         @return 0=在途 1=已落地（源像素可释放） 2=上传失败（可重试） */
     int queryUploadResult(std::uint32_t id);
+    /** @brief 图像绘制（0.2.10 SDF 裁剪：clip 为空 = 无圆角裁剪；非空时片元
+     *  按物理屏幕空间圆角盒 SDF 乘覆盖系数，取代旧 stencil 裁剪变体） */
     void drawImage(VkCommandBuffer cb, VkExtent2D extent, const DrawImageCmd &cmd, float globalAlpha,
-                   const Transform2D &t);
-    void drawImageClipped(VkCommandBuffer cb, VkExtent2D extent, const DrawImageCmd &cmd, float globalAlpha,
-                          const Transform2D &t);
+                   const Transform2D &t, const SdfClip *clip = nullptr);
 
     /** @brief 查普通纹理的 descSet（Mesh 贴图管线按 textureId 取采样绑定；
      *  流纹理别名/未落地 id 返回空句柄 → 调用方回退纯色路径。仅渲染线程） */
@@ -68,12 +69,10 @@ private:
     VkBuffer vertexBuffer_ = VK_NULL_HANDLE;
     VkBuffer indexBuffer_ = VK_NULL_HANDLE;
     VkPipeline imagePipeline_ = VK_NULL_HANDLE;
-    VkPipeline imageClipPipeline_ = VK_NULL_HANDLE;
     VkPipelineLayout imagePipelineLayout_ = VK_NULL_HANDLE;
-    VkPipelineLayout imageClipPipelineLayout_ = VK_NULL_HANDLE;    // clip 变体（工厂各建等价 layout）
     VkDescriptorSetLayout imageDescSetLayout_ = VK_NULL_HANDLE;
-    // YUV 管线（V1 批 2）：三平面 combined sampler + push 88B；裁剪/非裁剪共用
-    // 一条（深度模板态同 image 主管线 StencilTestEqual，无裁剪时比较掩码 0 恒通过）
+    // YUV 管线（V1 批 2）：三平面 combined sampler + push；裁剪随主管线
+    // 一致走片元 SDF（0.2.10），单条管线
     VkPipeline yuvPipeline_ = VK_NULL_HANDLE;
     VkPipelineLayout yuvPipelineLayout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout yuvDescSetLayout_ = VK_NULL_HANDLE;
@@ -201,5 +200,5 @@ private:
     /** @brief 流纹理绘制（drawImage/drawImageClipped 按别名表分派到此；RGB 复用
      *         image 管线、YUV 走 yuv 管线，均采样最近写入的环槽） */
     void drawStream(VkCommandBuffer cb, VkExtent2D extent, const DrawImageCmd &cmd, float globalAlpha,
-                    const Transform2D &t, bool clipped);
+                    const Transform2D &t, const SdfClip *clip);
 };

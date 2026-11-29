@@ -53,7 +53,8 @@ bool VulkanBackend::initialize(void *native) {
     };
     auto t1 = std::chrono::steady_clock::now();
 
-    if (!rect_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.renderPass(), ctx_.vertexBuffer(), ctx_.indexBuffer())) {
+    if (!rect_.create(ctx_.device(), ctx_.physicalDevice(), ctx_.pipelineCache(), ctx_.renderPass(), ctx_.vertexBuffer(),
+                      ctx_.indexBuffer())) {
         ctx_.shutdown();
         return false;
     }
@@ -140,6 +141,7 @@ bool VulkanBackend::beginFrame(const Rect &dirtyRectPhysical, const Rect &dirtyR
     VkRect2D sc{{static_cast<std::int32_t>(U.x), static_cast<std::int32_t>(U.y)},
                 {static_cast<std::uint32_t>(U.width), static_cast<std::uint32_t>(U.height)}};
     clip_.beginFrame(currentToken_->extent, sc);
+    rect_.beginFrameSlot(ctx_.frameIndex());    // clip UBO 帧槽对齐 + 无裁剪哨兵（0.2.10 SDF 裁剪）
     // 以 ctx 帧槽分槽重置顶点写入（fence 等待周期与槽轮转同源，槽复用
     // 距 3 帧 = fence 距，CPU 重写不再与在飞帧 GPU 读竞争）
     const std::uint32_t frameSlot = ctx_.frameIndex();
@@ -227,22 +229,16 @@ void VulkanBackend::drawShadow(const Rect &r, float rad, const Shadow &s, const 
 void VulkanBackend::drawGlyph(const DrawGlyphCmd &cmd) {
     triangle_.flushPending(currentToken_->commandBuffer);
     drawCalls_++;
-    if (clip_.level() > 0) {
-        // stencil 裁剪路径：同样透传矩阵（字形随 View 变换）
-        glyph_.drawGlyphClipped(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.globalAlpha(), cmd.t);
-    } else {
-        glyph_.drawGlyph(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.globalAlpha(), cmd.t);
-    }
+    // 0.2.10 SDF 裁剪：clip 为空 = 无圆角裁剪；非空 = 片元 SDF 覆盖（字形随 View 变换）
+    const SdfClip *sdf = clip_.currentSdf();
+    glyph_.drawGlyph(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.globalAlpha(), cmd.t, sdf);
 }
 
 void VulkanBackend::drawImage(const DrawImageCmd &cmd) {
     triangle_.flushPending(currentToken_->commandBuffer);
     drawCalls_++;
-    if (clip_.level() > 0) {
-        image_.drawImageClipped(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.globalAlpha(), cmd.t);
-    } else {
-        image_.drawImage(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.globalAlpha(), cmd.t);
-    }
+    const SdfClip *sdf = clip_.currentSdf();
+    image_.drawImage(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.globalAlpha(), cmd.t, sdf);
 }
 
 std::uint32_t VulkanBackend::createImageTexture(const std::uint8_t *rgba, std::uint32_t w, std::uint32_t h) {
@@ -273,16 +269,22 @@ void VulkanBackend::destroyImageTexture(std::uint32_t id) {
 }
 
 void VulkanBackend::pushClipRoundedRect(const Rect &r, float rad, const Transform2D &t, const Rect &clipRect) {
-    triangle_.flushPending(currentToken_->commandBuffer);    // stencil 写入也是绘制（画序）
+    triangle_.flushPending(currentToken_->commandBuffer);
+    // ── 0.2.10 SDF 裁剪：level-0 圆角裁剪烘焙物理屏幕空间圆角盒（轴对齐近似；
+    //    旋转矩阵退化为 AABB 圆角盒，与嵌套裁剪同级降级），写入 clip UBO 并
+    //    交 clip_ 持有；嵌套裁剪（level>0）沿用现行语义 = 纯 scissor 交集，
+    //    SDF 保持 level-0 值不变。stencil 掩码写入/状态切换随路径删除。
+    SdfClip sdf{0.0f, 0.0f, -1.0f, -1.0f, 0.0f};    // 哨兵：无裁剪
     if (clip_.level() == 0) {
-        vkCmdSetStencilReference(currentToken_->commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK, 1);
-        vkCmdSetStencilWriteMask(currentToken_->commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
-        rect_.writeStencilMask(currentToken_->commandBuffer, currentToken_->extent, r, rad,
-                               t);    // stencil 仍用逻辑+矩阵
-        vkCmdSetStencilCompareMask(currentToken_->commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
-        vkCmdSetStencilReference(currentToken_->commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK, 1);
+        const float scale = std::sqrt(std::abs(t.m00 * t.m11 - t.m01 * t.m10));    // |det|^0.5（等比缩放）
+        sdf.cx = t.m00 * (r.x + r.width * 0.5f) + t.m01 * (r.y + r.height * 0.5f) + t.m02;
+        sdf.cy = t.m10 * (r.x + r.width * 0.5f) + t.m11 * (r.y + r.height * 0.5f) + t.m12;
+        sdf.halfW = std::max(r.width * 0.5f * scale, 0.5f);
+        sdf.halfH = std::max(r.height * 0.5f * scale, 0.5f);
+        sdf.radius = std::min(rad * scale, std::min(sdf.halfW, sdf.halfH));
+        rect_.updateClipSdf(ctx_.frameIndex(), sdf);
     }
-    clip_.pushClipRoundedRect(currentToken_->commandBuffer, clipRect, rad);    // ← scissor 用物理 AABB
+    clip_.pushClipRoundedRect(currentToken_->commandBuffer, clipRect, rad, sdf);    // ← scissor 用物理 AABB
     pushKinds_.push_back(PushKind::Clip);
 }
 
@@ -296,7 +298,10 @@ void VulkanBackend::popState() {
     if (kind == PushKind::Clip) {
         if (currentToken_) {
             clip_.resetClip(currentToken_->commandBuffer);
-            if (clip_.level() == 0) { rect_.disableStencilTest(currentToken_->commandBuffer); }
+            // save/restore（Graphics::restore 批量 PopClip）与逐 pop 对称：同步
+            // clip UBO 至恢复后的 SDF（回到 level 0 = 无裁剪哨兵）
+            if (const SdfClip *sdf = clip_.currentSdf()) { rect_.updateClipSdf(ctx_.frameIndex(), *sdf); }
+            else { rect_.updateClipSdf(ctx_.frameIndex(), SdfClip{0.0f, 0.0f, -1.0f, -1.0f, 0.0f}); }
         }
     }
 }
@@ -355,15 +360,15 @@ void VulkanBackend::backdropBlur(const BackdropBlurCmd &cmd) {
     bool ok = backdrop_.draw(currentToken_->commandBuffer, currentToken_->extent, ctx_.currentRenderImage(),
                              currentToken_->extent.width, currentToken_->extent.height, ctx_.physicalDevice(),
                              cap, sigma);
-    // ③ 恢复主 pass（LOAD_OP_LOAD 保留画布 + 模板跨中断保留）+ 复位裁剪动态状态
+    // ③ 恢复主 pass（LOAD_OP_LOAD 保留画布 + 深度跨中断保留）+ 复位裁剪动态状态
     ctx_.beginMainRenderPass();
     clip_.reapplyState(currentToken_->commandBuffer);
-    // ④ 合成（元素框 + 圆角 + 可选折射/高光；stencil 裁剪用 clip 变体）
+    // ④ 合成（元素框 + 圆角 + 可选折射/高光；0.2.10 SDF 裁剪 = 片元覆盖，
+    //    与其它绘制同一机制）
     //    合成整块写元素矩形——伤害带若只盖住一部分，带外子级被剔除不重画
     //    （合成覆盖子内容）且带内外捕获时点不同（接缝）。带完整性由
     //    RenderThread 的 expandDamageForBackdrop 保证：带相交玻璃必扩到整块。
-    if (ok) backdrop_.composite(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.level() > 0);
-    // ⑤ 合成管线为静态模板状态，绑定会使后续动态模板状态管线的 ref/mask 失效
-    //    （如 clip 内继续绘制文本），重设一次恢复
+    if (ok) backdrop_.composite(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.currentSdf());
+    // ⑤ 复位裁剪动态状态（合成自带视口/剪改过动态态；0.2.10 起无模板态）
     clip_.reapplyState(currentToken_->commandBuffer);
 }

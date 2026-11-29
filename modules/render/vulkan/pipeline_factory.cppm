@@ -32,22 +32,18 @@ export struct PipeDesc {
     enum class Blend : std::uint8_t {
         SrcOver,   // 直 alpha 混合（rect/glyph/image/triangle/mesh/backdrop-composite）
         Write,     // 不混合、全通道写入（backdrop blur 离屏两连：全屏覆盖无需求旧值）
-        MaskOnly,  // 不混合、不写颜色（rect stencil 掩码写入管线）
     };
     Blend blend = Blend::SrcOver;
 
-    // ── ⑤ depth/stencil 形态 ──
+    // ── ⑤ depth 形态（0.2.10 SDF 裁剪后无 stencil：圆角裁剪 = 片元 SDF 覆盖，
+    //    附件只剩 depth（mesh 3D 用），D16_UNORM）──
     enum class DS : std::uint8_t {
-        Off,              // 全关（backdrop-blur；triangle 走 Off + 5 动态态防绑定失效）
-        StencilTestEqual, // stencil 测试开（EQUAL、不写）——裁剪变体（rect/glyph/image/backdrop-clip）
-        StencilWrite,     // stencil 写入（REPLACE、ALWAYS）——rect 掩码写入管线
-        DepthWrite,       // depth 测试+写入（LESS_OR_EQUAL）——mesh 3D
+        Off,         // 全关（2D 全族）
+        DepthWrite,  // depth 测试+写入（LESS_OR_EQUAL）——mesh 3D
     };
     DS depthStencil = DS::Off;
 
-    // ── ⑥ 动态态：true = 5 态（viewport/scissor/stencil ref/compare/write）；
-    //    false = 2 态（viewport/scissor，backdrop）──
-    bool stencilDynStates = true;
+    // ── ⑥ 动态态：viewport/scissor 两态（stencil 动态态随 stencil 路径删除）──
 
     // ── ⑦ descriptor set layout bindings（空 = 纯 push constant）──
     std::span<const VkDescriptorSetLayoutBinding> descBindings;

@@ -117,8 +117,9 @@ bool MeshRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDevi
     indexBuffer_ = indexBuffer;
 
     // ── 管线经工厂创建（清单 §四）。手写版：depth test+write LESS_OR_EQUAL
-    //    （depth 每帧 CLEAR 为 1.0），SrcOver 混合，5 动态态（stencil 三项防绑定
-    //    失效，与 triangle 同理），纯 push constant 无描述符——逐值迁移，像素不变。
+    //    （depth 每帧 CLEAR 为 1.0），SrcOver 混合，2 动态态（viewport/scissor），
+    //    纯 push constant 无描述符——逐值迁移，像素不变。
+    //    （0.2.10 SDF 裁剪：全框架 stencil 消亡，stencil 动态态防失效声明一并删除）
     //    顶点输入 3 属性（pos/normal/uv，stride 32）——纯色 frag 不读 uv 合法。
     static const VkVertexInputBindingDescription vtxBind{0, 8 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
     static const VkVertexInputAttributeDescription vtxAttrs[3] = {
@@ -134,7 +135,6 @@ bool MeshRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDevi
     pd.pushSize = sizeof(PushConstants);
     pd.blend = PipeDesc::Blend::SrcOver;
     pd.depthStencil = PipeDesc::DS::DepthWrite;
-    pd.stencilDynStates = true;
     pd.renderPass = renderPass;
 
     auto b = makePipeline(device_, cache, pd);

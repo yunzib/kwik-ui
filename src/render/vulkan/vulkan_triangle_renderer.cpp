@@ -85,10 +85,9 @@ bool TriangleRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysical
     vertexBuffer_ = vertexBuffer;
     indexBuffer_ = indexBuffer;
 
-    // ── 管线经工厂创建（清单 §四）。手写版：DS 全关但声明 5 动态态（stencil 三项
-    //    防绑定失效——本管线不读写 stencil，声明动态态避免之前设置的
-    //    compareMask/writeMask/reference 被失效化引发验证报错），SrcOver 混合，
-    //    纯 push constant 无描述符——逐值迁移，像素不变。
+    // ── 管线经工厂创建（清单 §四）。手写版：DS 全关、2 动态态（viewport/scissor），
+    //    SrcOver 混合，纯 push constant 无描述符——逐值迁移，像素不变。
+    //    （0.2.10 SDF 裁剪：全框架 stencil 消亡，stencil 动态态防失效声明一并删除）
     static const VkVertexInputBindingDescription vtxBind{0, sizeof(GpuVertex), VK_VERTEX_INPUT_RATE_VERTEX};
     static const VkVertexInputAttributeDescription vtxAttrs[4] = {
         {0, 0, VK_FORMAT_R32G32_SFLOAT, 0},                     // 位置
@@ -104,7 +103,6 @@ bool TriangleRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysical
     pd.pushSize = sizeof(PushConstants);
     pd.blend = PipeDesc::Blend::SrcOver;
     pd.depthStencil = PipeDesc::DS::Off;
-    pd.stencilDynStates = true;
     pd.renderPass = renderPass;
 
     auto b = makePipeline(device_, cache, pd);
