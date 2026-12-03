@@ -32,7 +32,9 @@ bool CommandQueue::submit() {
     }
 
     writeIdx_.store(w + 1, std::memory_order_release);
-    writeIdx_.notify_one();
+    // 递增唤醒序号：等待方以该序号为等待字，提交与停止共用同一唤醒通道
+    wakeSeq_.fetch_add(1, std::memory_order_release);
+    wakeSeq_.notify_one();
     return true;
 }
 
@@ -45,10 +47,15 @@ bool CommandQueue::acquire(bool block) {
     if (!block) {
         if (r == w) return false;
     } else {
+        // 等待独立唤醒序号而非 writeIdx_：wake() 不产生帧，若等 writeIdx_
+        // 且 notify 落在“检查 stopping_”与 wait 之间，会永久丢失停止唤醒。
+        // 序号在进入 wait 前比较——即使 notify 已发生，值变化也会立即返回。
+        std::uint64_t seq = wakeSeq_.load(std::memory_order_acquire);
         while (r == w) {
             if (stopping_.load(std::memory_order_acquire)) return false;
-            writeIdx_.wait(w, std::memory_order_acquire);
+            wakeSeq_.wait(seq, std::memory_order_acquire);
             if (stopping_.load(std::memory_order_acquire)) return false;
+            seq = wakeSeq_.load(std::memory_order_acquire);
             w = writeIdx_.load(std::memory_order_acquire);
         }
     }
@@ -74,7 +81,9 @@ void CommandQueue::releaseGPU() {
 
 void CommandQueue::wake() {
     stopping_.store(true, std::memory_order_release);
-    writeIdx_.notify_one();
+    // 同步改变等待字：仅 notify 时若接收方尚未进入 wait，唤醒会丢失
+    wakeSeq_.fetch_add(1, std::memory_order_release);
+    wakeSeq_.notify_one();
     releaseIdx_.notify_one();
 }
 

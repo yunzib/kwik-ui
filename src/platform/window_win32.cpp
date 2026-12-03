@@ -254,6 +254,13 @@ void PlatformWindowWin32::GetSize(int *width, int *height) const {
     if (height) *height = h < 1 ? 1 : h;
 }
 
+void PlatformWindowWin32::GetPhysicalSize(int *width, int *height) const {
+    // swapchain 口径：物理客户区原值（Win32 currentExtent 通常已定义，
+    // 此出口用于 SurfaceCapabilities 未定义时的统一兜底）
+    if (width) *width = width_;
+    if (height) *height = height_;
+}
+
 // ============================================================================
 // 软件渲染接口
 // ============================================================================

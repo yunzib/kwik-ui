@@ -11,6 +11,7 @@ import kwik.core.path;    // AAVertex / SweepGrad（fillTriangles 桩签名需�
 import kwik.animation.engine;
 import kwik.render.command;
 import kwik.render.command_buffer;
+import kwik.render.command_queue;
 import kwik.render.backend;
 import kwik.render.texture_manager;
 import kwik.render.text.types;
@@ -331,7 +332,7 @@ struct CountingBackend : RenderBackend {
     std::vector<std::uint32_t> created;
     std::vector<std::uint32_t> destroyed;
     std::uint32_t nextId = 100;
-    bool initialize(void *, bool = false) override { return true; }
+    bool initialize(void *, bool = false, int = 0, int = 0) override { return true; }
     void shutdown() override {}
     bool resize(int, int) override { return true; }
     bool beginFrame(const Rect &, const Rect &, Rect &, Rect &) override { return true; }
@@ -4236,6 +4237,66 @@ static void test_video_texture_plan() {
     CHECK(TexturePlan::forDesc({.format = PixelFormat::UYVY, .width = 5, .height = 2}).count == 0);
 }
 
+// ── 行为锁: CommandQueue 唤醒协议（提交 / 停止都不丢唤醒）──
+// ① acquire(true) 空队列阻塞后，submit() 必须唤醒并取到该帧；
+// ② 空队列阻塞后，wake() 必须仅凭唤醒序号返回 false（不产生帧）。
+// 旧实现等 writeIdx_：stop 的 notify 落在“检查 stopping_”与 wait 之间会
+// 永久挂起（Windows WaitOnAddress 历史问题）。失败分支 detach + 泄漏队列，
+// 避免回归时整个测试进程挂死；正常路径 join 并释放。
+static void test_command_queue_wake_protocol() {
+    // ① 提交唤醒
+    {
+        auto q = std::make_unique<CommandQueue>();
+        std::atomic<bool> finished{false};
+        bool acquired = false;
+        std::thread t([&] {
+            acquired = q->acquire(true);
+            finished.store(true, std::memory_order_release);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        q->currentFrame().frameId = 7;
+        CHECK(q->submit());
+        for (int i = 0; i < 1000 && !finished.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!finished.load(std::memory_order_acquire)) {
+            q.release();    // 线程仍阻塞在泄漏队列上，进程退出前不再触碰
+            t.detach();
+            CHECK(false);
+        } else {
+            t.join();
+            CHECK(acquired);
+            CHECK(q->pendingFrame().frameId == 7);
+            q->releaseRead();
+            q->releaseGPU();
+        }
+    }
+
+    // ② 停止唤醒（不提交任何帧）
+    {
+        auto q = std::make_unique<CommandQueue>();
+        std::atomic<bool> finished{false};
+        bool acquired = true;
+        std::thread t([&] {
+            acquired = q->acquire(true);
+            finished.store(true, std::memory_order_release);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        q->wake();
+        for (int i = 0; i < 1000 && !finished.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!finished.load(std::memory_order_acquire)) {
+            q.release();
+            t.detach();
+            CHECK(false);
+        } else {
+            t.join();
+            CHECK(!acquired);
+        }
+    }
+}
+
 int main() {
     test_t07a_event_focus();
     test_text_layout_wrap_rules();
@@ -4245,6 +4306,7 @@ int main() {
     test_frameless_hit_test();
     test_prop_meta_consistency();
     test_display_list();
+    test_command_queue_wake_protocol();    // 渲染队列提交/停止唤醒协议（阻塞回归锁）
     test_surrogate_recombine();
     test_focus_process_append();
     test_xy_writer_sets_explicit_flag();

@@ -89,6 +89,17 @@ private:
     std::atomic<std::size_t> readIdx_{0};    /**< 渲染线程独占递增 */
     std::atomic<std::size_t> releaseIdx_{0}; /**< 渲染线程独占递增 */
 
+    /**
+     * @brief 唤醒序号 — submit() 与 wake() 各自递增并 notify
+     *
+     * 不能直接用 writeIdx_ 当等待字：stop() 只置 stopping_ 而不产生帧，
+     * 若 notify 落在“检查 stopping_”与 wait 之间，等待字未变会永久丢唤醒
+     * （Windows WaitOnAddress 上曾命中）。独立序号让停止与提交都能改变
+     * 等待字；acquire(true) 醒来后重新检查 stopping_/readIdx_，不会把
+     * 唤醒误当帧。
+     */
+    std::atomic<std::uint64_t> wakeSeq_{0};
+
     std::size_t pendingIdx_ = 0;
     std::atomic<bool> stopping_{false};
 

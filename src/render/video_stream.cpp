@@ -39,13 +39,22 @@ MemoryBlock::MemoryBlock(std::size_t bytes) {
 #ifdef _WIN32
     // VirtualAlloc 起址按系统分配粒度（64KiB）对齐，且整段独立映射
     void *p = VirtualAlloc(nullptr, sz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
-    void *p = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) p = nullptr;
-#endif
     if (!p) return;
     data_ = static_cast<std::uint8_t *>(p);
     size_ = sz;
+#else
+    // mmap 只保证页对齐（4KiB），多映射 kAlignment 后手工上取整到 64KiB；
+    // data_ 为对齐后地址，munmap 必须用原始基址/总长
+    const std::size_t total = sz + kAlignment;
+    void *base = mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) return;
+    const auto raw = reinterpret_cast<std::uintptr_t>(base);
+    const auto aligned = (raw + kAlignment - 1) & ~(static_cast<std::uintptr_t>(kAlignment) - 1);
+    data_ = reinterpret_cast<std::uint8_t *>(aligned);
+    size_ = sz;
+    mapping_ = base;
+    mappingSize_ = total;
+#endif
 }
 
 MemoryBlock::~MemoryBlock() {
@@ -53,7 +62,7 @@ MemoryBlock::~MemoryBlock() {
 #ifdef _WIN32
     VirtualFree(data_, 0, MEM_RELEASE);
 #else
-    munmap(data_, size_);
+    if (mapping_) munmap(mapping_, mappingSize_);
 #endif
 }
 

@@ -161,7 +161,10 @@ add_custom_command(
         -DOUTPUT=${SHADER_GEN_DIR}/mesh_tex_shaders.h
         -DNAME=kMeshTex
         -P ${SHADER_SRC_DIR}/spv_to_header.cmake
+    # mesh.vert.spv 是上一条 mesh_shaders.h 命令的副产物（非显式 OUTPUT）：
+    # 并行构建下必须依赖其主产物，否则本命令可能先跑而读不到 vert spv
     DEPENDS ${SHADER_SRC_DIR}/mesh.slang ${SHADER_SRC_DIR}/spv_to_header.cmake
+            ${SHADER_GEN_DIR}/mesh_shaders.h
     COMMENT "Compiling mesh textured shader to embedded SPIR-V header"
 )
 target_sources(kwik_render PRIVATE ${SHADER_GEN_DIR}/mesh_tex_shaders.h)

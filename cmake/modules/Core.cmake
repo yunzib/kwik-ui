@@ -20,6 +20,7 @@ target_sources(kwik_core
             modules/core/props_compare.cppm
             modules/core/prop_meta.cppm
             modules/core/timer.cppm
+            modules/core/wakeup.cppm
             modules/core/path.cppm
             modules/core/color_parser.cppm
             modules/core/theme.cppm
@@ -33,6 +34,7 @@ target_sources(kwik_core
         src/core/path.cpp
         src/core/color_parser.cpp
         src/core/theme.cpp
+        src/core/wakeup.cpp
        
         
 )

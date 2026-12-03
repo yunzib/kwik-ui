@@ -70,6 +70,26 @@ public:
         std::erase_if(inst.entries_, [](const Entry &e) { return !e.active; });
     }
 
+    /**
+     * @brief 距最近一个定时器到期的毫秒数（主循环 idle 阻塞用）
+     * @return 0=已到期需立即 tick；-1=无活跃定时器
+     */
+    static std::int64_t nextDelayMs() {
+        auto &inst = instance();
+        const auto now = clock::now();
+        std::int64_t best = -1;
+        auto consider = [&](const Entry &e) {
+            if (!e.active) return;
+            const auto due = e.lastFire + std::chrono::milliseconds(e.interval);
+            auto d = std::chrono::duration_cast<std::chrono::milliseconds>(due - now).count();
+            if (d < 0) d = 0;
+            if (best < 0 || d < best) best = d;
+        };
+        for (const auto &e : inst.pending_) consider(e);
+        for (const auto &e : inst.entries_) consider(e);
+        return best;
+    }
+
 private:
     struct Entry {
         Id id;

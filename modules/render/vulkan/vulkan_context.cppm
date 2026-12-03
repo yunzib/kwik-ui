@@ -19,9 +19,8 @@ module;
 #include <Windows.h>
 #include <vulkan/vulkan_win32.h>
 #elif defined(__linux__)
-#include <vulkan/vulkan_xlib.h>
-#include <vulkan/vulkan_wayland.h>
-#include <X11/Xlib.h>
+// 平台 surface 类型只在实现单元使用（vulkan_context.cpp）；接口侧不泄漏
+// Wayland/Xlib 头，避免 C 宏（None/Status 等）污染模块导入方
 #endif
 
 export module kwik.render.vulkan.context;
@@ -108,8 +107,11 @@ public:
      *  @param enable3D 本窗口是否使用 3D mesh 渲染：false（默认）= 不建全屏
      *         depth 附件（省 4.6M @1920×1200）、主 pass 走无 depth 变体；
      *         true = 建 D16 全屏 depth + depth 变体主 pass。启动时定死，
-     *         运行中不可切换（渲染 pass 兼容性：两变体管线不可跨用） */
-    bool initialize(void *nativeHandle, bool enable3D = false);
+     *         运行中不可切换（渲染 pass 兼容性：两变体管线不可跨用）
+     *  @param width/height 客户区物理尺寸：Wayland 的 currentExtent 为
+     *         undefined（UINT32_MAX），首次建链必须由窗口侧提供初始 extent；
+     *         0 = 沿用内部兜底 800×600（Win32 恒从 caps 取，缺省无影响） */
+    bool initialize(void *nativeHandle, bool enable3D = false, int width = 0, int height = 0);
     void shutdown();
     bool resize(int width, int height);    // 返回 bool
 
@@ -217,8 +219,9 @@ private:
     VkDeviceMemory vertexBufferMemory_ = VK_NULL_HANDLE;
     VkBuffer indexBuffer_ = VK_NULL_HANDLE;
     VkDeviceMemory indexBufferMemory_ = VK_NULL_HANDLE;
-    std::vector<VkSemaphore> imageAvailableSemaphores_;
-    std::vector<VkSemaphore> renderFinishedSemaphores_;
+    std::vector<VkSemaphore> imageAvailableSemaphores_;    ///< 按帧槽（submit 等待，fence 保证复用安全）
+    std::vector<VkSemaphore> renderFinishedSemaphores_;    ///< 按 swapchain 图像（present 等待；单图一信号量
+                                                           ///< 是 spec 要求——present 未完成前不得重用）
     std::vector<VkFence> inFlightFences_;
     std::uint32_t frameIndex_ = 0;
     std::uint32_t currentImageIndex_ = 0;
@@ -258,7 +261,8 @@ private:
     bool createVertexBuffer();
     bool createCommandBuffers();
     bool createSyncObjects();
-#if defined(__linux__)
-    Display *x11Display_ = nullptr;
-#endif
+    /** @brief 按当前 swapchain 图像数（重）建 renderFinished 信号量
+     *  present 等待的信号量在呈现完成前不得重用，故必须一图一个、
+     *  以 currentImageIndex_ 索引；链重建后图像数可能变化，须同步重建 */
+    bool createRenderFinishedSemaphores();
 };

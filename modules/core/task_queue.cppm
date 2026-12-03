@@ -8,6 +8,7 @@
 
 export module kwik.core.task_queue;
 import std;
+import kwik.core.wakeup;
 
 /**
  * @class TaskQueue
@@ -28,9 +29,17 @@ public:
      * 可被任意线程调用。task 将在下一次 flush() 中在主线程执行。
      */
     void post(Task task) {
-        std::lock_guard lock(mutex_);
-        tasks_.push_back(std::move(task));
+        {
+            std::lock_guard lock(mutex_);
+            tasks_.push_back(std::move(task));
+        }
+        // 锁外唤醒：主循环可能正阻塞在 poll()，eventfd 计数保证不丢唤醒
+        wake_.signal();
     }
+
+    /** @brief 主循环 poll 用的唤醒 fd（不可用时 -1） */
+    WakeupEvent &wakeup() { return wake_; }
+    const WakeupEvent &wakeup() const { return wake_; }
 
     /**
      * @brief 消费所有 pending 任务（主线程调用）
@@ -51,6 +60,7 @@ public:
 private:
     std::mutex mutex_;
     std::vector<Task> tasks_;
+    WakeupEvent wake_;
 };
 
 /**

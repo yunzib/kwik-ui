@@ -38,11 +38,13 @@ if(KWIK_PLATFORM_BACKEND STREQUAL "win32")
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     set(KWIK_PLATFORM_MODULE_FILE "modules/platform/window_wayland.cppm")
     set(KWIK_PLATFORM_SOURCE_FILE "src/platform/window_wayland.cpp")
-    # 骨架占位不依赖 wayland 头文件/库——探测降为可选（无 dev 包也能编译护栏）；
-    # 接线实现时恢复 REQUIRED（Wayland::client/cursor + xkbcommon）
-    find_package(Wayland QUIET COMPONENTS client cursor)
-    find_package(xkbcommon QUIET)
-    set(KWIK_PLATFORM_LIBS ${Wayland_LIBRARIES} ${xkbcommon_LIBRARIES})
+    # 原生 Wayland 后端：wayland-client 建面 + libdecor-0 核心管理 xdg_surface/
+    # xdg_toplevel 与窗口交互（move/resize/minimize/maximize）。只接核心库，
+    # 不加载 GTK/Cairo 装饰插件——窗口统一无边框，标题栏由应用自绘。
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+    pkg_check_modules(LIBDECOR REQUIRED IMPORTED_TARGET libdecor-0)
+    set(KWIK_PLATFORM_LIBS PkgConfig::WAYLAND_CLIENT PkgConfig::LIBDECOR)
 
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "x11")
     set(KWIK_PLATFORM_MODULE_FILE "modules/platform/window_x11.cppm")
@@ -120,7 +122,13 @@ set(PLATFORM_PRIVATE_SOURCES
 target_sources(kwik_platform
     PRIVATE
         ${PLATFORM_PRIVATE_SOURCES}
+        ${KWIK_PLATFORM_GEN_SOURCES}
 )
+
+# 生成代码（xdg-shell 协议头）仅本目标可见
+if(KWIK_PLATFORM_INCLUDE_DIRS)
+    target_include_directories(kwik_platform PRIVATE ${KWIK_PLATFORM_INCLUDE_DIRS})
+endif()
 
 # 5. 添加依赖（kwik_core）和链接库（平台特定库）
 target_link_libraries(kwik_platform

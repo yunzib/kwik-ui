@@ -154,7 +154,8 @@ void RenderThread::threadMain() {
 
             auto frameStartTime = std::chrono::high_resolution_clock::now();
 
-            if (commandQueue_.acquire(false)) {
+            // 阻塞等待新帧；stop() 经唤醒序号 + notify 必达（不再 1ms 空转轮询）
+            if (commandQueue_.acquire(true)) {
                 const auto &frame = commandQueue_.pendingFrame();
                 bool ok = processCommands(frame);
                 if (ok) {
@@ -211,8 +212,11 @@ bool RenderThread::initBackend() {
             return false;
         }
 
-        // 初始化后端
-        if (!backend_->initialize(nativeHandle_, config_.enable3D)) {
+        // 初始化后端（物理尺寸兜底：Wayland currentExtent undefined 时
+        // 首次建链必须由窗口侧给出初始 extent，否则全屏绘制越界）
+        int physW = 0, physH = 0;
+        window_.GetPhysicalSize(&physW, &physH);
+        if (!backend_->initialize(nativeHandle_, config_.enable3D, physW, physH)) {
             backend_.reset();
             return false;
         }

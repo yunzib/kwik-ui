@@ -31,8 +31,11 @@ public:
      *  @param nativeHandle 原生窗口句柄
      *  @param enable3D 本窗口是否使用 3D mesh（114 静态声明）：false（默认）
      *         = 不建全屏 depth 附件、无 depth 变体帧缓冲，drawMesh 为
-     *         no-op（省 4.6M @1920×1200）；true = 建 depth 全链。启动定死 */
-    virtual bool initialize(void *nativeHandle, bool enable3D = false) = 0;
+     *         no-op（省 4.6M @1920×1200）；true = 建 depth 全链。启动定死
+     *  @param width  客户区物理宽（swapchain 初始 extent；0 = 后端自行探测）
+     *  @param height 客户区物理高（Wayland currentExtent 未定义时的必要输入）
+     */
+    virtual bool initialize(void *nativeHandle, bool enable3D = false, int width = 0, int height = 0) = 0;
     virtual void shutdown() = 0;
     virtual bool resize(int width, int height) = 0;
 

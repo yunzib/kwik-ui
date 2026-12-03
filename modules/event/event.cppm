@@ -443,6 +443,12 @@ public:
     void poll(EventTarget *root, PointerTracker &tracker, std::vector<DispatchEvent> &out);
 
     /**
+     * @brief 距下一次长按到期的毫秒数（主循环 idle 阻塞用）
+     * @return 0=已到期；-1=无候选指针（无按下/已移动超阈值/非点击键）
+     */
+    std::int64_t nextDelayMs(const PointerTracker &tracker) const;
+
+    /**
      * @brief 清空 hover 状态
      */
     void reset() { lastHoverTarget_ = nullptr;  panStarted_.clear();}
@@ -721,6 +727,12 @@ public:
      * @brief 每帧轮询 (长按检测)
      */
     void poll();
+
+    /**
+     * @brief 距下一次内部时间事件（长按）的毫秒数
+     * @return 0=已到期需立即 poll；-1=无定时事件（主循环可无限阻塞）
+     */
+    std::int64_t nextDelayMs() const;
 
     /**
      * @brief 清空所有内部状态 (树重建后调用)

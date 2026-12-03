@@ -363,6 +363,22 @@ void GestureRecognizer::poll(EventTarget *root, PointerTracker &tracker, std::ve
     }
 }
 
+std::int64_t GestureRecognizer::nextDelayMs(const PointerTracker &tracker) const {
+    const std::uint64_t ts = nowMs();
+    std::int64_t best = -1;
+    for (const auto &[pid, ps] : tracker.pointers()) {
+        (void)pid;
+        if (!ps.active || ps.downTime == 0 || ps.button > 1) continue;
+        const float dx = ps.lastX - ps.downX;
+        const float dy = ps.lastY - ps.downY;
+        if (std::sqrt(dx * dx + dy * dy) >= kTapDistance) continue;    // 已拖动，不会触发长按
+        const std::uint64_t due = ps.downTime + kLongPressDelay;
+        const std::int64_t d = due <= ts ? 0 : static_cast<std::int64_t>(due - ts);
+        if (best < 0 || d < best) best = d;
+    }
+    return best;
+}
+
 // ============================================================================
 // KeyboardHandler
 // ============================================================================
@@ -791,6 +807,11 @@ void EventRouter::poll() {
         if (evt.presetTarget && !TargetLiveness::instance().isAlive(evt.presetTarget)) continue;
         dispatcher_.dispatch(rootTarget_, evt);
     }
+}
+
+std::int64_t EventRouter::nextDelayMs() const {
+    if (!rootTarget_) return -1;
+    return gestureRecognizer_.nextDelayMs(pointerTracker_);
 }
 
 void EventRouter::reset() {

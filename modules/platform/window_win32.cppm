@@ -40,6 +40,7 @@ public:
     void Show() override;
     void Hide() override;
     void GetSize(int *width, int *height) const override;
+    void GetPhysicalSize(int *width, int *height) const override;
     float GetDpiScale() const override;
     void RefitToNearestMonitor();
     void GetDesignSize(int *width, int *height) const override;

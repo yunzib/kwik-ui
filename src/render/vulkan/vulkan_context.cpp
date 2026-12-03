@@ -19,8 +19,9 @@ module;
 #include <Windows.h>
 #include <vulkan/vulkan_win32.h>
 #elif defined(__linux__)
-#include <vulkan/vulkan_xlib.h>
-#include <X11/Xlib.h>
+// Wayland 原生呈现：nativeHandle = wl_surface*，display 经 wl_surface_get_display 取回
+#include <vulkan/vulkan_wayland.h>
+#include <wayland-client.h>
 #endif
 // memcpy/strcmp 族 std 模块不导出（using 声明不可导出），文本 string.h 提供全局名（无 C++ 包装，与 std 模块无冲突）
 #include <string.h>
@@ -98,8 +99,13 @@ void VulkanContext::shutdown() {
 // ================================================================
 // initialize — 核心初始化（Instance → Device → Swapchain → ...）
 // ================================================================
-bool VulkanContext::initialize(void *nativeHandle, bool enable3D) {
+bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int height) {
     depthEnabled_ = enable3D;    // 114：静态声明，pass/framebuffer/depth 全链据此
+    // Wayland（及任何 currentExtent undefined 的 WSI）首次建链的唯一尺寸来源；
+    // Win32 的 caps.currentExtent 恒有定义，传入值在 createSwapchain 内被覆盖
+    if (width > 0 && height > 0) {
+        swapchainExtent_ = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
+    }
     auto t0 = std::chrono::steady_clock::now();
     if (!createInstance(nativeHandle)) return false;
     Log::info("[startup] ctx.createInstance = {} ms",
@@ -215,8 +221,12 @@ bool VulkanContext::resize(int w, int h) {
     //    currentExtent 为 std::numeric_limits<std::uint32_t>::max() 表示由 swapchain 决定（Win32 不会出现），此时退回事件尺寸比较。
     //    链缺失（上次失败遗留）时跳过短路必重建——extent 匹配不代表链存在
     const bool extentDefined = caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max();
-    const std::uint32_t targetW = extentDefined ? caps.currentExtent.width : static_cast<std::uint32_t>(w);
-    const std::uint32_t targetH = extentDefined ? caps.currentExtent.height : static_cast<std::uint32_t>(h);
+    // currentExtent undefined（Wayland）：事件尺寸为准；0×0 的"原地重建"
+    // 调用（如 SUBOPTIMAL 自愈）沿用当前 extent，不得退回 0 被 clamp 成 1×1
+    const std::uint32_t targetW =
+        extentDefined ? caps.currentExtent.width : (w > 0 ? static_cast<std::uint32_t>(w) : swapchainExtent_.width);
+    const std::uint32_t targetH =
+        extentDefined ? caps.currentExtent.height : (h > 0 ? static_cast<std::uint32_t>(h) : swapchainExtent_.height);
     if (swapchain_ != VK_NULL_HANDLE && swapchainExtent_.width == targetW && swapchainExtent_.height == targetH) {
         Log::debug("resize: extent unchanged {}x{} (event {}x{}), skip", swapchainExtent_.width,
                    swapchainExtent_.height, w, h, std::source_location::current());
@@ -244,6 +254,11 @@ bool VulkanContext::resize(int w, int h) {
     accumulatedDamageLogical_.clear();    // 新链各图内容失效，双域账本一并重置
     swapchainImageLayouts_.clear();
 
+    // currentExtent 未定义（Wayland）：createSwapchain 无法从 caps 取目标尺寸，
+    // 只能 clamp 现有 swapchainExtent_——必须先把目标值写回，否则重建仍是旧尺寸
+    // （最大化/手动缩放在 Wayland 下表现为 surface 变大、buffer 停在左上角的根因）
+    if (!extentDefined) swapchainExtent_ = {targetW, targetH};
+
     if (!createSwapchain(oldSwapchain)) {
         Log::error("resize: createSwapchain failed ({}x{})", targetW, targetH, std::source_location::current());
         if (oldSwapchain != VK_NULL_HANDLE) { vkDestroySwapchainKHR(vkDevice_, oldSwapchain, nullptr); }
@@ -255,6 +270,15 @@ bool VulkanContext::resize(int w, int h) {
 
     // 新链已建立，安全销毁旧链
     if (oldSwapchain != VK_NULL_HANDLE) { vkDestroySwapchainKHR(vkDevice_, oldSwapchain, nullptr); }
+
+    // present 等待信号量按图像索引，数量必须与新链一致（旧链信号量已无在飞
+    // 呈现——上面已 waitIdle），此处整体重建
+    if (!createRenderFinishedSemaphores()) {
+        Log::error("resize: renderFinished semaphore recreation failed ({}x{})", targetW, targetH,
+                   std::source_location::current());
+        cleanupSwapchain();
+        return false;
+    }
 
     // depth 仅 enable3D 窗口随 resize 重建（2D 窗口恒无 depth 附件）
     if (depthEnabled_ && !createDepthImage()) {
@@ -291,7 +315,7 @@ bool VulkanContext::createInstance(void *nativeHandle) {
 #if defined(_WIN32)
     ext.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 #elif defined(__linux__)
-    ext.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
+    ext.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
 #endif
     ext.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -356,10 +380,14 @@ bool VulkanContext::createInstance(void *nativeHandle) {
         return false;
     }
 #elif defined(__linux__)
-    VkXlibSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
-    si.dpy = XOpenDisplay(nullptr);
-    si.window = reinterpret_cast<Window>(nativeHandle);
-    if (vkCreateXlibSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
+    // Wayland 原生：nativeHandle 即 wl_surface*；wl_display 由 surface 反查，
+    // 与窗口后端同一连接（合成器要求 surface 与 display 同源）
+    auto *wlSurface = static_cast<wl_surface *>(nativeHandle);
+    if (!wlSurface) return false;
+    VkWaylandSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR};
+    si.display = wl_proxy_get_display(reinterpret_cast<wl_proxy *>(wlSurface));
+    si.surface = wlSurface;
+    if (vkCreateWaylandSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
         vkDestroyInstance(vkInstance_, nullptr);
         vkInstance_ = VK_NULL_HANDLE;
         return false;
@@ -507,10 +535,14 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
         if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
             return std::nullopt;    // 窗口最小化/不可见
         }
+        // Wayland 的 currentExtent 为 undefined（UINT32_MAX）：resize(0,0)
+        // 在内部退回当前 extent / 事件值，不能把 UINT32_MAX 强转 int 传入
+        const bool extentDefined = caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max();
         Log::debug("beginFrame: swapchain out-of-date, {}x{} → {}x{}, recreating + skip frame", swapchainExtent_.width,
-                   swapchainExtent_.height, caps.currentExtent.width, caps.currentExtent.height,
-                   std::source_location::current());
-        resize(static_cast<int>(caps.currentExtent.width), static_cast<int>(caps.currentExtent.height));
+                   swapchainExtent_.height, extentDefined ? caps.currentExtent.width : swapchainExtent_.width,
+                   extentDefined ? caps.currentExtent.height : swapchainExtent_.height, std::source_location::current());
+        resize(extentDefined ? static_cast<int>(caps.currentExtent.width) : 0,
+               extentDefined ? static_cast<int>(caps.currentExtent.height) : 0);
         // ── 已重建 swapchain，但当前帧命令仍按旧尺寸录制 → 跳过，下帧尺寸匹配 ──
         return std::nullopt;
     }
@@ -670,8 +702,11 @@ bool VulkanContext::present() {
     si.pWaitDstStageMask = stages;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &commandBuffers_[frameIndex_];
+    // present 等待信号量必须按被呈现的图像索引：该图完成呈现前它仍被
+    // swapchain 占用，按帧槽复用会与上一轮同槽的 present 重叠（VUID 00067）
+    VkSemaphore renderDone = renderFinishedSemaphores_[currentImageIndex_];
     si.signalSemaphoreCount = 1;
-    si.pSignalSemaphores = &renderFinishedSemaphores_[frameIndex_];
+    si.pSignalSemaphores = &renderDone;
 
     VkResult submitResult = vkQueueSubmit(vkQueue_, 1, &si, inFlightFences_[frameIndex_]);
     if (submitResult != VK_SUCCESS) {
@@ -699,7 +734,7 @@ bool VulkanContext::present() {
 
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
-    pi.pWaitSemaphores = &renderFinishedSemaphores_[frameIndex_];
+    pi.pWaitSemaphores = &renderDone;
     pi.swapchainCount = 1;
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &currentImageIndex_;
@@ -1007,19 +1042,30 @@ bool VulkanContext::createCommandBuffers() {
     return vkAllocateCommandBuffers(vkDevice_, &ai, commandBuffers_.data()) == VK_SUCCESS;
 }
 // ================================================================
-// createSyncObjects — 按 MAX_FRAMES_IN_FLIGHT 创建
+// createSyncObjects — 图像可用/围栏按飞行槽，renderFinished 按 SC 图像
 // ================================================================
 bool VulkanContext::createSyncObjects() {
     imageAvailableSemaphores_.resize(MAX_FRAMES_IN_FLIGHT);
-    renderFinishedSemaphores_.resize(MAX_FRAMES_IN_FLIGHT);
     inFlightFences_.resize(MAX_FRAMES_IN_FLIGHT);
     VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
     for (std::uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
         if (vkCreateSemaphore(vkDevice_, &si, nullptr, &imageAvailableSemaphores_[i]) != VK_SUCCESS) return false;
-        if (vkCreateSemaphore(vkDevice_, &si, nullptr, &renderFinishedSemaphores_[i]) != VK_SUCCESS) return false;
         if (vkCreateFence(vkDevice_, &fi, nullptr, &inFlightFences_[i]) != VK_SUCCESS) return false;
     }
+    return createRenderFinishedSemaphores();
+}
+
+bool VulkanContext::createRenderFinishedSemaphores() {
+    // 旧链的 present 信号量全部回收（调用方保证 vkDeviceWaitIdle 或尚无在飞帧）
+    for (auto &s : renderFinishedSemaphores_)
+        if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
+    renderFinishedSemaphores_.clear();
+    if (swapchainImages_.empty()) return false;
+    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    renderFinishedSemaphores_.resize(swapchainImages_.size(), VK_NULL_HANDLE);
+    for (auto &s : renderFinishedSemaphores_)
+        if (vkCreateSemaphore(vkDevice_, &si, nullptr, &s) != VK_SUCCESS) return false;
     return true;
 }
 // ================================================================

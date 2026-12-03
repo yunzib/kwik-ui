@@ -185,6 +185,12 @@ public:
     static TimerId setInterval(std::uint32_t ms, std::function<void()> task);
     static void clearTimeout(TimerId id);
 
+    /**
+     * @brief 距最近 Channel 定时器到期的毫秒数（主循环 idle 阻塞用，只读）
+     * @return 0=已到期；-1=无定时器。已取消但尚未 flush 的条目忽略
+     */
+    static std::int64_t nextTimerDelayMs();
+
     // ═══════════════════════════════════════════════════════════
     // 超时 awaitable
     // ═══════════════════════════════════════════════════════════

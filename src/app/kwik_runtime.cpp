@@ -401,6 +401,39 @@ bool KwikRuntime::needsFrame() const {
     return needsRedraw_ || (tree_ && tree_->hasDirtySubtree()) || jsCtx_.hasPendingAnimationFrame();
 }
 
+std::int64_t KwikRuntime::nextWakeupMs() const {
+    const auto now = std::chrono::steady_clock::now();
+    std::int64_t best = -1;
+    auto take = [&best](std::int64_t d) {
+        if (d >= 0 && (best < 0 || d < best)) best = d;
+    };
+
+    // HMR：pollHotReload 内部按 300ms 节流；空闲阻塞后必须靠该截止时间
+    // 重新检查文件，否则热重载在无输入时永不触发
+    if (config_.enableHotReload) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastFileCheck_).count();
+        take(elapsed >= 300 ? 0 : 300 - elapsed);
+    }
+
+    if (errorPageMode_) {
+        if (pendingResizeW_ > 0 || needsRedraw_) take(0);
+        return best;
+    }
+
+    if (needsRedraw_ || jsCtx_.isRenderNeeded() || jsCtx_.hasPendingAnimationFrame() ||
+        pendingResizeW_ > 0 || resizeBurstFrames_ > 0 ||
+        (tree_ && (tree_->hasDirtySubtree() || tree_->hasLayoutRequest()))) {
+        take(0);
+    }
+    take(eventRouter_.nextDelayMs());
+    take(CoreTimer::nextDelayMs());
+    const double nowSec = std::chrono::duration<double>(now.time_since_epoch()).count();
+    take(animations_.nextDelayMs(nowSec));
+    // Channel 截止查询需拷贝定时器队列，仅在尚无 0 截止时执行
+    if (best != 0) take(Channel::nextTimerDelayMs());
+    return best;
+}
+
 // ============================================================================
 // rebuildTree — State 变更后重建树
 // ============================================================================
@@ -611,6 +644,11 @@ void KwikRuntime::handleResize(int width, int height) {
 
     needsRedraw_ = true;
     resizeBurstFrames_ = 10;
+
+    // Wayland 等无模态循环平台：只挂 pending/脏标记，主循环本批 configure
+    // 处理完后的 tick 会合并渲染最新尺寸；逐条同步渲染会让事件队列积压，
+    // 表现为边缘拖动缩放"发钝"（Win32 模态循环必须同步，默认仍走下面）
+    if (!window_.NeedsSyncResizeRender()) return;
 
     // WM_SIZE 风暴节流：距上次完整帧 <10ms 只保留挂起状态（布局/脏标记已是
     // 最新，pending 待下次 renderFrame 装配），跳过编码+提交——中间尺寸帧

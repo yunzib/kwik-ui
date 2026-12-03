@@ -18,7 +18,9 @@ import std;
 
 import kwik.platform.window;
 #if defined(_WIN32)
-import kwik.platform.win32_window;    // 平台窗口类型按编译平台选择（其余平台窗口为骨架，接线时在此补分支）
+import kwik.platform.win32_window;    // 平台窗口类型按编译平台选择
+#elif defined(__linux__)
+import kwik.platform.wayland_window;    // Linux：原生 Wayland（xdg-shell + Vulkan WSI）
 #endif
 import kwik.app;
 import kwik.engine.channel;
@@ -354,6 +356,8 @@ int main(int argc, char *argv[]) {
     // 由下方判空退出
 #if defined(_WIN32)
     auto window = std::make_unique<PlatformWindowWin32>();
+#elif defined(__linux__)
+    auto window = std::make_unique<PlatformWindowWayland>();
 #else
     Log::error("当前平台的窗口尚未接线");
     std::unique_ptr<PlatformWindow> window;
@@ -397,8 +401,10 @@ int main(int argc, char *argv[]) {
     if (argc >= 2 && std::string(argv[1]) == "dual") {
 #if defined(_WIN32)
         auto win2 = std::make_unique<PlatformWindowWin32>();
+#elif defined(__linux__)
+        auto win2 = std::make_unique<PlatformWindowWayland>();
 #else
-        std::unique_ptr<PlatformWindow> win2;    // 非 Windows 暂无可用窗口：下方判空退化为单窗口
+        std::unique_ptr<PlatformWindow> win2;    // 非 Windows/Linux 暂无可用窗口：下方判空退化为单窗口
 #endif
         if (win2 && win2->Create("KwiK UI Demo 2", 960, 640)) {
             win2->Show();

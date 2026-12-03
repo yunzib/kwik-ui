@@ -120,7 +120,9 @@ if(KWIK_BUILD_EXAMPLES)
         target_link_libraries(kwik_js_tests PRIVATE kwik_ext_chart kwik_render)
         target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_CHART)
     endif()
-    add_test(NAME js_tests COMMAND kwik_js_tests)
+    # js_tests 以仓库根为工作目录：字体目录按 "resources/fonts" 相对路径加载，
+    # ctest 默认工作目录是 build/test（无该资源），从源根跑才与手工验证一致
+    add_test(NAME js_tests COMMAND kwik_js_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
     # shaper_probe — 诊断探针（不入测试集）：TextShaper 对 \n / \r\n 塑形实况
     add_executable(shaper_probe unit/shaper_probe.cpp)
@@ -131,6 +133,19 @@ if(KWIK_BUILD_EXAMPLES)
         add_executable(vk_smoke ${CMAKE_CURRENT_SOURCE_DIR}/vk_smoke.cpp)
         find_package(Vulkan REQUIRED)          # 本地查找, 不依赖 Render.cmake 的启用状态
         target_link_libraries(vk_smoke PRIVATE Vulkan::Vulkan user32 gdi32 psapi)
+    endif()
+
+    # vk_smoke_linux — 同一诊断工具的 Linux/Wayland 版（libdecor 核心建
+    # xdg_surface，不加载装饰插件）；对照 docs/内存基线 的分阶段 RSS 口径。
+    # 仅 Wayland 平台 + Vulkan 后端构建（与运行前提一致，避免无关平台拉依赖）
+    if(UNIX AND NOT APPLE AND KWIK_PLATFORM_BACKEND STREQUAL "wayland" AND KWIK_RENDER_VULKAN)
+        add_executable(vk_smoke_linux ${CMAKE_CURRENT_SOURCE_DIR}/vk_smoke_linux.cpp)
+        find_package(Vulkan REQUIRED)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(VKSMOKE_WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+        pkg_check_modules(VKSMOKE_LIBDECOR REQUIRED IMPORTED_TARGET libdecor-0)
+        target_link_libraries(vk_smoke_linux PRIVATE Vulkan::Vulkan
+                              PkgConfig::VKSMOKE_WAYLAND PkgConfig::VKSMOKE_LIBDECOR)
     endif()
 
 endif()

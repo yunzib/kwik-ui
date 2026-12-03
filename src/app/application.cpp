@@ -4,6 +4,10 @@
 // 树相关流程全部在 KwikRuntime（kwik_runtime.cpp）。
 // ============================================================================
 module;
+#if !defined(_WIN32)
+#include <poll.h>
+#include <cerrno>
+#endif
 
 module kwik.app;
 
@@ -105,6 +109,7 @@ int Application::run() {
     auto startTime = std::chrono::high_resolution_clock::now();
     int frameCount = 0;       // FPS 统计窗口计数（每 2s 清零）
     int totalFrames = 0;      // 单调总帧数（冒烟退出判定专用，勿随 FPS 清零）
+    bool forceFrame = true;   // 上一轮渲染过 → 下一轮 poll 超时 0（不阻塞）
     Log::info("渲染循环已启动（{} 个运行时）", runtimes_.size());
 
     // 模态循环泵接线：win32 拖动/缩放进系统模态循环吞主循环，平台侧
@@ -115,9 +120,79 @@ int Application::run() {
     }
 
     while (running_) {
-        // 消息泵：泵一次即覆盖全部窗口（PeekMessage 不过滤 HWND）；
-        // 逐树轮询事件（长按检测等）
-        runtimes_.front()->window().PollEvents();
+        // ── ① 事件泵 ──
+        // POSIX：把所有窗口 fd 与跨线程唤醒 fd 一起 poll，空闲时无限期阻塞；
+        // 超时取最近定时器/动画/HMR 截止（nextWakeupMs）。Windows 消息循环
+        // 无统一 fd，保持 PeekMessage + 4ms 轮询。
+#if defined(_WIN32)
+        for (auto &rt : runtimes_) { rt->window().PollEvents(); }
+        if (!forceFrame) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+#else
+        std::vector<pollfd> fds;
+        std::vector<PlatformWindow *> fdWindows;    // 与 fds 一一对应（唤醒 fd 项为 nullptr）
+        fds.reserve(runtimes_.size() + 1);
+        bool allReadHeld = true;    // 全部窗口持 Wayland 读权才允许无限阻塞
+        for (auto &rt : runtimes_) {
+            bool readHeld = false;
+            const int fd = rt->window().BeginBlockingPoll(&readHeld);
+            if (fd >= 0) {
+                fds.push_back({fd, POLLIN, 0});
+                fdWindows.push_back(&rt->window());
+                if (!readHeld) allReadHeld = false;
+            }
+        }
+        const int wakeFd = mainThreadTaskQueue_.wakeup().fd();
+        if (wakeFd >= 0) fds.push_back({wakeFd, POLLIN, 0});
+
+        if (fds.empty()) {
+            // 平台未提供 poll fd：退回轮询（保持既有行为）
+            for (auto &rt : runtimes_) { rt->window().PollEvents(); }
+            if (!forceFrame) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+        } else {
+            int timeout = forceFrame ? 0 : -1;
+            if (!forceFrame) {
+                for (auto &rt : runtimes_) {
+                    const std::int64_t d = rt->nextWakeupMs();
+                    if (d == 0) {
+                        timeout = 0;
+                        break;
+                    }
+                    if (d > 0) {
+                        const auto clamped = std::min<std::int64_t>(d, std::numeric_limits<int>::max());
+                        if (timeout < 0 || clamped < timeout) timeout = static_cast<int>(clamped);
+                    }
+                }
+            }
+            // ① 有窗口未持读权：渲染线程（Vulkan WSI）正在读同一连接，读到
+            //    的主队列事件可能滞留而 fd 不再可读——本次不得无限阻塞
+            // ② 冒烟模式按帧计数退出：空闲阻塞会让 totalFrames 停滞，封顶 4ms
+            if ((timeout < 0 || timeout > 4) && (!allReadHeld || smokeMaxFrames_ > 0)) timeout = 4;
+            const int n = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout);
+            if (n < 0 && errno != EINTR) {
+                Log::warn("主循环 poll 失败: errno={}", errno);
+            }
+            // 持读权窗口收尾（read_events / cancel_read）；POLLERR/HUP =
+            // 合成器断开——阻塞 poll 会退化成立即返回的空转，记日志退出
+            bool connLost = false;
+            for (std::size_t i = 0; i < fdWindows.size(); ++i) {
+                const short rev = fds[i].revents;
+                fdWindows[i]->FinishBlockingPoll((rev & (POLLIN | POLLERR | POLLHUP)) != 0);
+                if (rev & (POLLERR | POLLHUP)) connLost = true;
+            }
+            if (connLost) {
+                Log::error("Wayland 连接断开（POLLERR/HUP），退出主循环");
+                running_ = false;
+            }
+            // eventfd 计数读空（否则会持续 POLLIN 空转）
+            mainThreadTaskQueue_.wakeup().drain();
+            // 事件可能落在任一个窗口：逐窗口非阻塞泵一次（分发 + flush + resize 交付）
+            for (auto &rt : runtimes_) { rt->window().PollEvents(); }
+        }
+#endif
         for (auto &rt : runtimes_) { rt->eventRouter().poll(); }
 
         // 消费跨线程任务（协程恢复、respond 回调；进程级）
@@ -128,10 +203,7 @@ int Application::run() {
         for (auto &rt : runtimes_) {
             if (rt->tick(true)) anyRendered = true;
         }
-        if (!anyRendered) {
-            // ─ 全部树静止: 短暂休眠避免空转 ─
-            std::this_thread::sleep_for(std::chrono::milliseconds(4));
-        }
+        forceFrame = anyRendered;
 
         frameCount++;
         totalFrames++;

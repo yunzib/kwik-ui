@@ -219,6 +219,20 @@ void Channel::clearTimeout(TimerId id) {
     inst().cancelledTimers_.insert(id);
 }
 
+std::int64_t Channel::nextTimerDelayMs() {
+    auto &ch = inst();
+    std::lock_guard lock(ch.timerMutex_);
+    // 拷贝队列以跳过已取消的队头；仅在主循环空闲时调用，拷贝成本可忽略
+    auto timers = ch.timers_;
+    while (!timers.empty() && ch.cancelledTimers_.contains(timers.top().id)) {
+        timers.pop();
+    }
+    if (timers.empty()) return -1;
+    const std::uint64_t now = ch.currentMs();
+    const std::uint64_t due = timers.top().fireTimeMs;
+    return due <= now ? 0 : static_cast<std::int64_t>(due - now);
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // JS ↔ Data 转换
 // ═══════════════════════════════════════════════════════════════════════════

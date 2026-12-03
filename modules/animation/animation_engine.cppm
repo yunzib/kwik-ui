@@ -182,6 +182,13 @@ public:
      */
     bool hasActiveAnimation(const std::string& viewId, PropId prop) const;
 
+    /**
+     * @brief 距下次需要推进动画的毫秒数（主循环 idle 阻塞用）
+     * @return 0=有 Running 动画需立即出帧；>0=Pending 动画距 delay 到期；
+     *         -1=无活跃动画（Paused/Finished 不产生唤醒）
+     */
+    std::int64_t nextDelayMs(double realtimeSec) const;
+
     // ────────── 驱动 ──────────
 
     /**

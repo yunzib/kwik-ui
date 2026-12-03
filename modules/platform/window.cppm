@@ -121,6 +121,25 @@ public:
     virtual void GetSize(int *width, int *height) const = 0;
 
     /**
+     * @brief 获取客户区物理像素尺寸（swapchain 口径）
+     *
+     * Wayland 的 VkSurfaceCapabilitiesKHR.currentExtent 常为 undefined，
+     * 后端需用窗口物理尺寸作为 swapchain 初始 extent；默认回退逻辑尺寸
+     * （Windows 等 currentExtent 已定义的后端不消费该出口）
+     */
+    virtual void GetPhysicalSize(int *width, int *height) const { GetSize(width, height); }
+
+    /**
+     * @brief 窗口 resize 是否需要平台在事件回调内同步渲染一帧
+     *
+     * Win32 拖动/缩放走系统模态消息循环，主循环 tick 被吞掉，必须在
+     * WM_SIZE 内同步渲染才能跟手；Wayland 无模态循环，主循环 tick 会在
+     * 本批 configure 处理完后合并渲染最新尺寸——逐条同步渲染反而造成
+     * 事件队列积压（缩放发钝）。默认 true 保持既有平台行为。
+     */
+    virtual bool NeedsSyncResizeRender() const { return true; }
+
+    /**
      * @brief 获取当前 DPI 缩放比例 (物理像素 / 逻辑像素)
      * @return 96 DPI 时为 1.0, 192 DPI 时为 2.0
      */
@@ -169,6 +188,30 @@ public:
      * @brief 轮询事件（非阻塞）
      */
     virtual void PollEvents() = 0;
+
+    /**
+     * @brief 主循环阻塞 poll 前登记本窗口 fd 并做读协调（Wayland 多线程读协议）
+     *
+     * Wayland 渲染线程（Vulkan WSI）会并发读同一连接：libwayland 的
+     * prepare_read 保证同一时刻只有一个读者——持读权的一方 poll 后必须经
+     * FinishBlockingPoll 收尾。未持读权说明他线程在读，其读到的主队列事件
+     * 会滞留而 fd 不再可读，调用方本次不得无限期阻塞（用短超时兜底）。
+     *
+     * @param readHeld 输出：是否已持有读权（poll 返回后必须调 FinishBlockingPoll）
+     * @return 可 poll 的 fd（<0 = 本窗口不参与 fd poll）
+     */
+    virtual int BeginBlockingPoll(bool *readHeld) {
+        if (readHeld) *readHeld = false;
+        return -1;
+    }
+
+    /**
+     * @brief BeginBlockingPoll 持读权窗口的收尾（fdReadable 含 POLLERR/HUP）
+     *
+     * 出错也按可读处理（read_events 让 display 进入错误态），避免悬着读权
+     * 卡死后续收包；事件分发与 flush 由随后的 PollEvents 统一完成。
+     */
+    virtual void FinishBlockingPoll(bool fdReadable) { (void)fdReadable; }
 
     /**
      * @brief 等待事件（阻塞）

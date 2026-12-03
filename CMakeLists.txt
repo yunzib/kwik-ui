@@ -63,12 +63,14 @@ endif()
 # 撞上旧版（缺 clock_gettime64 入口点，0xc0000139）。-static 将三者全内嵌
 # （系统 DLL kernel32 等与 Vulkan-1 为导入库不受影响）；llvm-mingw Clang
 # 本就默认静态运行时，勿加此类旗标（libc++ 无此选项，加了反告警）
+# Linux 必须排除：-static 会尝试静态链接 libvulkan.so/libwayland-client.so
+# （系统只有动态库），链接直接失败；这两个旗标仅 MinGW 目标需要
 add_link_options(
-    "$<$<CXX_COMPILER_ID:GNU>:-static>"
+    "$<$<AND:$<CXX_COMPILER_ID:GNU>,$<PLATFORM_ID:Windows>>:-static>"
     # GCC16 模块+PE：模块接口的 inline 函数局部静态（shared_ptr __tag 等）
     # 在 BMI 消费者 obj 中重复实例化为强符号 → 多定义。同一实体语义安全，
     # 先放行保 spike（挂任务清单跟踪根因）
-    "$<$<CXX_COMPILER_ID:GNU>:-Wl,--allow-multiple-definition>"
+    "$<$<AND:$<CXX_COMPILER_ID:GNU>,$<PLATFORM_ID:Windows>>:-Wl,--allow-multiple-definition>"
 )
 
 # std::print 运行时（print.cc 的 __open_terminal 等）自 GCC15 拆入 libstdc++exp.a，

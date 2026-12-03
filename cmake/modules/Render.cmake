@@ -120,6 +120,14 @@ if(RENDER_COMPILE_DEFINITIONS)
     )
 endif()
 
+# Linux Wayland 后端：VulkanContext 在实现单元直接调用 wl_surface_get_display
+# （wl_surface* → VkSurfaceKHR），需链接 wayland-client；win32 不进入该分支
+if(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(WAYLAND_CLIENT_RENDER REQUIRED IMPORTED_TARGET wayland-client)
+    target_link_libraries(kwik_render PRIVATE PkgConfig::WAYLAND_CLIENT_RENDER)
+endif()
+
 # ── Slang 着色器编译（提取到独立模块） ────────────────────────
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules/Shaders.cmake)
 # 8. 导出安装（与其余模块同口径）：SDK 消费者（examples/external 式独立工程）

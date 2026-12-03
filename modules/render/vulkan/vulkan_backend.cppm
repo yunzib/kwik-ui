@@ -44,7 +44,7 @@ export class VulkanBackend : public RenderBackend {
 public:
     VulkanBackend() = default;
     ~VulkanBackend() override;
-    bool initialize(void *nativeHandle, bool enable3D = false) override;
+    bool initialize(void *nativeHandle, bool enable3D = false, int width = 0, int height = 0) override;
     void shutdown() override;
     bool resize(int width, int height) override;
     bool beginFrame(const Rect &dirtyRectPhysical, const Rect &dirtyRectLogical, Rect &outDrawablePhysical,

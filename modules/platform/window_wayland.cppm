@@ -1,23 +1,30 @@
 export module kwik.platform.wayland_window;
 
 import kwik.platform.window;
+import kwik.event;
+import kwik.core.types;    // DragRegion（自绘标题栏命中区）
 import kwik.core.log;
 import std;
 
+struct WaylandImpl;    // 实现单元定义（libdecor / wl_seat / 输入状态集中于此）
+
 /**
- * @brief Wayland 平台窗口实现（骨架占位）
+ * @brief Wayland 平台窗口实现（xdg-shell 原生窗口 + Vulkan WSI 呈现）
  *
- * 现状：按 PlatformWindow 现接口占位——Create() 返回 false（协议层未接线），
- * 不依赖任何 wayland 头文件/库（CMake 依赖探测已降为可选），全平台可编译，
- * 作为 Linux 侧编译护栏与后续接线的落点。
- *
- * 落地路径（待接，对应任务清单 T4-61）：
- * - 窗口：wl_display/wl_registry → wl_compositor + wl_surface + xdg_shell
- *   （xdg_toplevel configure/ack_configure 承接 resize）
- * - 输入：wl_seat 的 wl_pointer/wl_keyboard → RawEvent；文本输入经
- *   zwp_text_input_v3（IME 负载契约 = UTF-8 整串，见任务清单 31/⑥）
- * - 呈现：Vulkan VK_KHR_wayland_surface（GetNativeHandle 返回 wl_surface*）
- *   或软件路径 LockBackBuffer（wl_shm 缓冲）
+ * 装饰：统一无边框（borderless-only）。窗口的 xdg_surface/xdg_toplevel 与
+ *   move/resize/minimize/maximize 由 **libdecor-0 核心**管理；不加载 GTK/
+ *   Cairo 装饰插件，因此合成器/插件都不画标题栏——标题栏由应用自绘
+ *   （SetDragRegions 声明拖拽区，后端翻译成 libdecor_frame_move/resize）。
+ * 呈现：GetNativeHandle 返回 wl_surface*，VulkanContext 经
+ *   VK_KHR_wayland_surface 建 VkSurfaceKHR；无软件位图路径
+ *   （LockBackBuffer 返回 false，始终走 GPU 抽象——本环境为 lavapipe 软实现）。
+ * 输入：wl_seat 的 wl_pointer/wl_keyboard；evdev 键码映射成与 win32
+ *   同口径的虚拟键码（Esc=27、Tab=9、方向键 37..40），文本输入按 US
+ *   布局表产出 ASCII 码点（不做 IME/布局切换）。
+ * 尺寸：libdecor configure 的逻辑尺寸 × wl_output scale = 物理像素；
+ *   GetSize 仍按 PlatformWindow 契约返回 逻辑像素（物理 ÷ S₀）。
+ * 已知限制（首版接线）：无客户端光标、无 IME/剪贴板、无合成器标题栏
+ *   （统一自绘）、无自由多边形遮罩。
  */
 export class PlatformWindowWayland : public PlatformWindow {
 public:
@@ -26,32 +33,62 @@ public:
 
     // 窗口生命周期
     bool Create(const std::string &title, int width, int height) override;
+    bool Create(const std::string &title, int width, int height, const WindowOptions &options) override;
     void Destroy() override;
     void Show() override;
     void Hide() override;
     void GetSize(int *width, int *height) const override;
+    void GetPhysicalSize(int *width, int *height) const override;
+    /** @brief Wayland 无模态循环：resize 只挂 pending，由主循环合并渲染 */
+    bool NeedsSyncResizeRender() const override { return false; }
     float GetDpiScale() const override;
+    void GetDesignSize(int *width, int *height) const override;
     void GetScreenWorkArea(int *width, int *height) override;
-    // 软件渲染
+    // 软件渲染（本后端无位图路径：Vulkan WSI 直接呈现）
     bool LockBackBuffer(void **pixels, int *stride) override;
     void UnlockBackBuffer() override;
     void Present() override;
-    // GPU 渲染
-    void *GetNativeHandle() const override { return surface_; }
+    // GPU 渲染：返回 wl_surface*
+    void *GetNativeHandle() const override;
     // 事件
     void PollEvents() override;
     void WaitEvents() override;
-    void SetRawEventCallback(RawEventCallback callback) override;
+    /** @brief 阻塞 poll 读协调：prepare_read 持读权（渲染线程在读时让出） */
+    int BeginBlockingPoll(bool *readHeld) override;
+    /** @brief 持读权收尾：fdReadable（含出错）→ read_events，否则 cancel_read */
+    void FinishBlockingPoll(bool fdReadable) override;
     // 窗口定制
     void SetDecoration(WindowDecoration decoration) override;
+    void SetDragRegions(const std::vector<DragRegion> &regions) override;
     void SetShape(const std::vector<std::pair<int, int>> &polygon) override;
     void SetShapeMask(const std::uint8_t *maskData, int width, int height) override;
     void SetResizable(bool resizable) override;
+    void SetRawEventCallback(RawEventCallback callback) override { rawCallback_ = std::move(callback); }
+
+    // 窗口控制（xdg_toplevel 能力内实现；无能力项 no-op）
+    void MinimizeWindow() override;
+    void MaximizeWindow() override;
+    void RestoreWindow() override;
+    bool IsWindowMaximized() const override;
+    void CloseWindow() override;
+    bool SetWindowIcon(const std::string &path) override { (void)path; return false; }
 
 private:
-    void *surface_ = nullptr;    // wl_surface*（待接）
-    int width_ = 0;
-    int height_ = 0;
+    friend struct WaylandImpl;
+
+    /// 向 Application 交付原始事件（回调空 = 拆卸序已摘，静默丢弃）
+    void emit(const RawEvent &event);
+    /// 按 wl_output 物理工作区重算固有系数 S₀（工作区 ÷ 1920×1080 基准屏）
+    void recomputeScale();
+
+    void *impl_ = nullptr;    // WaylandImpl*（.cpp 定义，接口不泄漏 Wayland 类型）
+    int width_ = 0;           // 物理客户区宽（swapchain 口径）
+    int height_ = 0;          // 物理客户区高
+    int designWidth_ = 1280;     // Create 传入的逻辑设计宽
+    int designHeight_ = 800;     // Create 传入的逻辑设计高
+    float s0_ = 1.0f;            // 屏固有系数（物理工作区 ÷ 基准屏）
     WindowDecoration decoration_ = WindowDecoration::Normal;
+    bool resizable_ = true;
+    std::vector<DragRegion> dragRegions_;    // 自绘标题栏拖拽区（逻辑窗口坐标）
     RawEventCallback rawCallback_ = nullptr;
 };

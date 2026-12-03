@@ -1,5 +1,89 @@
 # 更新日志
 
+# 0.2.13 — 2026-12-03
+### 性能
+- **空闲事件驱动主循环（Linux/Wayland）**：`TaskQueue` 新增 `WakeupEvent`
+  （Linux eventfd），worker 投递任务时在锁外 `signal()`；`Application::run`
+  把**全部窗口 fd + 唤醒 fd** 一起 `poll()`，超时取最近截止时间，空闲时
+  `-1` 无限期阻塞；Windows 消息循环保持 PeekMessage + 4ms 轮询不变。
+- **截止时间汇总**：`nextWakeupMs()` 聚合脏帧/rAF/布局/resize（0ms）、长按
+  （600ms 剩余）、`CoreTimer`、`Channel` 定时器、动画（Running=0 / Pending=delay
+  剩余）与 HMR 轮询（300ms）；冒烟模式封顶 4ms 保证 `KWIK_SMOKE_FRAMES`
+  仍按帧退出。主循环同时改为逐窗口泵事件（此前只泵 `runtimes_.front()`，
+  双窗口下第二窗口事件依赖首窗口 fd）。
+- **渲染线程空闲不再 1ms 轮询**：`CommandQueue` 新增独立唤醒序号
+  `wakeSeq_`，`submit()` 与 `wake()` 均递增并 notify；渲染线程改
+  `acquire(true)` 阻塞等待。实测 view 空闲整进程 **0.00%** 单核（改造前
+  主循环 ~5%，其中渲染线程 1ms 轮询约 3.6%）。
+### 修复
+- **Wayland 阻塞等待三处配套**：① `PollEvents` 末尾 `wl_display_flush`——
+  dispatch 期间产生的出站请求（ack_configure / frame_commit / move /
+  resize / set_maximized）随发随清。旧 4ms 轮询的周期性 flush 曾兜住此处，
+  改阻塞后若不补发，**双击标题栏最大化、拖拽启动会卡到下一次输入才生效**；
+  ② `PlatformWindow::BeginBlockingPoll / FinishBlockingPoll`——主循环阻塞前
+  `prepare_read` 持读权（libwayland 单读者协议），渲染线程 Vulkan WSI 在读
+  时让出并退回 4ms 短等待，避免 WSI 读走的主队列事件滞留到下次输入；
+  ③ poll 报告 `POLLERR/HUP`（合成器断开）时记日志退出主循环，替代立即返回
+  型空转。
+- **`CommandQueue` 停止唤醒丢失**：旧实现以 `writeIdx_` 为等待字，`wake()`
+  只置 `stopping_` 不改等待字；notify 落在“检查 stopping_”与 wait 之间时
+  永久丢唤醒（Windows `WaitOnAddress` 历史问题，提交 `42917393` 曾因此
+  退回非阻塞轮询）。现以 `wakeSeq_` 作等待字，停止与提交都不丢唤醒，且
+  唤醒不会被误当帧。
+### 构建
+- `vk_smoke_linux` 目标守卫收紧为 `UNIX AND NOT APPLE AND
+  KWIK_PLATFORM_BACKEND STREQUAL "wayland" AND KWIK_RENDER_VULKAN`，非
+  Wayland/Vulkan 平台不再拉 libdecor/wayland-client 依赖。
+
+# 0.2.12 — 2026-12-02
+### 平台
+- **原生 Wayland 窗口后端（统一无边框）**：新增 `PlatformWindowWayland`，
+  `xdg_surface`/`xdg_toplevel` 与 move/resize/minimize/maximize 交给
+  **libdecor-0 核心**（只链接核心库，不加载 GTK/Cairo 装饰插件），窗口一律
+  无边框、标题栏由应用自绘；`SetDragRegions` 命中转 `libdecor_frame_move`
+  （4px 阈值后启动合成器 move，400ms 内二次按下切最大化/还原），边缘 6px
+  转 `libdecor_frame_resize`。输入/呈现沿用 evdev→Win32 VK、US 文本、
+  `VK_KHR_wayland_surface`；`PlatformWindow::GetPhysicalSize` 供 swapchain
+  取物理客户区（Win32/Wayland 双实现）。限制：无客户端光标、IME/剪贴板、
+  分数缩放
+### 修复
+- **Wayland 边缘缩放跟手性**：resize 事件按批合并（一批 configure 只交付
+  最新尺寸），并新增 `PlatformWindow::NeedsSyncResizeRender`（Wayland=false）：
+  无模态循环的平台不再在事件回调内逐条同步重建 swapchain + 全量重绘，改由
+  主循环 tick 合并渲染最新尺寸。逐条同步会让拖动缩放的事件队列积压、手感发钝；
+  Win32 模态循环路径保持原同步行为
+- **Wayland resize/maximize 重建尺寸**：`resize()` 在 `currentExtent`
+  undefined 时必须先把目标尺寸写回 `swapchainExtent_`——否则
+  `createSwapchain()` 只 clamp 旧值，surface 最大化后 buffer 仍是旧尺寸，
+  内容贴在窗口左上角。最大化/还原/手动缩放现均按新尺寸重建 swapchain
+- **Wayland swapchain 初始 extent**：`VkSurfaceCapabilitiesKHR.currentExtent`
+  为 undefined 时不再退回 800×600——`RenderBackend::initialize` /
+  `VulkanContext::initialize` 增加窗口物理尺寸入参，全屏绘制不再越界
+  （验证层 renderArea > framebuffer width）
+- **present 信号量按 swapchain 图像分配**：原按帧槽复用会在上一轮 present
+  未完成时重新 signal（VUID-vkQueueSubmit-pSignalSemaphores-00067，
+  Wayland/lavapipe MAILBOX 必现）；`renderFinishedSemaphores_` 改为一图一个、
+  `currentImageIndex_` 索引，链重建同步重建
+- **POSIX MemoryBlock 64KiB 对齐**：mmap 仅页对齐，改为多映射 kAlignment +
+  手工上取整，析构用原始基址/总长 munmap（零拷贝视频导入对齐契约）
+### 构建
+- Wayland 平台接线：`Platform.cmake` 用 pkg-config 取 wayland-client /
+  libdecor-0（核心）；`Render.cmake` 给 `kwik_render` 链 wayland-client
+  （WSI 需要）。早期 wayland-scanner 生成 xdg-shell 的方案已随 libdecor
+  接入移除，构建不再需要 wayland-protocols；`mesh_tex_shaders.h` 补 `DEPENDS`
+- `-static` / `--allow-multiple-definition` 限定 Windows：修 Linux 静态链
+  `libvulkan.so` 失败；`mesh_tex_shaders.h` 补 `DEPENDS` 修并行着色器竞态；
+  `js_tests` 工作目录改仓库根（字体相对路径）
+### 说明
+- Linux 工具链要求 **GCC 16.2**（Ubuntu apt 的 16.0.1 实验快照 `std` 模块
+  与文本头冲突，无法 `import std`）；运行时需
+  `LD_LIBRARY_PATH=~/.local/gcc-16.2/lib64`（GLIBCXX_3.4.36）
+- 门禁：普通冒烟 44/44、验证层冒烟 44/44、ctest 5/5；迁移与排障全过程见
+  `docs/VMware-Ubuntu26-Wayland-lavapipe迁移.md`
+- 测试：新增 `test/vk_smoke_linux`（Linux/Wayland 裸 Vulkan 内存探针，
+  `/proc` RSS 分阶段）与 `docs/内存基线-2026-12-02-Wayland-lavapipe.md`
+  （裸地板 73.7M、view 稳态 107.6M @Debug）
+
 # 0.2.11 — 2026-11-29
 ### 性能
 - **depth 附件静态声明化：非 3D 窗口不再建全屏 depth**——主 pass 拆双变体

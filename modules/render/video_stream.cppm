@@ -194,6 +194,10 @@ public:
 private:
     std::uint8_t *data_ = nullptr;
     std::size_t size_ = 0;
+    // POSIX：mmap 基址/映射长度。mmap 只保证页对齐，64KiB 对齐需多映射
+    // kAlignment 后手工上取整，故 data_ 可能不等于基址；Windows 不使用
+    void *mapping_ = nullptr;
+    std::size_t mappingSize_ = 0;
     std::atomic<bool> retired_{false};
 };
 

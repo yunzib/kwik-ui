@@ -102,6 +102,14 @@ public:
     /** @brief 帧门：本树是否需要渲染一帧（动画/脏/重绘请求） */
     bool needsFrame() const;
 
+    /**
+     * @brief 距本树下一次需要 tick 的毫秒数（主循环 idle 阻塞用）
+     *
+     * 汇总脏帧/rAF/布局请求/resize、长按、CoreTimer、Channel 定时器、
+     * 动画与 HMR 轮询；返回 -1 表示本树无任何定时需求（可无限阻塞）。
+     */
+    std::int64_t nextWakeupMs() const;
+
     /** @brief HMR 文件轮询（仅 enableHotReload 时；每 tick 调用） */
     void pollHotReload();
 

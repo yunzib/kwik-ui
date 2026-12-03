@@ -37,9 +37,9 @@ VulkanBackend::~VulkanBackend() {
 // ================================================================
 // initialize — 初始化 Context + 子渲染器
 // ================================================================
-bool VulkanBackend::initialize(void *native, bool enable3D) {
+bool VulkanBackend::initialize(void *native, bool enable3D, int width, int height) {
     auto t0 = std::chrono::steady_clock::now();
-    if (!ctx_.initialize(native, enable3D)) return false;
+    if (!ctx_.initialize(native, enable3D, width, height)) return false;
     Log::info("[startup] vk_context_init = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
 
