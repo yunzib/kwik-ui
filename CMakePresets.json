@@ -30,6 +30,35 @@
       }
     },
     {
+      "name": "linux-gcc",
+      "displayName": "GCC 16.2（Linux 源码安装 ~/.local/gcc-16.2，Wayland 后端）——Debug 档",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-linux-gcc162",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "TRUE",
+        "CMAKE_C_COMPILER": "$env{HOME}/.local/gcc-16.2/bin/gcc",
+        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/gcc-16.2/bin/g++",
+        "KWIK_PLATFORM_BACKEND": "wayland",
+        "KWIK_ENABLE_VIDEO": "ON",
+        "KWIK_VIDEO_FFMPEG": "OFF"
+      }
+    },
+    {
+      "name": "linux-gcc-release",
+      "displayName": "GCC 16.2（Linux 源码安装 ~/.local/gcc-16.2，Wayland 后端）——Release 档",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-release-linux",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "TRUE",
+        "CMAKE_C_COMPILER": "$env{HOME}/.local/gcc-16.2/bin/gcc",
+        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/gcc-16.2/bin/g++",
+        "KWIK_BUILD_TYPE": "Release",
+        "KWIK_PLATFORM_BACKEND": "wayland",
+        "KWIK_ENABLE_VIDEO": "ON",
+        "KWIK_VIDEO_FFMPEG": "OFF"
+      }
+    },
+    {
       "name": "clang",
       "displayName": "Clang（llvm-mingw）——已退役：支持至 v0.1.1，反射桥（P2996）引入后不可用；仅供考古/bisect",
       "generator": "Ninja",
@@ -49,6 +78,14 @@
     {
       "name": "gcc-release",
       "configurePreset": "gcc-release"
+    },
+    {
+      "name": "linux-gcc",
+      "configurePreset": "linux-gcc"
+    },
+    {
+      "name": "linux-gcc-release",
+      "configurePreset": "linux-gcc-release"
     },
     {
       "name": "clang",

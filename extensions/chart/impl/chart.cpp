@@ -6,11 +6,6 @@
 //   2. resolveThemeDefaults 主题解析（旧顶层字段 + 新 style 子对象）
 //   3. onDraw → chartRendererOf(type).draw 注册表分发 + 统一图例层
 // ============================================================================
-module;
-// memcpy/strcmp 族 std 模块不导出（using 声明不可导出），文本 string.h 提供全局名（无 C++ 包装，与 std 模块无冲突）
-#include <string.h>
-
-
 module kwik.ext.chart;
 
 import kwik.element.view;
@@ -30,7 +25,6 @@ import std;
 // ============================================================================
 Chart::Chart(ViewProps vp, ChartProps cp) : View(std::move(vp)), cp_(std::move(cp)) {
 	styleParsed_ = cp_.style;     // 解析原件（resolveThemeDefaults 每次以此重建，主题切换可跟随）
-	gaugeParsed_ = cp_.gauge;     // gauge 颜色解析原件（token 重建基线，同上口径）
 	displayProps_ = cp_;          // 渲染快照基线（首帧 draw 前 hitTest 也可安全读）
 }
 
@@ -71,14 +65,13 @@ void Chart::applyChartProps(const ChartProps &cp) {
 		return true;
 	};
 
-	bool dataSame = seriesEq(cp.series, cp_.series) && cp.value == cp_.value;
+	bool dataSame = seriesEq(cp.series, cp_.series);
 	if (dataSame) {
 		// P1a：全等门判定（此前靠 rebuildTree 全树 markAllDirty 兜底重绘，
 		// 精准标脏后样式/轴/主题等非数据字段变化须自行标脏）
 		const bool visualChanged = !(cp == cp_);
 		cp_ = cp;                     // 非数据字段（样式/主题重解析）照常更新
 		styleParsed_ = cp_.style;
-		gaugeParsed_ = cp_.gauge;
 		if (visualChanged) markDirty();
 		return;                       // 动画时间轴/morph 状态不动，入场自然延续
 	}
@@ -92,7 +85,6 @@ void Chart::applyChartProps(const ChartProps &cp) {
 		morphFrom_.clear();
 		morphFrom_.reserve(src.size());
 		for (const auto &s : src) morphFrom_.push_back(s.data);
-		morphValueFrom_ = morphing_ ? displayProps_.value : cp_.value;
 		animStart_ = std::chrono::steady_clock::now();    // morph 复用动画定时器时间轴
 		morphing_ = true;
 	} else {
@@ -107,7 +99,6 @@ void Chart::applyChartProps(const ChartProps &cp) {
 
 	cp_ = cp;
 	styleParsed_ = cp_.style;     // 基线随重解析更新
-	gaugeParsed_ = cp_.gauge;     // gauge 颜色基线随重解析更新
 	markDirty();
 }
 
@@ -117,7 +108,7 @@ void Chart::applyChartProps(const ChartProps &cp) {
 void Chart::setSeries(std::vector<ChartSeries> series) {
 	ChartProps next = cp_;
 	next.series = std::move(series);
-	applyChartProps(next);        // 统一走 morph/snap/重放语义（style/gauge 自拷贝幂等）
+	applyChartProps(next);        // 统一走 morph/snap/重放语义（style 自拷贝幂等）
 }
 
 // ============================================================================
@@ -148,7 +139,7 @@ void Chart::onDraw(Graphics &graphics) {
 	float dur = cp_.duration > 0.0f ? cp_.duration : 1.0f;
 	if (morphing_) {
 		// 数据更新 morph：animProgress_ 恒 1（渲染器入场缩放关闭），插值在
-		// displayProps_ 的 data/value 上（旧值→新值 smoothstep）
+		// displayProps_ 的 data 上（旧值→新值 smoothstep）
 		float t = std::chrono::duration<float, std::milli>(now - animStart_).count() / dur;
 		if (t > 1.0f) t = 1.0f;
 		float e = t * t * (3.0f - 2.0f * t);
@@ -162,8 +153,6 @@ void Chart::onDraw(Graphics &graphics) {
 					to[j] = from[j] + (to[j] - from[j]) * e;
 			}
 		}
-		if (std::isfinite(morphValueFrom_) && std::isfinite(displayProps_.value))
-			displayProps_.value = morphValueFrom_ + (displayProps_.value - morphValueFrom_) * e;
 		animProgress_ = 1.0f;
 		if (t >= 1.0f) morphing_ = false;    // morph 完成 → 回到常态同步路径
 		else scheduleNextFrame();
@@ -222,24 +211,6 @@ void Chart::scheduleNextFrame() {
 		}
 		markDirty();    // 绘制外调用 → 存活 clearDirty
 	});
-}
-
-// ============================================================================
-// setPropertyTyped — Chart 专有属性增量更新（State+ref 绑定路径）
-//   state.key 变更 → binding_registry → setPropertyTyped("value", typed)
-//   → 更新当前值 + 重新播放扫入动画（阈值分段按值域实时跟随）
-// ============================================================================
-bool Chart::setPropertyTyped(const char *name, const TypedProp &value) {
-	if (strcmp(name, "value") == 0) {
-		if (auto *d = std::get_if<double>(&value)) {
-			ChartProps next = cp_;
-			next.value = static_cast<float>(*d);
-			applyChartProps(next);    // 统一走 morph/snap/重放语义（1Hz ref 刷新不再从零扫入）
-			return true;
-		}
-		return false;
-	}
-	return View::setPropertyTyped(name, value);
 }
 
 // ============================================================================
@@ -338,15 +309,12 @@ void Chart::firePoint(std::function<void(const std::optional<ChartPointEvent> &)
 // ============================================================================
 // resolveThemeDefaults — @token 主题解析 + 主题语义色兜底
 //   旧顶层字段（gridColor/labelColor/legendColor）沿用原内置实现口径；
-//   新增：emptyColor（gauge 轨道/饼缝）→ divider 兜底；
-//         style.indicatorColor → primary 兜底（token 键带 style. 前缀，
-//         由扩展本地 extractNestedColorTokens 以子对象路径注册，见 bindings.cpp）；
-//         gauge.needleColor / gauge.hubColor → token 覆写（默认红/深蓝为语义色，无主题兜底）；
+//   新增：emptyColor（饼缝）→ divider 兜底；
 //         style.palette 空时取主题 chartPalette（仍空用扩展内置默认板）；
 //         style 字号饼/图例 → caption 兜底（默认主题下同为 12px，视觉零变化）。
-//   style/gauge 走「解析原件重建」：每次从 styleParsed_/gaugeParsed_ 重建，
-//   主题运行时切换（setTheme 重解析）能跟随（旧顶层字段沿用历史
-//   「字面值==默认才兜底」口径，行为与迁移前一致）。
+//   style 走「解析原件重建」：每次从 styleParsed_ 重建，主题运行时切换
+//   （setTheme 重解析）能跟随（旧顶层字段沿用历史「字面值==默认才兜底」
+//   口径，行为与迁移前一致）。
 // ============================================================================
 void Chart::resolveThemeDefaults() {
 	auto &t = theme();
@@ -372,11 +340,6 @@ void Chart::resolveThemeDefaults() {
 
 	// ── style 子对象（解析原件重建 → 主题切换可跟随）──
 	styleResolved_ = styleParsed_;
-	// token 键带 style. 前缀（嵌套提取以子对象路径注册；字号等数值字段无 token
-	// 语义——字符串值已被解析守卫拒绝、保持默认哨兵 → 走下方 caption 兜底）
-	if (!c("style.indicatorColor", styleResolved_.indicatorColor))
-		if (styleResolved_.indicatorColor == Color{21, 60, 102, 255})
-			styleResolved_.indicatorColor = t.colors.primary;
 	// palette：显式传入优先 → 主题 chartPalette → 渲染层内置默认板（paletteColor 兜底）
 	if (styleResolved_.palette.empty() && !t.colors.chartPalette.empty())
 		styleResolved_.palette = t.colors.chartPalette;
@@ -387,10 +350,4 @@ void Chart::resolveThemeDefaults() {
 		styleResolved_.legendFontSize = t.text.caption.fontSize;
 	if (styleParsed_.tooltipFontSize == 12.0f)
 		styleResolved_.tooltipFontSize = t.text.caption.fontSize;
-
-	// ── gauge 颜色字段（解析原件重建；token 键 gauge.needleColor/gauge.hubColor；
-	//    几何字段随解析原件原样拷回，运行时无原地改写路径，幂等）──
-	cp_.gauge = gaugeParsed_;
-	c("gauge.needleColor", cp_.gauge.needleColor);
-	c("gauge.hubColor", cp_.gauge.hubColor);
 }

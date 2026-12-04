@@ -1,4 +1,3 @@
----
 group: data
 status: 已完成
 docsite: gauge（两节：弧式仪表 value ref 绑定 / 指针模式四造型——
@@ -6,37 +5,34 @@ docsite: gauge（两节：弧式仪表 value ref 绑定 / 指针模式四造型�
 ---
 # Gauge — 仪表盘
 
-`Chart` 图表类型的仪表盘形态（`type: "gauge"`）：SDF 圆环管线（fillRing，fragment
-像素级圆度/渐变/端帽）绘制的弧形仪表。四层叠加：①背景轨道（emptyColor 浅灰全扫角）
-②阈值分段（segments 按值域着色，段间 1px 软边衔接）③指示弧（当前值扫入）或指针
-+hub（pointer:true）④刻度（ticks 主刻度短线 + 值标签）。
+独立扩展元素 `Gauge({...})`（自 Chart `type:"gauge"` 迁出，扁平 props）：SDF
+圆环管线（fillRing，fragment 像素级圆度/渐变/端帽）绘制的弧形仪表。分层叠加：
+①底槽轨道（trackColor 全扫角平头）②立体倒角（bevel：外缘高光+内缘阴影）
+③阈值分段（segments 铺轨道外带，段间 1px 软边衔接）④主次刻度（minorTicks）
+⑤指示弧（固定角度渐变）或指针+hub（pointer:true）⑥内置中心读数/标题。
 
-## 专有属性
-
-```json
-{
-    "type": "\"gauge\"",          // 图表类型（Chart 固定取 gauge）
-    "value": "number",            // 当前值（默认 0；ref 绑定动态更新——改值重置动画平滑扫动）
-    "series": "ChartSeries[]",    // 系列仅 label 参与图例
-    "duration": "number",         // 扫动动画时长 ms (默认 600)
-    "gauge": {                    // 仪表盘子对象（见下）
-    }
-}
-```
-
-gauge 子对象（几何字段缺省 = 原硬编码，不传零视觉变化）：
+## 专有属性（扁平，无子对象）
 
 ```json
 {
-    "min": 0, "max": 100,                     // 量程
-    "start": 135, "sweep": 270,               // 起始角/扫过角（度，默认正下方开口）
-    "ticks": 0,                               // 主刻度数（0=不画刻度）
-    "labelEvery": 1,                          // 刻度值标签间隔（1=每个刻度都显示；0=不显）
-    "trackRatio": 0.23, "innerRatio": 0.18,   // 轨道/内环带宽占 r 比例
+    "value": "number",             // 当前值（默认 0；ref 绑定动态更新——阻尼趋近不跳变）
+    "min": 0, "max": 100,          // 量程
+    "startAngle": 135, "sweep": 270,          // 起始角/扫过角（度，默认缺口朝下）
+    "trackRatio": 0.23, "innerRatio": 0.18,   // 轨道/指示弧带宽占 r 比例
     "outerRatio": 0.95,                       // 外缘占 r（轨道/指示弧/刻度的基准缘）
+    "ticks": 10,                              // 主刻度段数（0=不画刻度）
+    "labelEvery": 1,                          // 刻度值标签间隔（1=每个刻度都显示；0=不显）
+    "minorTicks": 0,                          // 两主刻度之间的次刻度数（半长，细线）
     "tickInnerOffset": 6, "tickLength": 8,    // 刻度线起点距外缘 / 线长
     "tickLabelOffset": 22,                    // 刻度值标签距外缘
-    "pointer": false,                         // 指针模式：③指示弧替换为指针+hub
+    "tickFontSize": 0,                        // 刻度标签字号（0=按尺寸自适应）
+    "labelDecimals": -1,                      // 刻度标签小数位（-1=按值域自适应）
+    "trackColor": "#E0E4EA",                  // 底槽轨道色（默认哨兵→主题 divider；可 "@token"）
+    "tickColor": "#788290",                   // 刻度线色（可 "@token"）
+    "labelColor": "#606A78",                  // 刻度标签色（哨兵→主题 onSurfaceVariant）
+    "indicatorColor": "#2196F3",              // 指示弧起色（哨兵→主题 primary；可 "@token"）
+    "indicatorColor2": "#2196F3",             // 指示弧终色（相等=单色；按值比例预混不漂移）
+    "pointer": false,                         // 指针模式：⑤指示弧替换为指针+hub
     "needleStyle": "triangle",                // 指针造型: triangle/torpedo/counterweight/blade
     "needleColor": "#D32F2F",                 // 指针颜色（支持 "@token"；默认经典红）
     "hubColor": "#141E2D",                    // 中心 hub 颜色（支持 "@token"）
@@ -44,31 +40,34 @@ gauge 子对象（几何字段缺省 = 原硬编码，不传零视觉变化）�
     "needleWidth": 0,                         // 指针基准半宽（0=按造型自动）
     "needleTailRatio": 0.30,                  // counterweight 尾长占 r
     "needleBaseRatio": 0.075,                 // torpedo 底座圆半径占 r
-    "detail": false,                          // 中央数值读数（opt-in；true=盘心显示当前值）
-    "detailFormat": "",                       // 读数 printf 规格（空=style.valueFormat，再空="%.0f"）
-    "detailUnit": "",                         // 单位后缀（如 "%" / "°C"，追加在数值后）
-    "detailFontSize": 0,                      // 读数字号（0=自动 0.16r，clamp 10..40）
-    "detailColor": "#787878",                 // 读数色（支持 "@token"；缺省=labelColor）
+    "needleShadow": true,                     // 指针投影（平移暗影副本，针浮于盘面）
+    "bevel": true,                            // 轨道立体倒角
+    "detail": true,                           // 中央数值读数（内置渲染；false 关闭）
+    "detailUnit": "",                         // 单位后缀（小号字与数值同行）
+    "detailFontSize": 0,                      // 读数字号（0=自动 0.16r，clamp 11..44）
+    "detailDecimals": -1,                     // 读数小数位（-1=按值域自适应）
+    "detailColor": "#20262E",                 // 读数色（哨兵→主题 onSurface；可 "@token"）
     "detailOffsetY": 0,                       // 读数中心 y 偏移 px（指针模式 0=自动下沉避让 hub）
-    "segments": [{ "value": 60, "color": "#4CAF50" }]   // 阈值分段（超出部分显示轨道色）
+    "title": "",                              // 标题（画在缺口区，盘心下方）
+    "titleFontSize": 0,                       // 标题字号（0=自适应 0.085r）
+    "titleColor": "#606A78",                  // 标题色（哨兵→主题 onSurfaceVariant）
+    "segments": [{ "value": 60, "color": "#4CAF50" }],  // 阈值分段（铺轨道外带）
+    "animate": true,                          // 阻尼动画开关（false=立即落位）
+    "damping": 0.22                           // 每帧趋近比例 0..1（越大越快）
 }
 ```
 
-style 子对象常用项（详见 [chart](chart.md)）：`valueFormat` 刻度值 printf 规格
-（如 `"%.1f"`，空=旧 `%.0f`）、`indicatorColor` 指示弧色（可 `"@token"`）、
-`axisTickFontSize` 刻度值字号、`gaugeRadiusInset` 半径缩进。
+## 动态面（value 绑定 + 阻尼动画）
 
-## 动态面（value 绑定）
-
-- `value: ref(State, "key")` 绑定——写 State 即改值：经 setPropertyTyped 重置
-  入场动画 → animProgress_ 平滑扫动；归零恒落 min 角（无残留）。
-- 中央数值两用：简单读数开 `gauge.detail: true`（盘心当前值 + `detailUnit`
-  单位 + `detailFormat` 规格，数字随 morph/动画同步走；指针模式自动下沉避让
-  hub，`detailOffsetY` 可覆盖）；复杂布局仍走 children 组合自由度
-  （`Text({ align: "center" })` 值 + 单位同行、附加信息行）；环带中心透明
-  （gradMode==2）→ 弧式子组件文字不被遮挡。
-- 指针表 caption 文本下沉（y 偏移）避让针体/hub。
-- 常配双 State（value + 文本镜像）由同一更新函数驱动。
+- `value: ref(State, "key")` 绑定——写 State 即改值：视觉值按 `damping`
+  逐帧指数趋近目标（CoreTimer 绘制外驱动，收敛自停）；高频实时刷新不跳变、
+  不重置动画；归零恒落 min 角（无残留）。
+- 中心读数内置：`detail: true`（默认）盘心当前值 + `detailUnit` 单位同行
+  （数值随阻尼动画同步走；指针模式自动下沉避让 hub，`detailOffsetY` 可覆盖）。
+- `title` 标题画在缺口区（270° 表正落在下方缺口内缘），替换旧 children 叠
+  文字方案；children 组合仍可用（Gauge 是 View，子组件照常叠加）。
+- 主题跟随：trackColor/labelColor/titleColor/detailColor/indicatorColor 的
+  默认哨兵解析为主题语义色；显式 `"@token"` 全字段支持。
 
 ## 指针造型
 
@@ -80,8 +79,9 @@ style 子对象常用项（详见 [chart](chart.md)）：`valueFormat` 刻度值
 | `blade` | 宽刀片梯形 |
 
 刻度几何：`outerRatio`（外缘，默认 0.95r）+ `tickInnerOffset`/`tickLength`/
-`tickLabelOffset`（刻度线起点/长度/值标签距外缘，默认 6/8/22）可调，
-量程刻度值经 `style.valueFormat` 格式化。
+`tickLabelOffset`（刻度线起点/长度/值标签距外缘，默认 6/8/22）可调；
+`minorTicks` 次刻度（1px 半长）；标签小数位 `labelDecimals`（-1 自动：
+值域 ≤10 一位小数，否则取整）。
 
 ## 示例
 

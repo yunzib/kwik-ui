@@ -21,16 +21,17 @@ export const meta = {
     group: 'data',
     title: { zh: 'Chart 图表', en: 'Chart' },
     desc: {
-        zh: '饼图 / 环形图 / 柱状图 / 折线图（仪表盘 gauge 另有专页），数据经 series 传入；'
-            + '带 smoothstep 入场动画、图例、网格与刻度、数据标签；style 子对象集中覆写'
-            + '字号/间距/几何/数值格式等视觉参数。',
-        en: 'Pie, donut, bar and line charts (gauge has its own page), data from series; '
-            + 'smoothstep entrance animation, legend, grid, ticks and data labels; the style '
-            + 'sub-object overrides fonts, spacing, geometry and number format in one place.',
+        zh: '饼图 / 环形图 / 柱状图 / 折线图（仪表盘已迁出为独立 Gauge 元素，另有专页），'
+            + '数据经 series 传入；带 smoothstep 入场动画、图例、网格与刻度、数据标签；'
+            + 'style 子对象集中覆写字号/间距/几何/数值格式等视觉参数。',
+        en: 'Pie, donut, bar and line charts (gauges moved to the standalone Gauge element, '
+            + 'own page), data from series; smoothstep entrance animation, legend, grid, ticks '
+            + 'and data labels; the style sub-object overrides fonts, spacing, geometry and '
+            + 'number format in one place.',
     },
     props: [
         { title: { zh: '数据', en: 'Data' }, rows: [
-            ['type', 'pie | bar | line | gauge', 'pie', { zh: '图表类型', en: 'Chart type' }],
+            ['type', 'pie | bar | line', 'pie', { zh: '图表类型', en: 'Chart type' }],
             ['series', 'ChartSeries[]', '[]', { zh: '系列数据：label / data / color / visible', en: 'Series: label / data / color / visible' }],
             ['categories', 'string[]', '-', { zh: 'x 轴分类（bar/line）', en: 'X categories (bar/line)' }],
             ['duration / strokeWidth', 'number', '600 / 2', { zh: '入场动画 / 折线线宽', en: 'Entrance duration / line width' }],
@@ -58,7 +59,6 @@ export const meta = {
             ['valueFormat', 'printf 规格', '-', { zh: '数值格式（如 "%.1f"；空=各处旧格式）', en: 'Number format like "%.1f" (empty = legacy per site)' }],
             ['lineAreaOpacity / lineCurve', 'number / boolean', '0 / false', { zh: '折线面积填充透明度 / 平滑曲线', en: 'Line area fill opacity / smooth curve' }],
             ['palette', 'Color[]', '主题板', { zh: '系列调色板（覆盖主题 chartPalette）', en: 'Series palette (overrides theme chartPalette)' }],
-            ['indicatorColor', '#rrggbb | "@token"', '主题 primary', { zh: 'gauge 指示弧色（可 @token）', en: 'Gauge indicator arc color (@token aware)' }],
             ['pieLabelFontSize 等', 'number', '见手稿', { zh: '各标签位字号（支持 "@token" 外的字符串会被拒绝）', en: 'Label font sizes (strings other than @token are rejected)' }],
         ] },
     ],
@@ -83,7 +83,7 @@ const L = {
                + 'labelRadiusRatio 把百分比标签映射进带内；startAngle 可转任意起角。',
             en: 'Left: solid pie, sectors take angles by data share and expand clockwise from 12 '
                + 'o\'clock. Right: donut — the pie.innerRatio band renders through the SDF fillRing '
-               + 'pipeline (same quality as gauge tracks); labelRadiusRatio maps labels into the band; '
+               + 'pipeline (same quality as ProgressRing bands); labelRadiusRatio maps labels into the band; '
                + 'startAngle rotates the start.' },
     hint2: { zh: '多系列分组柱，categories 作 x 轴分类；柱高 smoothstep 从 0 生长到目标值'
                + '（自动下限 0，nice-number 上界取整）。悬停显示 tooltip、命中柱提亮；'

@@ -132,10 +132,10 @@ int main() {
 	{
 		using namespace std::chrono_literals;
 		ChartProps g0;
-		g0.type = "gauge";
-		g0.value = 68.0f;
+		g0.type = "line";
 		ChartSeries gs;
-		gs.label = "CPU";
+		gs.label = "A";
+		gs.data = {10.0f, 20.0f, 30.0f};
 		g0.series.push_back(gs);
 		ViewProps cvp;
 		Chart chart{cvp, g0};
@@ -159,40 +159,42 @@ int main() {
 		// ③ 等入场完成（600ms duration + 余量）再 draw 一帧
 		std::this_thread::sleep_for(700ms);
 		tick(chart);
-		expectNear("F: 入场完成显示值仍=旧值", 68.0f, chart.displayProps().value, 0.01f);
+		expectNear("F: 入场完成显示值仍=旧值", 10.0f, chart.displayProps().series[0].data[0], 0.01f);
 
-		// ④ morph：value 68 → 80（同身份，animateOnData 默认 true）
+		// ④ morph：data[0] 10 → 30（同身份，animateOnData 默认 true）
 		ChartProps next = chart.chartProps();
-		next.value = 80.0f;
+		next.series[0].data = {30.0f, 40.0f, 50.0f};
 		chart.applyChartProps(next);
 		expectBool("F: 数据变更触发 morph", true, chart.isMorphing());
-		tick(chart);    // morph 首帧：t≈0 → 显示值仍接近 68
-		expectNear("F: morph 首帧显示值≈旧值", 68.0f, chart.displayProps().value, 2.0f);
+		tick(chart);    // morph 首帧：t≈0 → 显示值仍接近 10
+		expectNear("F: morph 首帧显示值≈旧值", 10.0f, chart.displayProps().series[0].data[0], 2.0f);
 
-		// ⑤ morph 中途再更新 80 → 40：从当前中间态续走（不跳变）
+		// ⑤ morph 中途再更新 30 → 60：先 tick 推进 200ms 插值（锚点=当前中间态），
+		//   再从中间态续走（不跳变；锚点仅在 onDraw 推进，与真实应用定时器同口径）
 		std::this_thread::sleep_for(200ms);
+		tick(chart);
 		ChartProps mid = chart.chartProps();
-		mid.value = 40.0f;
+		mid.series[0].data = {60.0f, 70.0f, 80.0f};
 		chart.applyChartProps(mid);
 		expectBool("F: morph 中再更新仍 morph", true, chart.isMorphing());
 		tick(chart);
-		float midVal = chart.displayProps().value;
-		expectBool("F: 中途更新锚点=当前中间态(30..72)", midVal > 28.0f && midVal < 72.0f, true);
+		float midVal = chart.displayProps().series[0].data[0];
+		expectBool("F: 中途更新锚点=当前中间态(12..58)", midVal > 12.0f && midVal < 58.0f, true);
 
-		// ⑥ 等 morph 完成：显示值收敛到 40，morphing 自停
+		// ⑥ 等 morph 完成：显示值收敛到 60，morphing 自停
 		std::this_thread::sleep_for(700ms);
 		tick(chart);
 		expectBool("F: morph 完成自停", false, chart.isMorphing());
-		expectNear("F: morph 完成显示值=新值", 40.0f, chart.displayProps().value, 0.01f);
+		expectNear("F: morph 完成显示值=新值", 60.0f, chart.displayProps().series[0].data[0], 0.01f);
 
 		// ⑦ snap：animateOnData=false → 立即落位
 		ChartProps snapProps = chart.chartProps();
 		snapProps.animateOnData = false;
-		snapProps.value = 95.0f;
+		snapProps.series[0].data = {90.0f, 95.0f, 99.0f};
 		chart.applyChartProps(snapProps);
 		expectBool("F: snap 不触发 morph", false, chart.isMorphing());
 		tick(chart);
-		expectNear("F: snap 显示值立即=新值", 95.0f, chart.displayProps().value, 0.01f);
+		expectNear("F: snap 显示值立即=新值", 90.0f, chart.displayProps().series[0].data[0], 0.01f);
 
 		// ⑧ 身份变化（系列换名）→ morph 拒绝（重放入场）
 		ChartProps lineProps;

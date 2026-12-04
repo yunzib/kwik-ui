@@ -64,24 +64,6 @@ static bool nestedBool(const JSValueRef &obj, const char *k, bool &v) {
 	v = p.toBool();
 	return true;
 }
-// 颜色守卫："@xxx" 前缀 → token（由 extractNestedColorTokens 注册、
-// resolveThemeDefaults 解析，此处保持字段默认值待覆盖）；
-// 其余字符串/数组 → jsColor 同义转换
-static bool nestedColor(const JSValueRef &obj, const char *k, Color &v) {
-	auto p = obj.getProperty(k);
-	if (p.isNull() || p.isUndefined()) return false;
-	if (p.isString()) {
-		std::string s = p.toString();
-		if (!s.empty() && s[0] == '@') return false;    // token → 不转换，保持默认
-		v = parseColor(s);
-		return true;
-	}
-	if (p.isArray()) {
-		v = jsColor(p);
-		return true;
-	}
-	return false;
-}
 
 // ═══════════════════════════════════════════════════════════
 // 属性解析（自内置 props_parser.cpp parseChartProps 迁移 + style 子对象），
@@ -90,7 +72,6 @@ static bool nestedColor(const JSValueRef &obj, const char *k, Color &v) {
 static ChartProps parseChartProps(PropsExtractor &ex) {
 	ChartProps result;
 	ex.get("type", result.type);
-	ex.get("value", result.value);
 	ex.get("duration", result.duration);
 	ex.get("strokeWidth", result.strokeWidth);
 	ex.get("showGrid", result.showGrid);
@@ -137,61 +118,7 @@ static ChartProps parseChartProps(PropsExtractor &ex) {
 		}
 	}
 
-	// ── gauge — 仪表盘子对象 {min,max,start,sweep,ticks,labelEvery,segments:[{value,color}]} ──
-	// 字段读取走嵌套守卫：字符串值（含 "@token"）不进数值/颜色转换——
-	// 防 "@caption"→NaN、"@error"→透明色注入；颜色 token 由
-	// extractNestedColorTokens 注册、Chart::resolveThemeDefaults 解析
-	if (ex.has("gauge")) {
-		auto gv = ex.raw().getProperty("gauge");
-		if (gv.isObject()) {
-			auto &g = result.gauge;
-			nestedNum(gv, "min", g.min);
-			nestedNum(gv, "max", g.max);
-			nestedNum(gv, "start", g.start);
-			nestedNum(gv, "sweep", g.sweep);
-			nestedNum(gv, "trackRatio", g.trackRatio);    // 外环带宽比例
-			nestedNum(gv, "innerRatio", g.innerRatio);    // 内环带宽比例
-			// ── 几何（默认值 = 原硬编码，不传零视觉变化）──
-			nestedNum(gv, "outerRatio", g.outerRatio);              // 外缘比例（轨道/弧/刻度基准缘）
-			nestedNum(gv, "tickInnerOffset", g.tickInnerOffset);    // 刻度线起点距外缘
-			nestedNum(gv, "tickLength", g.tickLength);              // 刻度线长
-			nestedNum(gv, "tickLabelOffset", g.tickLabelOffset);    // 刻度值标签距外缘
-			// ── 指针模式（pointer/needleStyle/needleColor/hubColor/hubRadius/needleWidth）──
-			nestedBool(gv, "pointer", g.pointer);
-			auto nsV = gv.getProperty("needleStyle");
-			if (nsV.isString()) g.needleStyle = nsV.toString();
-			nestedColor(gv, "needleColor", g.needleColor);
-			nestedColor(gv, "hubColor", g.hubColor);
-			nestedNum(gv, "hubRadius", g.hubRadius);
-			nestedNum(gv, "needleWidth", g.needleWidth);
-			nestedNum(gv, "needleTailRatio", g.needleTailRatio);    // counterweight 尾长比例
-			nestedNum(gv, "needleBaseRatio", g.needleBaseRatio);    // torpedo 底座半径比例
-
-			// ── 中央数值读数（opt-in；detailColor 的 "@token" 由 extractNestedColorTokens 通用枚举自动注册）──
-			nestedBool(gv, "detail", g.detail);
-			nestedNum(gv, "detailFontSize", g.detailFontSize);
-			nestedColor(gv, "detailColor", g.detailColor);
-			nestedNum(gv, "detailOffsetY", g.detailOffsetY);
-			auto dfV = gv.getProperty("detailFormat");
-			if (dfV.isString()) g.detailFormat = dfV.toString();
-			auto duV = gv.getProperty("detailUnit");
-			if (duV.isString()) g.detailUnit = duV.toString();
-
-			nestedInt(gv, "ticks", g.ticks);
-			nestedInt(gv, "labelEvery", g.labelEvery);    // 历史缺陷补解析（props 文档早已声称支持）
-			auto sv = gv.getProperty("segments");
-			if (sv.isArray()) {
-				for (int i = 0; i < sv.getArrayLength(); ++i) {
-					auto s = sv.getArrayElement(i);
-					GaugeSegment seg;
-					nestedNum(s, "value", seg.value);           // 字符串拒绝 → 保持 0，防 NaN 入值域
-					auto colV = s.getProperty("color");
-					if (!colV.isNull() && !colV.isUndefined()) seg.color = jsColor(colV);
-					g.segments.push_back(std::move(seg));
-				}
-			}
-		}
-	}
+	// ── gauge 子对象已迁出：仪表盘用独立扩展元素 Gauge({...})（kwik.ext.gauge）──
 
 	// ── pie — 饼图/环形图子对象（新增能力；子结构模式，其他类型忽略）──
 	if (ex.has("pie")) {
@@ -218,14 +145,12 @@ static ChartProps parseChartProps(PropsExtractor &ex) {
 
 	// ── style — 集中样式子对象（新增能力；全部字段缺省 = 原硬编码值）──
 	// 字段读取走嵌套守卫：字符串值不进数值转换（字号等无 token 语义，保持
-	// 默认哨兵 → resolveThemeDefaults 走 caption 兜底）；indicatorColor 的
-	// "@token" 由 extractNestedColorTokens 注册解析
+	// 默认哨兵 → resolveThemeDefaults 走 caption 兜底）
 	if (ex.has("style")) {
 		auto sv = ex.raw().getProperty("style");
 		if (sv.isObject()) {
 			auto &st = result.style;
 			// 颜色
-			nestedColor(sv, "indicatorColor", st.indicatorColor);    // gauge 指示弧色
 			auto pal = sv.getProperty("palette");         // 系列调色板（字符串/数组颜色均可）
 			if (pal.isArray()) {
 				st.palette.clear();
@@ -244,7 +169,6 @@ static ChartProps parseChartProps(PropsExtractor &ex) {
 			nestedNum(sv, "xAxisBandHeight", st.xAxisBandHeight);
 			nestedNum(sv, "plotPadding", st.plotPadding);
 			nestedNum(sv, "pieRadiusInset", st.pieRadiusInset);
-			nestedNum(sv, "gaugeRadiusInset", st.gaugeRadiusInset);
 			nestedInt(sv, "gridDivisions", st.gridDivisions);
 			// 柱 / 数据点几何
 			nestedNum(sv, "barCornerRadius", st.barCornerRadius);
@@ -258,59 +182,6 @@ static ChartProps parseChartProps(PropsExtractor &ex) {
 		}
 	}
 	return result;
-}
-
-// ═══════════════════════════════════════════════════════════
-// 嵌套颜色 token 提取 — style/gauge 子对象的 @token 字段
-//
-// 核心 extractThemeTokens（element_parser.cpp）只扫顶层字符串值不递归
-// 子对象；本扩展本地补齐，键名带子对象路径前缀（与 resolveThemeDefaults
-// 的查找键约定一致）：
-//   style: { indicatorColor: "@primary" } → themeTokens["style.indicatorColor"] = "primary"
-//   gauge: { needleColor: "@error" }      → themeTokens["gauge.needleColor"] = "error"
-// 先按本扩展前缀（style./gauge.）清旧键防 stale（reconcile 后子对象可能已无
-// token 字段；仅清自有前缀，不碰核心注册的顶层键）。仅支持颜色字段——
-// 数值字段无 token 语义（resolveToken 只出 Color）。
-// ═══════════════════════════════════════════════════════════
-static void extractNestedColorTokens(View *view, const JSValueRef &pv) {
-	if (!view || !pv.isObject()) return;
-	JSContext *ctx = pv.context();
-	auto &tokens = view->props.themeTokens;
-
-	// 先清本扩展前缀旧键（跨 reconcile 防残留）
-	for (auto it = tokens.begin(); it != tokens.end();) {
-		if (it->first.rfind("style.", 0) == 0 || it->first.rfind("gauge.", 0) == 0)
-			it = tokens.erase(it);
-		else
-			++it;
-	}
-
-	// 逐子对象枚举自有属性（仅可枚举字符串键，仿核心 extractThemeTokens 惯例）
-	const char *subs[] = {"style", "gauge"};
-	for (const char *sub : subs) {
-		auto subVal = pv.getProperty(sub);
-		if (!subVal.isObject() || subVal.isArray()) continue;
-		JSPropertyEnum *tab = nullptr;
-		std::uint32_t len = 0;
-		if (JS_GetOwnPropertyNames(ctx, &tab, &len, subVal.raw(), JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) != 0)
-			continue;
-		std::string prefix = std::string(sub) + ".";
-		for (std::uint32_t i = 0; i < len; ++i) {
-			const char *name = JS_AtomToCString(ctx, tab[i].atom);
-			if (name) {
-				JSValue val = JS_GetProperty(ctx, subVal.raw(), tab[i].atom);
-				if (JS_IsString(val)) {
-					const char *str = JS_ToCString(ctx, val);
-					if (str && str[0] == '@') tokens[prefix + name] = std::string(str + 1);
-					if (str) JS_FreeCString(ctx, str);
-				}
-				JS_FreeValue(ctx, val);
-				JS_FreeCString(ctx, name);
-			}
-			JS_FreeAtom(ctx, tab[i].atom);
-		}
-		js_free(ctx, tab);
-	}
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -380,10 +251,7 @@ static std::unique_ptr<View> createChart(const JSValueRef &pv) {
 	PropsExtractor ex(pv, &meta);
 	auto v = std::make_unique<Chart>(parseViewProps(ex), parseChartProps(ex));
 	v->propMeta = std::move(meta);
-	// style/gauge 子对象颜色 token 提取（顶层字段由核心 extractThemeTokens
-	// 在 parseNode 中补扫；解析树随后 resolveThemeTree 统一解析）
-	extractNestedColorTokens(v.get(), pv);
-	applyBindings(v.get(), pv);    // State 双向绑定（value 的 ref 增量链路）
+	applyBindings(v.get(), pv);    // State 双向绑定
 	return v;
 }
 
@@ -392,16 +260,14 @@ static std::unique_ptr<View> createChart(const JSValueRef &pv) {
 // ═══════════════════════════════════════════════════════════
 static void reconcileChart(View *view, PropsExtractor &ex) {
 	static_cast<Chart *>(view)->applyChartProps(parseChartProps(ex));
-	// 钩子在核心 token 重放块之后执行：applyChartProps 已重置 styleParsed_/
-	// gaugeParsed_ 基线，须重新提取嵌套 token（清旧防 stale）并自行补解析
-	// （重建 styleResolved_/gauge 颜色；幂等，主题切换路径亦经此统一）
-	extractNestedColorTokens(view, ex.raw());
+	// 钩子在核心 resolveThemeDefaults 之后执行：applyChartProps 重置了
+	// styleParsed_ 基线，须补一次解析（重建 styleResolved_；幂等）
 	view->resolveThemeDefaults();
 }
 
 // ═══════════════════════════════════════════════════════════
 // JS 工厂: Chart({...}) → { type, props, children }（与原内置工厂同签名，
-// children 透传——gauge 中央数值等靠子组件叠加的用法保持兼容）
+// children 透传——图例/备注等靠子组件叠加的用法保持兼容）
 // ═══════════════════════════════════════════════════════════
 static JSValue js_chart(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
 	JSValue props = (argc >= 1 && JS_IsObject(argv[0])) ? argv[0] : JS_UNDEFINED;

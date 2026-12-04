@@ -5,7 +5,8 @@
 //   ChartRenderer 注册表 — type 字符串 → 渲染器实例（惰性单例，渲染器无状态）
 //   chartDrawAxis       — line/bar 单份实现：绘图区预算 + y 范围 + 网格/刻度
 //   chartDrawLegend     — 外壳统一图例层（顶部横向，消费 legendItems）
-//   Pie/Line/Bar/Gauge  — 4 内置渲染器（几何逻辑原样迁移，魔数改读 ChartStyle）
+//   Pie/Line/Bar       — 3 内置渲染器（几何逻辑原样迁移，魔数改读 ChartStyle）
+//                        （gauge 已迁出为独立扩展元素 kwik.ext.gauge）
 // ============================================================================
 module;
 // C printf 族桥声明（GCC16 std 模块边界，见头注释）
@@ -292,7 +293,7 @@ void chartDrawTooltip(Graphics &g, const ChartContext &ctx, const ChartHit &hit,
 // ChartRenderer 默认实现 — hitTest / tooltipText / legendItems
 // ============================================================================
 std::optional<ChartHit> ChartRenderer::hitTest(Point, const ChartContext &) const {
-	return std::nullopt;    // 默认不可命中（子类型覆写；gauge 外区域等回退此实现）
+	return std::nullopt;    // 默认不可命中（子类型覆写；图例/空白区等回退此实现）
 }
 
 std::string ChartRenderer::tooltipText(const ChartHit &hit, const ChartContext &ctx) const {
@@ -323,7 +324,7 @@ std::vector<LegendItem> ChartRenderer::legendItems(const ChartContext &ctx) cons
 
 // ============================================================================
 // PieRenderer — 饼图/环形图（扇区角度随 animProgress 展开）
-//   pie.innerRatio>0 → donut：环带扇形走 SDF fillRing（与 gauge 轨道同管线）
+//   pie.innerRatio>0 → donut：环带扇形走 SDF fillRing（与 ProgressRing 同管线）
 //   悬停高亮：命中扇区沿中线外移 4px（ECharts emphasis 同款）
 // ============================================================================
 class PieRenderer final : public ChartRenderer {
@@ -382,7 +383,7 @@ public:
 
 			if (rIn > 0.0f) {
 				// donut 环带扇形：SDF fillRing（带宽 r-rIn，径向平头切割）——
-				// 抗锯齿品质同 gauge 轨道，且规避 fillPath 形心扇剖分在大扫角
+				// 抗锯齿品质同 SDF 环带，且规避 fillPath 形心扇剖分在大扫角
 				// 环带下（形心落入中孔）的覆盖失真
 				float midR = (r + rIn) * 0.5f;
 				g.fillRing(scx, scy, midR, (r - rIn) * 0.5f, startAngle, startAngle + sweep, col, col, false);
@@ -799,233 +800,6 @@ public:
 	}
 };
 
-// ============================================================================
-// GaugeRenderer — 仪表盘（270° 弧形，SDF 圆环管线；几何走 ring_geom 共享口径）
-//   ① 背景轨道（emptyColor 浅灰全扫角，平头端帽）
-//   ② 阈值分段（gauge.segments 按值域 [min,max] 着色，平头，段间软边衔接）
-//   ③ 指示弧（当前值，从 min 扫入，平头端帽，动画驱动；色 = style.indicatorColor
-//      （原硬编码深蓝→主题化）；pointer=true 时跳过 → 由⑤指针承担；
-//      值=min 时不绘制 → 归零无残留）
-//   ④ 刻度（ticks 个主刻度短线 + 值标签，labelEvery 控制标签密度）
-//   ⑤ 指针（pointer:true 时替换③：triangle/torpedo/counterweight/blade + hub）
-//   ⑥ 中央数值读数（gauge.detail，opt-in：盘心当前值，指针模式自动下沉避让 hub）
-// ============================================================================
-class GaugeRenderer final : public ChartRenderer {
-public:
-	void draw(Graphics &g, const ChartContext &ctx) override {
-		const auto &cp = ctx.props;
-		const auto &gp = cp.gauge;
-
-		// ── 绘制区域（frame 内扣除 padding）──
-		float l = ctx.frame.x + ctx.padding.left;
-		float t = ctx.frame.y + ctx.padding.top;
-		float w = ctx.frame.width - ctx.padding.horizontal();
-		float h = ctx.frame.height - ctx.padding.vertical();
-		if (w < 1.0f || h < 1.0f) return;
-
-		float minV = gp.min, maxV = gp.max;
-		if (maxV <= minV) maxV = minV + 1.0f;    // 防御：值域非法回退
-		float value = cp.value;                  // gauge 当前值（value 属性为唯一来源，支持 ref 绑定）
-		if (std::isnan(value)) value = minV;     // NaN 两个钳制比较恒 false 会直落绘制命令——先归起点
-		                                         // （±Inf 仍由下方钳制自然收敛到值域）
-		if (value < minV) value = minV;
-		if (value > maxV) value = maxV;
-
-		// ── 几何：中心/半径走 ringCenterOf（预留刻度/标签余量 gaugeRadiusInset）──
-		RingCenter c = ringCenterOf(l, t, w, h);
-		float r = c.r - ctx.style.gaugeRadiusInset;
-		if (r < 10.0f) r = 10.0f;
-		float rOut = r * gp.outerRatio;                                 // 外缘（刻度/标签/针尖基准，原 0.95 写死）
-		RingBand track = ringBandByRatio(r, gp.trackRatio, gp.outerRatio);    // 外环轨道（比例带宽口径）
-
-		// 值 → 弧度角（度 → 弧度，ring_geom 线性映射）
-		float aStart = ringAngleOf(minV, minV, maxV, gp.start, gp.sweep);
-		float aEnd = ringAngleOf(maxV, minV, maxV, gp.start, gp.sweep);
-		auto angleOf = [&](float v) { return ringAngleOf(v, minV, maxV, gp.start, gp.sweep); };
-
-		// ── ① 背景轨道（全扫角浅灰，平头端帽保持原 stroke 外观）──
-		//    color0==color1 → 纯色；roundCap=false → 两端径向平切 + 1px 软边 AA
-		g.fillRing(c.cx, c.cy, track.midR, track.halfW, aStart, aEnd, cp.emptyColor, cp.emptyColor, false);
-
-		// ── ② 阈值分段（各段 [prev,cur] 按值域着色，平头；段间共享角，1px 软边自然衔接无接缝）──
-		float prev = minV;
-		for (const auto &seg : gp.segments) {
-			float cur = seg.value;
-			if (cur < prev) cur = prev;
-			if (cur > maxV) cur = maxV;
-			if (cur > prev && seg.color.isVisible())
-				g.fillRing(c.cx, c.cy, track.midR, track.halfW, angleOf(prev), angleOf(cur), seg.color,
-				           seg.color, false);
-			prev = cur;
-		}
-
-		// ── ③ 指示弧（进度：SDF 圆环 + 平头端帽，与外环轨道同圆心、同端帽 → 对齐不超出）──
-		//    pointer=true 时跳过：指针模式由⑤ drawNeedle 承担，避免弧+针双指示
-		float valueAngle = aStart + (angleOf(value) - aStart) * ctx.animProgress;
-		if (!gp.pointer && valueAngle - aStart > 1e-4f) {    // 值=min / 动画起始：span≈0 不绘制，归零无残留
-			float indMid = track.midR;                       // 与外环同心
-			float indHalfW = r * gp.innerRatio * 0.5f;       // 内环半带宽（默认 0.18r，居中于轨道带内）
-			const Color &ic = ctx.style.indicatorColor;      // 主题化指示弧色（原硬编码）
-			g.fillRing(c.cx, c.cy, indMid, indHalfW, aStart, valueAngle, ic, ic, false);
-		}
-
-		// ── ④ 刻度（ticks 个主刻度短线 + 值标签；labelEvery 控制标签密度；几何可配）──
-		if (gp.ticks > 1) {
-			for (int i = 0; i <= gp.ticks; ++i) {
-				float a = aStart + (aEnd - aStart) * i / gp.ticks;
-				// 刻度短线：rOut+tickInnerOffset 起、长 tickLength（原 +6..+14 写死）
-				float x1 = c.cx + std::cos(a) * (rOut + gp.tickInnerOffset);
-				float y1 = c.cy + std::sin(a) * (rOut + gp.tickInnerOffset);
-				float x2 = c.cx + std::cos(a) * (rOut + gp.tickInnerOffset + gp.tickLength);
-				float y2 = c.cy + std::sin(a) * (rOut + gp.tickInnerOffset + gp.tickLength);
-				Path tick;
-				tick.moveTo(x1, y1);
-				tick.lineTo(x2, y2);
-				g.strokePath(tick, cp.labelColor, 1.5f);
-
-				// 值标签（labelEvery=0 关闭；1 每个刻度都显示；valueFormat 覆写，空=旧 %.0f）
-				if (gp.labelEvery > 0 && i % gp.labelEvery == 0) {
-					float v = minV + (maxV - minV) * i / gp.ticks;
-					std::string txt = chartFormatValue(v, ctx.style.valueFormat, "%.0f");
-					float lr = rOut + gp.tickLabelOffset;
-					chartDrawLabel(g, txt, c.cx + std::cos(a) * lr, c.cy + std::sin(a) * lr,
-					               ctx.style.axisTickFontSize, cp.labelColor);
-				}
-			}
-		}
-
-		// ── ⑤ 指针（pointer=true 时绘制：4 造型 + hub，角度复用③的 valueAngle 动画；归零恒指向 min 角）──
-		if (gp.pointer) drawNeedle(g, ctx, c.cx, c.cy, r, rOut, valueAngle);
-
-		// ── ⑥ 中央数值读数（gauge.detail，opt-in；消费 displayProps_ 插值中间态 → morph 期间数字同步走）──
-		if (gp.detail) {
-			float fs = gp.detailFontSize > 0.0f ? gp.detailFontSize : 0.16f * r;
-			if (fs < 10.0f) fs = 10.0f;
-			if (fs > 40.0f) fs = 40.0f;
-			Color dc = gp.detailColor.isVisible() ? gp.detailColor : cp.labelColor;
-			// 位置：弧式（无针）默认盘心；指针模式默认下沉避让针体/hub（与 caption 下沉同惯例），
-			// detailOffsetY 显式覆盖一切默认（0 负 0 区分：JS 传 0 亦视为显式居中由上层缺省语义保证，
-			// 这里以"指针模式且未显式偏移"作唯一自动避让条件）
-			float dy = c.cy + gp.detailOffsetY;
-			if (gp.pointer && gp.detailOffsetY == 0.0f) {
-				float hr = gp.hubRadius > 0.0f ? gp.hubRadius : 0.07f * r;
-				dy = c.cy + hr + fs * 0.9f;
-			}
-			std::string fmt = !gp.detailFormat.empty() ? gp.detailFormat : ctx.style.valueFormat;
-			std::string txt = chartFormatValue(value, fmt, "%.0f");
-			if (!gp.detailUnit.empty()) txt += " " + gp.detailUnit;
-			chartDrawLabel(g, txt, c.cx, dy, fs, dc);
-		}
-	}
-
-	// ── hitTest：仪表圆域内任意点命中当前值（锚位=指示弧/指针中线位）──
-	std::optional<ChartHit> hitTest(Point p, const ChartContext &ctx) const override {
-		const auto &cp = ctx.props;
-		const auto &gp = cp.gauge;
-
-		float l = ctx.frame.x + ctx.padding.left;
-		float t = ctx.frame.y + ctx.padding.top;
-		float w = ctx.frame.width - ctx.padding.horizontal();
-		float h = ctx.frame.height - ctx.padding.vertical();
-		if (w < 1.0f || h < 1.0f) return std::nullopt;
-
-		float minV = gp.min, maxV = gp.max;
-		if (maxV <= minV) maxV = minV + 1.0f;
-		float value = cp.value;
-		if (std::isnan(value)) value = minV;
-		if (value < minV) value = minV;
-		if (value > maxV) value = maxV;
-
-		RingCenter c = ringCenterOf(l, t, w, h);
-		float r = c.r - ctx.style.gaugeRadiusInset;
-		if (r < 10.0f) r = 10.0f;
-
-		float dx = p.x - c.cx, dy = p.y - c.cy;
-		if (dx * dx + dy * dy > r * r) return std::nullopt;
-
-		float aStart = ringAngleOf(minV, minV, maxV, gp.start, gp.sweep);
-		float aVal = aStart + (ringAngleOf(value, minV, maxV, gp.start, gp.sweep) - aStart) * ctx.animProgress;
-		RingBand track = ringBandByRatio(r, gp.trackRatio, gp.outerRatio);
-		return ChartHit{-1, -1, value,
-		                Point{c.cx + std::cos(aVal) * track.midR, c.cy + std::sin(aVal) * track.midR}};
-	}
-
-	std::string tooltipText(const ChartHit &hit, const ChartContext &ctx) const override {
-		// gauge：首个系列名（缺省 "value"）+ 当前值
-		std::string label = "value";
-		if (!ctx.props.series.empty() && !ctx.props.series[0].label.empty())
-			label = ctx.props.series[0].label;
-		return label + ": " + chartFormatValue(hit.value, ctx.style.valueFormat, "%.0f");
-	}
-
-private:
-	// ── 指针绘制（speedometer 风，pointer:true 时替换③指示弧）──
-	//
-	// 造型（全部为凸多边形 → triangulateFill 形心三角扇正确，edgeMask 解析 AA 覆盖轮廓）：
-	//   triangle      细长三角：针尖抵刻度内缘，针尾半宽 0.05r，由 hub 盖住根部
-	//   torpedo       圆底梭形：针尖 + 绕 hub 鼓出的圆弧底座（背面手写采样 12 点，一体式无 hub）
-	//   counterweight 配重尾针：针尖 + 穿出 hub 后方 0.30r 的长细尾（尾部半宽 0.018r）
-	//   blade         宽刀片梯形：针尖半宽 0.02r、根部半宽 0.08r（距中心 0.18r）
-	// hub: drawRoundedRect 且 radius=半边长 → SDF 精确圆；深色 bezel 外圈 + 针色内芯
-	static void drawNeedle(Graphics &g, const ChartContext &ctx, float cx, float cy, float r, float rOut, float a) {
-		const auto &gp = ctx.props.gauge;
-		const float PI = std::acos(-1.0f);
-		// 指针角单位向量 u（针向）与法向 v（针宽方向）
-		float ux = std::cos(a), uy = std::sin(a);
-		float vx = -uy, vy = ux;
-		float tip = rOut + 2.0f;    // 针尖抵刻度内缘（刻度短线在 rOut+6..14）
-		Path p;
-
-		if (gp.needleStyle == "torpedo") {
-			// 圆底梭形：针尖 + 绕 hub 鼓出的圆弧底座（从 a+β 经背面 a+π 扫到 a-β）
-			float rb = gp.needleBaseRatio * r;    // 底座圆半径（原 0.075 写死）
-			float wb = 0.05f * r;     // 底座半宽 → 半张角 β
-			float beta = std::asin(std::min(1.0f, wb / rb));
-			const int N = 12;         // 弧采样点数（足够平滑且开销可忽略）
-			p.moveTo(cx + ux * tip, cy + uy * tip);
-			for (int k = 0; k <= N; ++k) {    // a+β → 经背面(a+π) → a-β，保证底座向针尾鼓出
-				float ang = a + beta + (2.0f * PI - 2.0f * beta) * (static_cast<float>(k) / N);
-				p.lineTo(cx + std::cos(ang) * rb, cy + std::sin(ang) * rb);
-			}
-			p.closePath();
-			g.fillPath(p, gp.needleColor);
-			return;    // 一体式造型，无独立 hub
-		}
-
-		if (gp.needleStyle == "counterweight") {
-			// 配重尾针：针尖 + 穿出 hub 后方的长细尾（经典速度表平衡杆；尾长可配，原 0.30r 写死）
-			float wt = gp.needleWidth > 0 ? gp.needleWidth * r : 0.018f * r;
-			float tail = gp.needleTailRatio * r;
-			p.moveTo(cx + ux * tip, cy + uy * tip);
-			p.lineTo(cx - ux * tail + vx * wt, cy - uy * tail + vy * wt);
-			p.lineTo(cx - ux * tail - vx * wt, cy - uy * tail - vy * wt);
-			p.closePath();
-			g.fillPath(p, gp.needleColor);
-		} else if (gp.needleStyle == "blade") {
-			// 宽刀片梯形：根部宽（0.08r）渐收至针尖窄（0.02r），根部距中心 0.18r
-			float wT = 0.02f * r, wB = 0.08f * r, baseAt = 0.18f * r;
-			p.moveTo(cx + ux * tip - vx * wT, cy + uy * tip - vy * wT);
-			p.lineTo(cx + ux * baseAt - vx * wB, cy + uy * baseAt - vy * wB);
-			p.lineTo(cx + ux * baseAt + vx * wB, cy + uy * baseAt + vy * wB);
-			p.lineTo(cx + ux * tip + vx * wT, cy + uy * tip + vy * wT);
-			p.closePath();
-			g.fillPath(p, gp.needleColor);
-		} else {    // triangle（默认）
-			// 细长三角：针尖抵刻度，针尾半宽 0.05r 落于中心，由 hub 盖住根部
-			float w = gp.needleWidth > 0 ? gp.needleWidth * r : 0.05f * r;
-			p.moveTo(cx + ux * tip, cy + uy * tip);
-			p.lineTo(cx + vx * w, cy + vy * w);
-			p.lineTo(cx - vx * w, cy - vy * w);
-			p.closePath();
-			g.fillPath(p, gp.needleColor);
-		}
-
-		// ── 中心 hub：深色 bezel 外圈 + 针色内芯（drawRoundedRect 半边长 → 精确圆 SDF）──
-		float hr = gp.hubRadius > 0.0f ? gp.hubRadius : 0.07f * r;
-		g.drawRoundedRect(Rect{cx - hr - 2, cy - hr - 2, (hr + 2) * 2, (hr + 2) * 2}, hr + 2, gp.hubColor);
-		g.drawRoundedRect(Rect{cx - hr, cy - hr, hr * 2, hr * 2}, hr, gp.needleColor);
-	}
-};
 
 // ============================================================================
 // 渲染器注册表 — type 字符串 → 工厂；实例惰性缓存（渲染器无状态可复用）
@@ -1065,7 +839,6 @@ struct InitChartRenderers {
 		registerChartRenderer("pie", [] { return std::make_unique<PieRenderer>(); });
 		registerChartRenderer("line", [] { return std::make_unique<LineRenderer>(); });
 		registerChartRenderer("bar", [] { return std::make_unique<BarRenderer>(); });
-		registerChartRenderer("gauge", [] { return std::make_unique<GaugeRenderer>(); });
 	}
 } _init_chart_renderers;
 }    // namespace

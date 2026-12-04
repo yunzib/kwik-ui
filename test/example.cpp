@@ -32,7 +32,10 @@ import kwik.ext.video; // 视频扩展插件
 import kwik.ext.g3d;    // 3D 扩展插件
 #endif
 #ifdef KWIK_HAVE_CHART
-import kwik.ext.chart;    // 图表扩展插件（Chart pie/line/bar/gauge + 渲染器注册表）
+import kwik.ext.chart;    // 图表扩展插件（Chart pie/line/bar + 渲染器注册表）
+#endif
+#ifdef KWIK_HAVE_GAUGE
+import kwik.ext.gauge;    // 仪表盘扩展插件（Gauge 独立元素）
 #endif
 import kwik.render.video_stream;    // VideoStream（video_stream demo 合成生产者）
 import kwik.core.timer;             // CoreTimer（生产者节拍）
@@ -383,6 +386,9 @@ int main(int argc, char *argv[]) {
 #endif
 #ifdef KWIK_HAVE_CHART
     registerChartElement();    // Chart 扩展（JS 工厂 Chart({...}) 由此注入，示例 JS 零改动）
+#endif
+#ifdef KWIK_HAVE_GAUGE
+    registerGaugeElement();    // Gauge 扩展（JS 工厂 Gauge({...}) 由此注入）
 #endif
 
     // video_stream：流须在树构建（createRuntime 执行 JS）之前创建并推首帧

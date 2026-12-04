@@ -74,6 +74,9 @@ if(KWIK_BUILD_EXAMPLES)
     if(TARGET kwik_ext_g3d)
         target_compile_definitions(example PRIVATE KWIK_HAVE_G3D)
     endif()
+    if(TARGET kwik_ext_gauge)
+        target_compile_definitions(example PRIVATE KWIK_HAVE_GAUGE)
+    endif()
 
     # kwik_unit_tests — 纯逻辑单测（不依赖窗口/GPU）：Rect / PropMeta 一致性 / DisplayList / 事件代理对重组
     # enable_testing() 在顶层 CMakeLists（ctest 只发现顶层注册的用例）
@@ -119,6 +122,11 @@ if(KWIK_BUILD_EXAMPLES)
     if(TARGET kwik_ext_chart)
         target_link_libraries(kwik_js_tests PRIVATE kwik_ext_chart kwik_render)
         target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_CHART)
+    endif()
+    # Gauge 扩展同口径（独立元素行为锁）
+    if(TARGET kwik_ext_gauge)
+        target_link_libraries(kwik_js_tests PRIVATE kwik_ext_gauge)
+        target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_GAUGE)
     endif()
     # js_tests 以仓库根为工作目录：字体目录按 "resources/fonts" 相对路径加载，
     # ctest 默认工作目录是 build/test（无该资源），从源根跑才与手工验证一致

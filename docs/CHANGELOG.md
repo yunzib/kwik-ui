@@ -1,5 +1,35 @@
 # 更新日志
 
+# 0.3.0 — 2026-12-05
+### 新增
+- **Gauge 仪表盘独立扩展元素（kwik.ext.gauge）**：自 Chart `type:"gauge"`
+  迁出为独立组件（`Gauge({...})`），对标生产级仪表重做视觉——①底槽轨道
+  ②立体倒角（bevel：外缘高光+内缘阴影）③阈值分段（铺轨道外带）④主次
+  刻度（`minorTicks`）⑤指示弧（`indicatorColor→indicatorColor2` 固定角度
+  渐变，按值比例预混、扫入时色标不漂移）或指针+hub（四造型 + 投影
+  `needleShadow` + bezel 双环）⑥内置中心读数（值+单位同行）/标题（缺口区）。
+- **阻尼动画**：value 更新（ref 绑定链路）视觉值按 `damping` 逐帧指数趋近
+  （CoreTimer 绘制外驱动、收敛自停）——高频实时刷新不跳变、不重置扫入；
+  `animate:false` 直落。替换 Chart 的 morph 插值方案（仪表值更新语义由
+  数据插值改为物理趋近）。
+- **扩展裁剪开关**：`KWIK_ENABLE_GAUGE=OFF` 不编译仪表子系统（同 video/
+  chart/g3d 口径）；example 的 gauge demo 分支按目标存在性条件编译。
+### 变更
+- **Chart 收缩为纯图表**（pie/bar/line）：`GaugeProps`/`GaugeSegment`/
+  `ChartProps.gauge`/`value`、`GaugeRenderer` 与注册项、JS `gauge:` 子对象
+  解析、`style.indicatorColor`/`gaugeRadiusInset` 样式字段、morph 的 value
+  通道（`morphValueFrom_`/`setPropertyTyped("value")`）全部移除；drawLabel/
+  Axis 等共享层保留，饼/柱/折线行为零变化。
+- **主题语义化**：Gauge 默认色哨兵（轨道/标签/标题/读数/指示弧）解析为
+  主题 divider/onSurfaceVariant/onSurface/primary；全颜色字段支持 `"@token"`。
+### 构建
+- **CMakePresets 补 Linux 档**：`linux-gcc` / `linux-gcc-release`（源码安装
+  GCC 16.2 + Wayland 后端，对齐 VMware 迁移手册的 configure 命令）。
+- **能力探针矩阵（cmake/probes.cmake）**：configure 期探测 P2996 反射
+  （真实枚举反射链 `-fsyntax-only`，失败即 FATAL——非 GNU 链早失败）、
+  Vulkan/slangc/wayland-client/libdecor-0（与消费方同检测路径），摘要区
+  打印能力矩阵；探针源码在 `cmake/probes/`。
+
 # 0.2.13 — 2026-12-03
 ### 性能
 - **空闲事件驱动主循环（Linux/Wayland）**：`TaskQueue` 新增 `WakeupEvent`

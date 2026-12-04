@@ -16,7 +16,7 @@ docsite: chart（四节：饼图/环形图 / 柱状图 / 折线图 / 纯视觉�
 
 ```json
 {
-    "type": "\"pie\" | \"bar\" | \"line\" | \"gauge\"",  // 图表类型 (默认 "pie")
+    "type": "\"pie\" | \"bar\" | \"line\"",        // 图表类型 (默认 "pie"；仪表盘用独立 Gauge 元素)
     "series": "ChartSeries[]",                     // 数据系列 (见下)
     "duration": "number",                          // 入场动画时长 ms (默认 600)
     "animateOnData": "boolean",                    // 数据更新语义 (默认 true=morph 旧值→新值插值；false=立即落位)
@@ -64,7 +64,7 @@ pie 子对象（type:"pie" 时启用）：
 }
 ```
 
-axis 子对象（type:"line"/"bar" 时启用；gauge 用 gauge.min/max 自有值域，pie 无轴）：
+axis 子对象（type:"line"/"bar" 时启用；pie 无轴）：
 
 ```json
 {
@@ -82,7 +82,6 @@ style 子对象（集中样式覆写；全部缺省 = 原视觉。字符串值�
 
 ```json
 {
-    "indicatorColor": "#153C66",                   // gauge 指示弧色（支持 "@token"，兜底主题 primary）
     "palette": ["#1E88E5"],                        // 系列调色板（空=主题 chartPalette/内置板）
 
     "pieLabelFontSize": 12,                        // 饼图百分比标签字号
@@ -93,7 +92,7 @@ style 子对象（集中样式覆写；全部缺省 = 原视觉。字符串值�
     "legendBandHeight": 24,                        // 图例预留带高
     "xAxisBandHeight": 20,                         // x 轴标签带高
     "plotPadding": 8,                              // 绘图区四向内边距
-    "pieRadiusInset": 8, "gaugeRadiusInset": 18,   // 饼图/仪表半径缩进
+    "pieRadiusInset": 8,                           // 饼图半径缩进
     "gridDivisions": 4,                            // y 轴刻度目标密度（nice-number 步进参考，实际刻度数 ±2 内浮动）
 
     "barCornerRadius": 2,                          // 柱顶圆角
@@ -106,35 +105,6 @@ style 子对象（集中样式覆写；全部缺省 = 原视觉。字符串值�
 }
 ```
 
-gauge 子对象（type:"gauge" 时启用；几何字段缺省 = 原硬编码，不传零视觉变化）：
-
-```json
-{
-    "min": 0, "max": 100,                     // 量程
-    "start": 135, "sweep": 270,               // 起始角/扫过角（度，默认正下方开口）
-    "ticks": 0,                               // 主刻度数（0=不画刻度）
-    "labelEvery": 1,                          // 刻度值标签间隔（1=每个刻度都显示；0=不显）
-    "trackRatio": 0.23, "innerRatio": 0.18,   // 轨道/内环带宽占 r 比例
-    "outerRatio": 0.95,                       // 外缘占 r（轨道/指示弧/刻度的基准缘）
-    "tickInnerOffset": 6, "tickLength": 8,    // 刻度线起点距外缘 / 线长
-    "tickLabelOffset": 22,                    // 刻度值标签距外缘
-    "pointer": false,                         // 指针模式：③指示弧替换为指针+hub
-    "needleStyle": "triangle",                // 指针造型: triangle/torpedo/counterweight/blade
-    "needleColor": "#D32F2F",                 // 指针颜色（支持 "@token"；默认经典红）
-    "hubColor": "#141E2D",                    // 中心 hub 颜色（支持 "@token"）
-    "hubRadius": 0,                           // hub 半径（0=自动 0.07r）
-    "needleWidth": 0,                         // 指针基准半宽（0=按造型自动）
-    "needleTailRatio": 0.30,                  // counterweight 尾长占 r
-    "needleBaseRatio": 0.075,                 // torpedo 底座圆半径占 r
-    "detail": false,                          // 中央数值读数（opt-in；true=盘心显示当前值）
-    "detailFormat": "",                       // 读数 printf 规格（空=style.valueFormat，再空="%.0f"）
-    "detailUnit": "",                         // 单位后缀（如 "%" / "°C"）
-    "detailFontSize": 0,                      // 读数字号（0=自动 0.16r，clamp 10..40）
-    "detailColor": "#787878",                 // 读数色（支持 "@token"；缺省=labelColor）
-    "detailOffsetY": 0,                       // 读数中心 y 偏移 px（指针模式 0=自动下沉避让 hub）
-    "segments": [{ "value": 60, "color": "#4CAF50" }]   // 阈值分段（可选，超出部分显示轨道色）
-}
-```
 
 ## 各类型绘制语义
 
@@ -155,16 +125,7 @@ style.lineAreaOpacity > 0 时在折线下方铺系列色面积填充（先于折
 等分刻度；axis.yMin/yMax 显式侧不扩边（值域非步进整数倍时顶端可不落网格线，
 与 ECharts 口径一致）。取整在 showGrid=false 时同样生效（renderer 的数据映射
 与网格共用 vmin/vmax 口径）。
-- *仪表盘 (gauge)*：270° 弧形仪表。①背景轨道（emptyColor 浅灰全扫角）、
-  ②阈值分段（gauge.segments 按值域着色，段间 1px 软边衔接无接缝）、
-  ③指示弧（当前值扫入，动画 animProgress_ 驱动；pointer:true 时替换为指针）、
-  ④刻度（ticks 主刻度短线 + 值标签，labelEvery 控制密度；几何由 outerRatio/
-  tickInnerOffset/tickLength/tickLabelOffset 可调）。轨道/分段/指示弧
-  统一走 SDF 圆环管线（fillRing），fragment 像素级圆度/渐变/端帽，无折线细分；
-  内外环同心对齐、归零无残留。中央数值读数 `gauge.detail:true` 开启（盘心当前
-  值 + detailUnit/detailFormat/detailColor/detailFontSize/detailOffsetY 可调，
-  数字随动画/morph 插值同步走，指针模式自动下沉避让 hub）；复杂中央布局仍由
-  子组件 Text(align:"center") 组合。
+（仪表盘已迁出为独立扩展元素 Gauge，见 [gauge](gauge.md)。）
 
 图例位置 legendPosition："top"（默认，顶部横向）|"bottom"（底部，line/bar 的
 绘图区自动为其让位）。图例项含全部系列：隐藏系列灰显占位，点击可恢复显示
@@ -172,11 +133,10 @@ style.lineAreaOpacity > 0 时在折线下方铺系列色面积填充（先于折
 
 ## 交互
 
-- *悬停 tooltip*：指针悬停在扇区/柱/数据点/仪表上时显示深底圆角浮层
+- *悬停 tooltip*：指针悬停在扇区/柱/数据点上时显示深底圆角浮层
 （锚定命中元素上方，clamp 于图表内不溢出），内容按类型：
   - pie：`系列名 值 (占比%)`
   - line/bar：`分类 · 系列名: 值`（categories 缺省时省略前缀）
-  - gauge：`系列名(value): 当前值`
   格式走 style.valueFormat（空 = %g / %.0f 旧口径）。showTooltip:false 关闭。
 - *命中高亮*：pie 命中扇区沿中线外移 4px（ECharts emphasis 同款）；
   line 命中数据点白环放大 + 纵向十字线贯通绘图区；bar 命中柱面提亮 28% 白。
@@ -187,19 +147,18 @@ style.lineAreaOpacity > 0 时在折线下方铺系列色面积填充（先于折
   （label=系列名回退序号、category=categories[pointIndex]；指针离开时
   onPointHover 收到 null）。数据点点击不消费 Tap——onClick 可并存。
   悬停命中不变不重绘（tooltip 锚定命中点不跟鼠标，同元素内移动零开销）。
-  hitTest 由各 renderer 实现（无状态纯函数，与 draw 同 animProgress 口径），
-  gauge 为圆域命中当前值。
+  hitTest 由各 renderer 实现（无状态纯函数，与 draw 同 animProgress 口径）。
 
 ## 实现说明
 
 - 入场动画：首帧 onDraw 记录 animStart_，duration 内 smoothstep 推进
 animProgress_，经 CoreTimer 周期 markDirty() 驱动重绘，到 1 后定时器自停。
 - 数据更新语义（animateOnData，默认 true）：系列身份一致（同数量 + 同 label
-序）时从「当前显示值」插值到新值（morph），animProgress_ 恒 1——实时仪表
-1Hz 刷新不再从零扫入；morph 中途再更新从插值中间态续走（视觉连续）；身份
-不一致（系列增删/换名）→ 重放入场。false = 立即落位（高频传感器 10Hz+）。
-实现：外壳 displayProps_ 快照为渲染/命中唯一入口，morph 期间其 series data /
-value 为插值中间态（渲染器零改动，hitTest/tooltip 与 draw 同源）；全等 props
+序）时从「当前显示值」插值到新值（morph），animProgress_ 恒 1；morph 中途
+再更新从插值中间态续走（视觉连续）；身份不一致（系列增删/换名）→ 重放入场。
+false = 立即落位（高频传感器 10Hz+）。
+实现：外壳 displayProps_ 快照为渲染/命中唯一入口，morph 期间其 series data
+为插值中间态（渲染器零改动，hitTest/tooltip 与 draw 同源）；全等 props
 重放（rebuildTree 兜底重建）不触发任何动画状态变更。
 - 轴刻度 nice-number：chartDrawAxis 内 niceTickStep（raw/10ⁿ 归一 [1,10) 后
 从 1/2/5/10 就近向下取）；自动值域 floor/ceil 扩到步进整数倍（fp 容差 1e-4
@@ -218,18 +177,9 @@ graphics.save()/restore() 进入录制模式，保证增量动画帧图形正常
 - donut 环带：环带扇形走 fillRing SDF 管线（fillPath 已支持凹多边形 ear
   clipping，但大扫角环带的 6 顶点 fillRing 更省且端帽品质更优，按 innerRatio
   自动分派不变）。
-- 嵌套子对象解析守卫：style/gauge 字段读取走扩展本地守卫（字符串不进
-数值/颜色转换、非有限数值拒绝），与核心 PropsExtractor::get 同口径——
-"@caption" 不会变 NaN、"@error" 不会变透明色；颜色 token 由扩展本地
-extractNestedColorTokens 以 "style.xxx"/"gauge.xxx" 键注册（reconcile 钩子
-重提取、按前缀清旧防 stale），并自行补调 resolveThemeDefaults（钩子在核心
-token 重放块之后执行）。
-- 仪表盘 SDF 圆环：drawGauge 调 fillRing（每环 6 顶点 quad），圆度/渐变/端帽
-在 fragment 逐像素求值（fwidth AA 下限 0.75px）；平头=角度软边收口，圆头=
-端点圆盘 SDF。指针模式 drawNeedle 用 fillPath（凸多边形形心三角扇 + edgeMask
-解析 AA），hub 用 drawRoundedRect（radius=半边长 → 精确圆）。
-- 指针/指示弧角度 = aStart + (angleOf(value)-aStart)*animProgress_，改值
-（ref 绑定）经 setPropertyTyped 重置动画 → 平滑扫动；归零恒指向 min 角。
+- 嵌套子对象解析守卫：style 字段读取走扩展本地守卫（字符串不进数值/颜色
+转换、非有限数值拒绝），与核心 PropsExtractor::get 同口径——"@caption"
+不会变 NaN、"@error" 不会变透明色。
 - 交互链路：Chart::onEvent 截获 HoverMove/HoverLeave/Tap（scrollCompensationOf
 把滚动视口域坐标换算到 frame 布局域，与绘制几何同域）；图例命中矩形/图例项
 在 onDraw 缓存（legendRects_/legendItems_，Tap 消费）；tooltip 走
@@ -241,11 +191,11 @@ chartPlotAreaOf 纯函数（hitTest 复用，与 draw 值域口径天然一致�
 ## 示例
 
 - demo：test/ui/chart.js（example.exe chart）
-- demo：test/ui/gauge.js（example.exe gauge，含弧式 + 指针 4 造型）
+- 仪表盘 demo：test/ui/gauge.js（example.exe gauge，独立 Gauge 元素）
 
 ## 关联
 
-- 仪表盘（gauge）为 Chart 的一种图表类型，专页见 [gauge](gauge.md)；独立圆环进度展示用 [progressring](progressring.md)
+- 仪表盘为独立扩展元素 Gauge，专页见 [gauge](gauge.md)；独立圆环进度展示用 [progressring](progressring.md)
 - 入场动画的定时器重绘驱动（CoreTimer / Application::run() tick）见：
   [运行时与生命周期](../8.%20运行时与生命周期.md)
 - 通用属性与数据类型格式：[View 篇（通用属性完备实例）](view.md)

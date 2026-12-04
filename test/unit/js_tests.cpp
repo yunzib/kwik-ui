@@ -49,6 +49,9 @@ import kwik.ext.video;              // Video（stream:// 路由 / fit / reconcil
 #if defined(KWIK_TEST_CHART)
 import kwik.ext.chart;              // Chart 扩展（工厂注入 / 嵌套 token 守卫行为锁直驱）
 #endif
+#if defined(KWIK_TEST_GAUGE)
+import kwik.ext.gauge;              // Gauge 扩展（独立元素注册 / 阻尼更新行为锁直驱）
+#endif
 
 import std;
 
@@ -2112,9 +2115,15 @@ static void test_g2d_numeric_args() {
 // ① 工厂注入 + 类型身份：Chart 描述符经 spec.creator 解析出 Chart 本体，
 //    type() 与内置注册名幂等复用同一 id（to_string 仍为 "Chart"）
 // ② 嵌套子对象 @token 守卫：style.pieLabelFontSize:"@caption" 不产 NaN
-//    （字符串拒绝 → 保持默认哨兵 12）；颜色 token 以 "style." 前缀注册待解析
-// ③ 新字段解析：pie/gauge 子对象、legendPosition、valueFormat 落地
-// ④ reconcile 钩子：applyChartProps 重解析 + 嵌套 token 重提取（清旧防 stale）
+//    （字符串拒绝 → 保持默认哨兵 12）
+// ③ 新字段解析：pie 子对象、legendPosition、valueFormat 落地
+// ④ reconcile 钩子：applyChartProps 重解析生效
+// 描述符 C 侧手工构造（同 Video 的 makeVideoNode 惯例）：kwikui C 模块导出表
+// 在 register_kwikui_module 时即冻结（JS_AddModuleExport 只声明当时已注册的
+// 扩展名），测试内后置的 registerChartElement() 无法再补 `import { Chart }`
+// 导出 → headless 夹具取不到 JS 工厂。直接构造与 js_chart 输出同形的
+// {type,props,children}，走完全相同的 spec.creator 解析路径；JS 导出绑定由
+// 真实进程（Application 构造前注册）/ smoke demo 覆盖。
 // 描述符 C 侧手工构造（同 Video 的 makeVideoNode 惯例）：kwikui C 模块导出表
 // 在 register_kwikui_module 时即冻结（JS_AddModuleExport 只声明当时已注册的
 // 扩展名），测试内后置的 registerChartElement() 无法再补 `import { Chart }`
@@ -2145,13 +2154,8 @@ static JSValue makeChartNode(JSContext *c) {
     JS_SetPropertyStr(c, pie, "innerRatio", JS_NewFloat64(c, 0.55));
     JS_SetPropertyStr(c, pie, "startAngle", JS_NewFloat64(c, -45));
     JS_SetPropertyStr(c, props, "pie", pie);
-    JSValue gauge = JS_NewObject(c);
-    JS_SetPropertyStr(c, gauge, "labelEvery", JS_NewInt32(c, 2));
-    JS_SetPropertyStr(c, gauge, "outerRatio", JS_NewFloat64(c, 0.9));
-    JS_SetPropertyStr(c, props, "gauge", gauge);
     JSValue style = JS_NewObject(c);
     JS_SetPropertyStr(c, style, "pieLabelFontSize", JS_NewString(c, "@caption"));
-    JS_SetPropertyStr(c, style, "indicatorColor", JS_NewString(c, "@primary"));
     JS_SetPropertyStr(c, style, "valueFormat", JS_NewString(c, "%.2f"));
     JS_SetPropertyStr(c, props, "style", style);
     JS_SetPropertyStr(c, node, "props", props);
@@ -2176,16 +2180,11 @@ static void test_chart_extension_parse() {
     CHECK(cp.legendPosition == "bottom");
     CHECK(std::abs(cp.pie.innerRatio - 0.55f) < 1e-6f);
     CHECK(std::abs(cp.pie.startAngle + 45.0f) < 1e-6f);
-    CHECK(cp.gauge.labelEvery == 2);
-    CHECK(std::abs(cp.gauge.outerRatio - 0.9f) < 1e-6f);
     CHECK(cp.style.valueFormat == "%.2f");
-    // ② @token 守卫：字符串不进数值转换（修复前注入 NaN），保持默认哨兵；
-    //    颜色 token 以 "style." 前缀注册，交 resolveThemeDefaults 解析
+    // ② @token 守卫：字符串不进数值转换（修复前注入 NaN），保持默认哨兵
     CHECK(std::isfinite(cp.style.pieLabelFontSize) && cp.style.pieLabelFontSize == 12.0f);
-    auto tok = chart->props.themeTokens.find("style.indicatorColor");
-    CHECK(tok != chart->props.themeTokens.end() && tok->second == "primary");
 
-    // ④ reconcile 钩子：新 props 无 style → 旧嵌套 token 键已清（防 stale）
+    // ④ reconcile 钩子：专有属性重解析生效（原位复用）
     JSValue n2 = JS_NewObject(c);
     JS_SetPropertyStr(c, n2, "type", JS_NewString(c, "Chart"));
     JSValue props2 = JS_NewObject(c);
@@ -2197,8 +2196,86 @@ static void test_chart_extension_parse() {
     JS_FreeValue(c, n2);
     CHECK(merged.get() == chart);                                    // 原位复用
     CHECK(chart->chartProps().legendPosition == "top");              // 专有属性重解析生效
-    CHECK(chart->props.themeTokens.count("style.indicatorColor") == 0);    // 嵌套 token 清旧
 }
+
+#if defined(KWIK_TEST_GAUGE)
+// ── 行为锁: Gauge 扩展（独立仪表元素）──
+// ① 注册 + 类型身份：Gauge 描述符经 spec.creator 解析出 Gauge 本体，
+//    type() 走 registerExtensionType 分配独立扩展 id（to_string == "Gauge"）
+// ② 扁平字段解析：min/max/ticks/segments 数组、@token 颜色守卫落地
+// ③ 值域归一：max<=min 时解析层强制 max=min+1（防除零/穿模）
+// ④ reconcile 钩子：applyGaugeProps 原位复用（视觉值不闪回）
+static JSValue makeGaugeNode(JSContext *c) {
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "Gauge"));
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "id", JS_NewString(c, "gx"));
+    JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 220));
+    JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 220));
+    JS_SetPropertyStr(c, props, "value", JS_NewFloat64(c, 68));
+    JS_SetPropertyStr(c, props, "min", JS_NewFloat64(c, 0));
+    JS_SetPropertyStr(c, props, "max", JS_NewFloat64(c, 100));
+    JS_SetPropertyStr(c, props, "ticks", JS_NewInt32(c, 10));
+    JS_SetPropertyStr(c, props, "title", JS_NewString(c, "CPU"));
+    JS_SetPropertyStr(c, props, "trackColor", JS_NewString(c, "@divider"));    // token → 保持默认待解析
+    JSValue segs = JS_NewArray(c);
+    JSValue s0 = JS_NewObject(c);
+    JS_SetPropertyStr(c, s0, "value", JS_NewFloat64(c, 60));
+    JS_SetPropertyStr(c, s0, "color", JS_NewString(c, "#4CAF50"));
+    JS_SetPropertyUint32(c, segs, 0, s0);
+    JS_SetPropertyStr(c, props, "segments", segs);
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    return node;
+}
+
+static void test_gauge_extension_parse() {
+    JSContext *c = g_ctx->getPtr();
+    registerGaugeElement();    // 扩展注册（真进程由 main 在构造 Application 前调用）
+
+    JSValue n = makeGaugeNode(c);
+    auto tree = ElementParser::parse(c, n);
+    JS_FreeValue(c, n);
+    auto *gauge = dynamic_cast<Gauge *>(tree.get());
+    CHECK(gauge != nullptr);
+    if (!gauge) return;
+    CHECK(to_string(gauge->type()) == "Gauge");    // 扩展独立 id → 名字回归
+
+    const auto &gp = gauge->gaugeProps();
+    CHECK(std::abs(gp.value - 68.0f) < 1e-6f);
+    CHECK(gp.ticks == 10);
+    CHECK(gp.title == "CPU");
+    CHECK(gp.segments.size() == 1 && std::abs(gp.segments[0].value - 60.0f) < 1e-6f);
+    // @token：颜色字符串不进解析（默认保持，交 resolveThemeDefaults 走 token 键）
+    auto tok = gauge->props.themeTokens.find("trackColor");
+    CHECK(tok != gauge->props.themeTokens.end() && tok->second == "divider");
+
+    // 值域归一（解析层防御）：max<=min → max=min+1
+    JSValue nBad = JS_NewObject(c);
+    JS_SetPropertyStr(c, nBad, "type", JS_NewString(c, "Gauge"));
+    JSValue pBad = JS_NewObject(c);
+    JS_SetPropertyStr(c, pBad, "min", JS_NewFloat64(c, 50));
+    JS_SetPropertyStr(c, pBad, "max", JS_NewFloat64(c, 50));
+    JS_SetPropertyStr(c, nBad, "props", pBad);
+    JS_SetPropertyStr(c, nBad, "children", JS_NewArray(c));
+    auto treeBad = ElementParser::parse(c, nBad);
+    JS_FreeValue(c, nBad);
+    auto *gBad = dynamic_cast<Gauge *>(treeBad.get());
+    CHECK(gBad != nullptr && gBad->gaugeProps().max > gBad->gaugeProps().min);
+
+    // reconcile：原位复用 + 值更新落地
+    JSValue n2 = JS_NewObject(c);
+    JS_SetPropertyStr(c, n2, "type", JS_NewString(c, "Gauge"));
+    JSValue p2 = JS_NewObject(c);
+    JS_SetPropertyStr(c, p2, "value", JS_NewFloat64(c, 42));
+    JS_SetPropertyStr(c, n2, "props", p2);
+    JS_SetPropertyStr(c, n2, "children", JS_NewArray(c));
+    auto merged = ElementParser::reconcile(c, n2, std::move(tree));
+    JS_FreeValue(c, n2);
+    CHECK(merged.get() == gauge);
+    CHECK(std::abs(gauge->gaugeProps().value - 42.0f) < 1e-6f);
+}
+#endif
 
 // ── 行为锁: dumpTree 观测出口（F16 地基）──
 // 反射批 3 落地后的白送产物锁：①根挂 userPointer 后 dumpTree() 可调用
@@ -2334,6 +2411,9 @@ int main() {
 #if defined(KWIK_TEST_CHART)
     test_chart_extension_parse();        // 同上（Chart 扩展：工厂注入 / @token 守卫 / 新字段 / reconcile 钩子）
     test_chart_format_value();           // 同上（valueFormat 白名单回退）
+#endif
+#if defined(KWIK_TEST_GAUGE)
+    test_gauge_extension_parse();        // 同上（Gauge 扩展：独立元素注册 / 扁平字段 / 值域归一）
 #endif
     test_microtask_budget();
     test_channel_e4_hygiene();           // Channel 单例持 JSValue，shutdown 已清

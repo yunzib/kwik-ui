@@ -132,6 +132,9 @@ add_subdirectory(tools)
 include(cmake/modules/Dependencies.cmake)
 
 # ── C++26 静态反射（P2996，GCC16）──
+# 能力探针先行：反射探针失败（非 GNU / 旗标缺失）configure 即 FATAL_ERROR，
+# 不再拖到首个模块编译才报错（能力矩阵见 cmake/probes.cmake 头注释）
+include(cmake/probes.cmake)
 # 位置纪律：必须在三方依赖 include 之后——目录 COMPILE_OPTIONS 向后继承，
 # 前置会把 -freflection 泄给三方（harfbuzz 自设低标准 → "only supported
 # with -std=c++26" 编译崩）。此后创建的第一方目标（含 std 模块目标
@@ -190,7 +193,7 @@ target_link_libraries(kwik INTERFACE
     kwik_app
 )
 # 扩展库条件链接：KWIK_ENABLE_* 关闭或守卫未过时目标不存在则跳过（防 configure 报错）
-foreach(_ext kwik_ext_video kwik_ext_chart kwik_ext_g3d)
+foreach(_ext kwik_ext_video kwik_ext_chart kwik_ext_gauge kwik_ext_g3d)
     if(TARGET ${_ext})
         target_link_libraries(kwik INTERFACE ${_ext})
     endif()
@@ -207,6 +210,7 @@ endif()
 message(STATUS "========================================")
 message(STATUS "Kwik-UI 模块化构建配置")
 message(STATUS "========================================")
+kwik_print_probes()
 message(STATUS "核心模块: kwik_core")
 message(STATUS "元素模块: kwik_element")
 message(STATUS "平台模块: kwik_platform (${KWIK_PLATFORM_BACKEND})")

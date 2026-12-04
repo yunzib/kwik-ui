@@ -5,8 +5,11 @@
  * 架构（对标 ECharts「内核 + 注册 chart 模块」/ Qt「Series + Theme 正交」）：
  *   Chart (View 外壳: 动画 CoreTimer / 主题解析 / reconcile)
  *    ├─ ChartRenderer 类型注册表 — type 字符串 → 渲染器策略（类型级可插拔）
- *    │    内置: pie / line / bar / gauge；新类型经 registerChartRenderer 注入
+ *    │    内置: pie / line / bar；新类型经 registerChartRenderer 注入
  *    └─ 共享图层: AxisLayer(网格+刻度+x 轴标签) / LegendLayer(图例)
+ *
+ * 仪表盘已迁出：Gauge 为独立扩展元素（kwik.ext.gauge），Chart 不再承载
+ * type=="gauge"。
  *
  * 类型归属：扩展组件（kwik.ext.chart）。type() 返回
  * registerExtensionType("Chart")——与内置枚举注册同名幂等复用同一 id，
@@ -15,8 +18,8 @@
  * JS 用法（与原内置 Chart 完全兼容，工厂由扩展运行时注入）:
  *   Chart({ type: "pie", series: [{ label: "访问来源", data: [30, 20, 15, 35] }] })
  *   Chart({ type: "line", categories: ["周一","周二"], series: [{label:"销量", data:[3,5]}] })
- *   Chart({ type: "gauge", value: ref(cpu,"v"), gauge: { min:0, max:100, ticks:10 } })
- *   // style 子对象（新增能力）：集中样式覆写（字号/间距/指示弧色/调色板…）
+ *   // 仪表盘用独立元素：Gauge({ value: ref(cpu,"v"), min:0, max:100, ticks:10 })
+ *   // style 子对象（新增能力）：集中样式覆写（字号/间距/调色板…）
  *   Chart({ type: "bar", series: [...], style: { barCornerRadius: 6 } })
  */
 export module kwik.ext.chart;
@@ -53,63 +56,6 @@ export struct ChartSeries {
 	constexpr bool operator==(const ChartSeries&) const = default;
 };
 
-/** @brief 仪表盘阈值分段（type=="gauge" 专用） */
-export struct GaugeSegment {
-	float value;                    ///< 段上限（值域 [min,max] 内）
-	Color color;                    ///< 段色（transparent = 跳过该段）
-
-	constexpr bool operator==(const GaugeSegment&) const = default;
-};
-
-/**
- * @brief 仪表盘专用属性 — ChartProps.gauge 子结构
- *
- * 子结构模式：新图表类型专用字段一律各自子结构内嵌，避免 ChartProps 顶层字段
- * 无限膨胀；顶层只允许跨类型通用字段。JS 侧嵌套用法：
- *   Chart({ type: "gauge", series:[{data:[68]}],
- *          gauge: { min:0, max:100, ticks:10,
- *                   segments:[{value:60,color:"#4CAF50"},{value:85,color:"#FF9800"}] } })
- */
-export struct GaugeProps {
-	float min = 0.0f;               ///< 仪表最小值（默认 0）
-	float max = 100.0f;             ///< 仪表最大值（默认 100）
-	float start = 135.0f;           ///< 起始角（度，默认 135 → 与默认 270° 扫角组合终点 45°，圆弧在正下方开口）
-	float sweep = 270.0f;           ///< 扫过角（度，默认 270 = 3/4 圆环仪表）
-	int ticks = 0;                  ///< 主刻度数（0 = 不画刻度）
-	int labelEvery = 1;             ///< 刻度值标签间隔（1=每个刻度都显示；2=隔一个；0=不显示标签）
-	float trackRatio = 0.23f;       ///< 外环轨道带宽占 r 比例（向 innerRatio 收；0=不画轨道）
-	float innerRatio = 0.18f;       ///< 内环指示带宽占 r 比例（与外环同心居中于轨道带内）
-
-	// ── 几何（默认值 = 原硬编码，不传零视觉变化）──
-	float outerRatio = 0.95f;        ///< 外缘占 r 比例（轨道/指示弧/刻度的基准缘，原 0.95 写死）
-	float tickInnerOffset = 6.0f;    ///< 刻度线起点距外缘（原 +6）
-	float tickLength = 8.0f;         ///< 刻度线长（原 6..14 = 8）
-	float tickLabelOffset = 22.0f;   ///< 刻度值标签距外缘（原 +22）
-
-	// ── 指针模式（speedometer 风）──
-	bool pointer = false;                  ///< true → 指针模式（③指示弧替换为指针+hub）
-	std::string needleStyle = "triangle";  ///< 指针造型: triangle / torpedo / counterweight / blade
-	Color needleColor{211, 47, 47, 255};   ///< 指针颜色（默认经典红）
-	Color hubColor{20, 30, 45, 255};       ///< 中心 hub 颜色
-	float hubRadius = 0.0f;                ///< hub 半径（0=自动 0.07r）
-	float needleWidth = 0.0f;              ///< 指针基准半宽（0=按造型自动）
-	float needleTailRatio = 0.30f;         ///< counterweight 尾长占 r 比例（原 0.30 写死）
-	float needleBaseRatio = 0.075f;        ///< torpedo 底座圆半径占 r 比例（原 0.075 写死）
-
-	// ── 中央数值读数（detail；opt-in，默认关闭 = 原行为，children 组合不受影响）──
-	bool detail = false;                   ///< true → 盘心显示当前值读数（ECharts gauge.detail 口径）
-	std::string detailFormat;              ///< 读数 printf 规格（空 = style.valueFormat，再空 = "%.0f"）
-	std::string detailUnit;                ///< 单位后缀（如 "%" / "°C"，追加在数值后）
-	float detailFontSize = 0.0f;           ///< 读数字号（0 = 自动 0.16r，clamp 10..40）
-	Color detailColor{0, 0, 0, 0};         ///< 读数色（transparent = labelColor；支持 "@token"）
-	float detailOffsetY = 0.0f;            ///< 读数中心 y 偏移 px（正=向下；指针模式 0 = 自动下沉避让 hub）
-
-	std::vector<GaugeSegment> segments;   ///< 阈值分段（按值域着色，超出分段范围部分显示背景轨道色）
-
-	/// P1a reconcile 精准标脏：applyChartProps 全等门
-	constexpr bool operator==(const GaugeProps&) const = default;
-};
-
 /**
  * @brief 饼图/环形图专用属性 — ChartProps.pie 子结构（子结构模式）
  *
@@ -127,14 +73,13 @@ export struct PieProps {
 /**
  * @brief 集中式图表样式 — ChartProps.style 子对象（新增能力）
  *
- * 收纳原硬编码在绘制代码内的视觉参数（字号/间距/几何比例/指示弧色/调色板），
+ * 收纳原硬编码在绘制代码内的视觉参数（字号/间距/几何比例/调色板），
  * 全部字段默认值 = 原硬编码值（不传 style 时视觉与历史版本一致）。
  * 旧顶层颜色字段（gridColor/labelColor/legendColor/emptyColor）继续生效且
  * 优先于本结构对应项——兼容层，新代码建议走 style。
  */
 export struct ChartStyle {
 	// ── 颜色 ──
-	Color indicatorColor{21, 60, 102, 255};   ///< gauge 指示弧色（原绘制代码硬编码深蓝；主题兜底 primary）
 	std::vector<Color> palette;               ///< 系列调色板（空 = 主题 chartPalette / 内置默认板，resolveThemeDefaults 填充）
 
 	// ── 字号（各标签位）──
@@ -149,7 +94,6 @@ export struct ChartStyle {
 	float xAxisBandHeight = 20.0f;     ///< 底部 x 轴标签带高
 	float plotPadding = 8.0f;          ///< 绘图区四向内边距
 	float pieRadiusInset = 8.0f;       ///< 饼图半径缩进
-	float gaugeRadiusInset = 18.0f;    ///< 仪表半径缩进（刻度/标签余量）
 	int gridDivisions = 4;             ///< y 轴刻度目标密度（nice-number 步进参考，实际刻度数 ±2 内浮动）
 
 	// ── 柱 / 数据点几何 ──
@@ -168,7 +112,7 @@ export struct ChartStyle {
 
 /**
  * @brief 坐标轴值域覆写 — ChartProps.axis 子结构（type=="line"/"bar" 时生效；
- *        gauge 用 gauge.min/max 自有值域，pie 无轴）
+ *        pie 无轴）
  *
  * yMin/yMax 缺省 NaN = 自动值域（可见系列数据扫描 + nice-number 取整扩边）；
  * 显式传合法数值即固定值域（该侧不参与取整扩边，刻度步进仍为 1/2/5×10ⁿ）。
@@ -198,7 +142,7 @@ export struct AxisProps {
  * 从 0 缓动展开到目标值（smoothstep 插值）。
  */
 export struct ChartProps {
-	std::string type = "pie";          // "pie" | "line" | "bar" | "gauge"（注册表键，未注册回退 pie）
+	std::string type = "pie";          // "pie" | "line" | "bar"（注册表键，未注册回退 pie）
 	std::vector<ChartSeries> series;   // 数据系列
 	float duration = 600.0f;           // 过渡动画时长（毫秒）
 	/**
@@ -219,10 +163,8 @@ export struct ChartProps {
 	Color gridColor{230, 230, 230, 255};  // 网格线色
 	Color labelColor{120, 120, 120, 255}; // 数据标签色
 	Color legendColor{80, 80, 80, 255};   // 图例文字色
-	Color emptyColor{235, 235, 235, 255}; // 饼图扇区分隔细缝色 / gauge 背景轨道色
+	Color emptyColor{235, 235, 235, 255}; // 饼图扇区分隔细缝色
 	std::string legendPosition = "top";   ///< 图例位置: "top"（默认，原行为）| "bottom"
-	float value = 0.0f;             ///< 仪表盘当前值（type=="gauge" 时生效，支持 ref 绑定增量更新；series 此时仅提供图例标签）
-	GaugeProps gauge;               ///< 仪表盘专用（type=="gauge" 时生效；子结构模式，其他类型忽略）
 	PieProps pie;                   ///< 饼图/环形图专用（type=="pie" 时生效；子结构模式）
 	AxisProps axis;                 ///< 轴值域覆写（type=="line"/"bar" 时生效；子结构模式）
 	ChartStyle style;               ///< 集中样式覆写（新增能力；旧顶层颜色字段优先于此处对应项）
@@ -239,11 +181,11 @@ export struct ChartProps {
  * @brief 命中结果 — 各 renderer hitTest 的返回负载
  *
  * anchor 为命中元素在 ctx.frame 坐标域（布局域）上的锚位（扇区中线 /
- * 数据点圆心 / 柱顶中线 / 仪表指针位），tooltip 据此定位。
+ * 数据点圆心 / 柱顶中线），tooltip 据此定位。
  */
 export struct ChartHit {
-	int seriesIndex = -1;    ///< 系列索引（gauge=-1）
-	int pointIndex = -1;     ///< 数据点索引（pie=扇区；line/bar=点序；gauge=-1）
+	int seriesIndex = -1;    ///< 系列索引（pie=-1）
+	int pointIndex = -1;     ///< 数据点索引（pie=扇区；line/bar=点序）
 	float value = 0.0f;      ///< 命中数值
 	Point anchor{0, 0};      ///< 锚位（tooltip 定位）
 };
@@ -254,7 +196,7 @@ export struct ChartPointEvent {
 	int pointIndex = -1;
 	float value = 0.0f;
 	std::string label;       ///< 系列名（seriesIndex 越界时为空）
-	std::string category;    ///< x 轴分类名（categories[pointIndex]；pie/gauge 为空）
+	std::string category;    ///< x 轴分类名（categories[pointIndex]；pie 为空）
 };
 
 /**
@@ -314,7 +256,7 @@ public:
 	 */
 	virtual std::optional<ChartHit> hitTest(Point p, const ChartContext &ctx) const;
 
-	/** @brief tooltip 文本（默认「系列名: 值」；pie/gauge 各自覆写） */
+	/** @brief tooltip 文本（默认「系列名: 值」；pie 与数据点各自覆写） */
 	virtual std::string tooltipText(const ChartHit &hit, const ChartContext &ctx) const;
 
 	/** @brief 图例项提取（外壳 LegendLayer 消费；默认按系列序生成，含隐藏系列灰显） */
@@ -406,7 +348,7 @@ public:
 	}
 	const ChartProps &chartProps() const { return cp_; }
 
-	/** @brief 渲染快照查询（morph 期间 series data/value 为插值中间态；测试/调试用） */
+	/** @brief 渲染快照查询（morph 期间 series data 为插值中间态；测试/调试用） */
 	const ChartProps &displayProps() const { return displayProps_; }
 
 	/** @brief 数据更新 morph 是否进行中（测试/调试用） */
@@ -417,9 +359,6 @@ public:
 
 	/** @brief 便捷数据更新入口（语义同 animateOnData：身份一致走 morph，否则重放入场） */
 	void setSeries(std::vector<ChartSeries> series);
-
-	/** @brief Chart 专有属性增量更新（value：仪表盘当前值，走 animateOnData 语义；ref 绑定路径） */
-	bool setPropertyTyped(const char *name, const TypedProp &value) override;
 
 	/**
 	 * @brief 事件处理 — HoverMove/HoverLeave 更新悬停态，Tap 命中图例开关/数据点
@@ -451,7 +390,6 @@ private:
 	ChartProps cp_;
 	ChartStyle styleParsed_;         // 解析原件（resolveThemeDefaults 重建基线，不被主题改写）
 	ChartStyle styleResolved_;       // 主题解析后的样式（palette 已填充非空）
-	GaugeProps gaugeParsed_;         // gauge 颜色解析原件（token 重建基线；resolve 后拷回 cp_.gauge）
 
 	// ── 过渡动画状态 ──
 	std::chrono::steady_clock::time_point animStart_;  // 动画起点（首帧/morph 起点记录）
@@ -461,11 +399,10 @@ private:
 
 	// ── 数据更新 morph（animateOnData=true 且系列身份一致时消费）──
 	// displayProps_ = 渲染/命中唯一入口：非 morph 期 = cp_ 同步副本；morph 期
-	// series data / value 为旧值→新值插值中间态（渲染器零改动，命中/tooltip 同源）。
+	// series data 为旧值→新值插值中间态（渲染器零改动，命中/tooltip 同源）。
 	ChartProps displayProps_;                            // 渲染快照（构造时 = cp_）
 	bool morphing_ = false;                              // morph 进行中
 	std::vector<std::vector<float>> morphFrom_;          // 各系列 morph 起点（旧数据，按索引对齐）
-	float morphValueFrom_ = 0.0f;                        // gauge value morph 起点
 
 	// ── 交互状态（onDraw 缓存，onEvent 消费）──
 	std::optional<ChartHit> hover_;          // 当前悬停命中（nullopt=无）

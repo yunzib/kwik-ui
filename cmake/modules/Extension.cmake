@@ -92,6 +92,39 @@ if(KWIK_ENABLE_CHART)
     )
 endif()
 
+# ── Gauge 仪表盘扩展（零第三方依赖；独立元素，OFF = 不编译 —— 框架裁剪）──
+option(KWIK_ENABLE_GAUGE "Build gauge extension" ON)
+if(KWIK_ENABLE_GAUGE)
+    add_library(kwik_ext_gauge)
+    target_sources(kwik_ext_gauge
+        PUBLIC
+            FILE_SET cxx_modules TYPE CXX_MODULES
+            BASE_DIRS ${CMAKE_SOURCE_DIR}/extensions/gauge
+            FILES
+                extensions/gauge/interface/gauge.cppm
+        PRIVATE
+            extensions/gauge/impl/gauge.cpp
+            extensions/gauge/impl/bindings.cpp
+    )
+    target_link_libraries(kwik_ext_gauge
+        PRIVATE
+            kwik_core
+            kwik_element
+            kwik_render
+            kwik_bridge
+            kwik_engine
+            kwik_utils   # kwik_snprintf（C printf 桥在 utils；定义库须排在使用库之后）
+            qjs
+    )
+    target_compile_definitions(kwik_ext_gauge PRIVATE KWIK_EXT_GAUGE_MODULE)
+    # SDK 安装：零三方依赖，归档 + 模块接口即可消费
+    install(TARGETS kwik_ext_gauge
+        EXPORT KwiKUITargets
+        FILE_SET cxx_modules DESTINATION share/kwik-ui/modules/ext/gauge
+        ARCHIVE DESTINATION lib
+    )
+endif()
+
 # ── G3D 3D 扩展 ──
 option(KWIK_ENABLE_G3D "Build G3D extension" ON)
 if(KWIK_ENABLE_G3D)
