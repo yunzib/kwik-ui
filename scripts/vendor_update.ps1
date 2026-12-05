@@ -1,9 +1,10 @@
 # scripts/vendor_update.ps1 — 三方快照库统一升级脚本（维护者工具）
 # 用法:  .\vendor_update.ps1 -Lib harfbuzz -Ref v9.1.0
 # 流程:  下载上游 archive → 按 $Rules 提取子集覆盖 third_party/<Lib>
-#        → git apply --3way 重放补丁 → 提示更新 README Version 行
-# 纪律:  $Rules 与 third_party/README.md 的 Files extracted 一一对应，
-#        两处必须同步修改；本脚本是"同口径对比"的执行载体。
+#        → git apply --3way 重放补丁 → 自动写回 README Version 行
+# 纪律:  README 是唯一登记簿（版本/许可/上游），本脚本是唯一升级入口——
+#        版本行由本脚本自动写回；提取规则（Keep/URL）只活在本文件 $Rules，
+#        README 不再复制规则描述。新增三方库的 SOP 见 cmake/Dependencies.cmake 头注释。
 
 param(
     [Parameter(Mandatory)][string]$Lib,   # 库名（$Rules 的键）
@@ -83,10 +84,24 @@ if ($Lib -eq 'FFmpeg' -and (Test-Path (Join-Path $Root 'build/ffmpeg-build'))) {
     Write-Host '>> 已清除 build/ffmpeg-build，下次构建将重新 configure'
 }
 
+# ── ⑥ 版本行自动写回（README 是唯一登记簿；人工只做 CHANGELOG 与门禁）──
+$Readme = Join-Path $Root "third_party/README.md"
+$Lines = Get-Content $Readme
+$InLib = $false
+for ($i = 0; $i -lt $Lines.Count; $i++) {
+    if ($Lines[$i] -match "^## $Lib\b") { $InLib = $true; continue }
+    if ($InLib -and $Lines[$i] -match '^## ') { break }                # 进入下一库小节
+    if ($InLib -and $Lines[$i] -match '^- Version:') {
+        $Lines[$i] = "- Version: $Ref"
+        Set-Content -Path $Readme -Value $Lines -Encoding UTF8
+        Write-Host ">> README.md $Lib Version 行已写回: $Ref"
+        break
+    }
+}
+
 Write-Host @"
 
 >> 完成。请人工完成:
-   1. third_party/README.md 中 $Lib 的 Version 行更新为: $Ref
-   2. docs/CHANGELOG.md 顶部加升级条目
-   3. 跑验证门禁: cmake --build build -j && ctest --test-dir build && smoke 44/44
+   1. docs/CHANGELOG.md 顶部加升级条目
+   2. 跑验证门禁: cmake --build build -j && ctest --test-dir build && smoke 双模式全通过
 "@ -ForegroundColor Yellow

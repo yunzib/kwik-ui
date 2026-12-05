@@ -1,5 +1,37 @@
 # 更新日志
 
+# 0.3.1 — 2026-12-05
+### 构建（packages/ 化——目录即 target）
+- **第一方包全部迁入 `packages/`**：10 个分层库 + `packages/ext/` 扩展专区
+  （4 插件），每包自足 CMakeLists（模块接口在包根、实现在 `src/`、安装规则
+  随包），根 CMakeLists 十余行 include 收敛为一行 `add_subdirectory(packages)`。
+  element 三域（element/animation/layout）合一为单包单 FILE_SET；platform
+  后端探测、render 的 Vulkan 条件与 Slang 着色器编译（shaders.cmake）随包内置；
+  顶层 `modules/`、`src/`、`extensions/` 目录消亡。C++ 模块名与依赖架构零改动。
+- **SDK 安装面**：`share/kwik-ui/modules/**` 与 packages 化前逐字节一致
+  （install diff 门禁验证）；**唯一有意差异**：element 的 animation/layout
+  模块从平铺归位到同名子目录（镜像 `kwik.animation.*`/`kwik.layout.*`
+  命名空间；消费侧递归 glob 发现，功能不受影响）。
+- **头文件归属**：包私有头随包（`svg_decoder.h`→element、`g3d_gltf.h`→
+  ext/g3d）；`include/kwik/` 四头保留为跨包 C ABI / SDK 嵌入面。
+  `Bytecode.cmake`（消费侧安装件）迁至 `cmake/`。
+- **死导出集清理**：全部 `install(TARGETS ... EXPORT KwiKUITargets)` 死引用
+  移除（导出集从未 install(EXPORT)，真实消费路径为 Config 手工 glob）。
+### 修复
+- **版本号漂移**：`project(KwiKUI VERSION 0.2.5)` → `0.3.1`，Config 版本文件
+  改用 `${PROJECT_VERSION}` 派生（单一事实源，不再写死字面量）。
+- **三方升级回写**：`vendor_update.ps1` 升级后自动写回 README Version 行
+  （README = 唯一登记簿，脚本 = 唯一升级入口）；`Dependencies.cmake` 头注释
+  新增三方库 SOP 清单。
+### 文档
+- 新增 `docs/扩展契约.md`（ElementSpec 四接入面 / 注册时机纪律 / 包自足
+  纪律 / 新增扩展 checklist / cboot 组件契约对应表）；SKILL.md 与组件文档
+  路径口径更新至 packages/。
+
+> **路径口径注记**：0.3.0 及更早条目中的 `modules/<域>/`、`src/<域>/`、
+> `cmake/modules/<X>.cmake`、`extensions/<名>/` 为当时布局，对应现址
+> `packages/<域>/` 与 `packages/ext/<名>/`。
+
 # 0.3.0 — 2026-12-05
 ### 新增
 - **Gauge 仪表盘独立扩展元素（kwik.ext.gauge）**：自 Chart `type:"gauge"`

@@ -33,7 +33,7 @@ docsite: dropdown（五节：ref 绑定 / 长列表与菜单行为 / 外观定�
 
 ## 浮层语义（MenuView 图层）
 
-菜单为独立浮层层节点（MenuView，`src/element/dropdown.cpp` 内部实现）：
+菜单为独立浮层层节点（MenuView，`packages/element/src/dropdown.cpp` 内部实现）：
 
 - 打开时经 LayerStack 注册为图层，绘制在 View 树最上层
   （不被祖先裁剪/兄弟重绘擦除）

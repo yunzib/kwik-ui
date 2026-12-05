@@ -387,6 +387,10 @@ Wayland 实现要点：
 
 ### 4.3 构建系统
 
+> 路径口径：本节写于 0.2.13（packages/ 化前）。`cmake/modules/<X>.cmake`
+> 现对应 `packages/<域>/CMakeLists.txt`（Platform→packages/platform、
+> Render→packages/render、Core→packages/core，Shaders.cmake 随 render 包）。
+
 | 文件 | 变更 |
 |---|---|
 | `cmake/modules/Platform.cmake` | wayland 分支：`pkg-config` 找 `wayland-client` / `libdecor-0`（核心）；不再生成 xdg-shell 协议代码 |

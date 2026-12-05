@@ -5,7 +5,7 @@ docsite: datetimepicker（五节：三形态与 pending 模型 / 日历导航 / 
 ---
 # DateTimePicker — 日期/时间/日期时间选择器
 
-触发区（背景 + ISO 文字 + ▼）+ 浮层面板（CalendarView，`src/element/datepicker.cpp` 内部实现，
+触发区（背景 + ISO 文字 + ▼）+ 浮层面板（CalendarView，`packages/element/src/datepicker.cpp` 内部实现，
 经 LayerStack 注册为图层）。按 `mode` 渲染三种形态：
 
 | mode | 浮层内容 | value 格式 | 触发区显示 |

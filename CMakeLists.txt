@@ -16,7 +16,7 @@ set(CMAKE_EXPERIMENTAL_MAPPED_PACKAGE_INFO "ababa1b5-7099-495f-a9cd-e22d38f274f2
 set(CMAKE_EXPERIMENTAL_GENERATE_SBOM "ca494ed3-b261-4205-a01f-603c95e4cae0")
 
 # 版本语义自 v0.1.0 启动（定版锚点，回滚/分界用）
-project(KwiKUI VERSION 0.2.5 LANGUAGES C CXX)
+project(KwiKUI VERSION 0.3.1 LANGUAGES C CXX)
 
 # ── 安装前缀（默认 <构建树>/install：哪里构建，就安装哪里）──
 # 必须在 project() 之后用 INITIALIZED_TO_DEFAULT 门控：GNUInstallDirs
@@ -129,7 +129,7 @@ add_subdirectory(tools)
 
 # ==================== 三方依赖（统一入口）====================
 # 快照内嵌：全部三方源码随主仓分发，克隆即编译（提取规则见 third_party/README.md）
-include(cmake/modules/Dependencies.cmake)
+include(cmake/Dependencies.cmake)
 
 # ── C++26 静态反射（P2996，GCC16）──
 # 能力探针先行：反射探针失败（非 GNU / 旗标缺失）configure 即 FATAL_ERROR，
@@ -153,21 +153,17 @@ endif()
 # option(KWIK_USE_SOFTWARE "Enable software rendering backend" ON)
 # option(KWIK_USE_OPENGL "Enable OpenGL rendering backend" OFF)
 
+# 跨包 C ABI / SDK 嵌入面（include/kwik/ 四头：c_bridge / kwikui_exports /
+# bytecode_module / app_js）——被多包实现单元与 tools、SDK 消费者共用，
+# 不归属单一包；包私有头已随包（element/src/svg_decoder.h、ext/g3d/impl/g3d_gltf.h）
 include_directories(include)
 
-# 包含模块配置
-include(cmake/modules/Utils.cmake)
-include(cmake/modules/Core.cmake)
-include(cmake/modules/Element.cmake)
-include(cmake/modules/Platform.cmake)
-include(cmake/modules/Render.cmake)
-include(cmake/modules/Engine.cmake)
-include(cmake/modules/Bridge.cmake)
-include(cmake/modules/Event.cmake)
-include(cmake/modules/App.cmake)
-include(cmake/modules/Bytecode.cmake)
-include(cmake/modules/TernMath.cmake)
-include(cmake/modules/Extension.cmake)
+# ── 第一方包（目录即 target）────────────────────────────────
+# 全部 target 声明在 packages/<name>/CMakeLists.txt（模块接口在包根、实现在
+# src/、安装规则随包）；此处一行挂载，创建序见 packages/CMakeLists.txt。
+add_subdirectory(packages)
+# 消费侧 JS 字节码函数（kwik_js）——随 SDK 安装给独立工程用（examples/external 式）
+include(cmake/Bytecode.cmake)
 
 # 构建选项
 option(KWIK_BUILD_TESTS "Build tests" OFF)
@@ -246,16 +242,17 @@ configure_package_config_file(
     ${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfig.cmake
     INSTALL_DESTINATION share/cmake/kwik-ui
 )
-# 版本文件：find_package(kwik-ui 0.2.5) 可用；版本号随 CHANGELOG 同步
+# 版本文件：find_package(kwik-ui <版>) 版本门；单一事实源 = project(VERSION)，
+# 随 CHANGELOG 顶部版本演进，此处不得写死字面量
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfigVersion.cmake
-    VERSION 0.2.5
+    VERSION ${PROJECT_VERSION}
     COMPATIBILITY SameMajorVersion
 )
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfigVersion.cmake
-    cmake/modules/Bytecode.cmake
+    cmake/Bytecode.cmake
     DESTINATION share/cmake/kwik-ui
 )
 install(FILES

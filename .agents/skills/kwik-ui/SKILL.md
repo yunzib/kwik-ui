@@ -12,7 +12,7 @@ compatibility: opencode
 - 给出更改方案前必须先读取当前文件，以最新状态来分析，不允许基于过时文件给出方案
 - 方案必须依赖最新文件装填，标记详细行和文件名信息
 - 给出更新或实施方案必须局部完整
-- 实施方案中每处改动必须标注 **文件 + 大概行号**（如 `src/bridge/props_parser.cpp:121-135`），
+- 实施方案中每处改动必须标注 **文件 + 大概行号**（如 `packages/bridge/src/props_parser.cpp:121-135`），
   不允许只给文件名；行号以执行前 grep/read 确认的最新文件状态为准
 - 新增代码需要有注释，变更代码注释变更也要给出更新
 
@@ -20,7 +20,7 @@ compatibility: opencode
 
 - 基于 C++26 模块 + QuickJS + Vulkan 的声明式 UI 框架。
 - JS 描述组件树 → 解析为 C++ View 树 → 布局 → 录制绘制命令 → GPU 渲染。
-- 内置组件 + 可插拔扩展组件（extensions/，Video/G3D）双轨。
+- 内置组件 + 可插拔扩展组件（packages/ext/，Video/G3D）双轨。
 
 ## 代码原则
 - 简单: 只实现核心功能，保持代码简洁易懂
@@ -52,7 +52,7 @@ compatibility: opencode
 - 注册表：`registerElementType(t,name)` 内置规范名 / `registerElementTypeAlias(alias,t)` JS 别名
   （"Root"→RootView、"Flex"→FlexLayout 等）/ `registerExtensionType(name)` 扩展（幂等，同名同 id）
 - 查询：`to_string(ElementType)`（原 to_string）/ `elementTypeFromString(string)`（原 elementTypeFromString）
-- 位置：modules/element/element_type.cppm + src/element/element_type.cpp（静态初始构造注册）
+- 位置：packages/element/element_type.cppm + packages/element/src/element_type.cpp（静态初始构造注册）
 - **内置组件 type() 仍返回编译期常量 `ElementType::Xxx`**（零改动）；
   **扩展组件 type() 返回 `registerExtensionType("Xxx")`**
 
@@ -62,7 +62,7 @@ compatibility: opencode
   jsFactoryName+jsFactoryFn+jsFactoryArgc
 - `ElementRegistry`（单例）：registerElement / find(typeName) / specs()
 - `TypeCreator = std::function<std::unique_ptr<View>(const JSValueRef&)>`
-- 位置：modules/bridge/element_spec.cppm + src/bridge/element_spec.cpp
+- 位置：packages/bridge/element_spec.cppm + packages/bridge/src/element_spec.cpp
 - element_parser.cppm 经 `export import kwik.bridge.element_spec` 重导出上述类型
 
 ### 扩展注册入口 — ElementParser::registerExtension
@@ -73,7 +73,7 @@ compatibility: opencode
 ## 主循环（KwikRuntime 多树架构，2026-09-25 起）
 - Application = 进程级骨架（主循环 + 帧率统计 + ThreadPool/虚拟键盘注入器）
   + KwikRuntime 集合；一个窗口一棵 UI 树一个 KwikRuntime
-  （渲染线程/JS 上下文/树/层树/动画引擎各自独立，见 src/app/kwik_runtime.cpp 头注释）。
+  （渲染线程/JS 上下文/树/层树/动画引擎各自独立，见 packages/app/src/kwik_runtime.cpp 头注释）。
 - 主循环每帧逐 runtime 调 `KwikRuntime::tick()`（kwik_runtime.cpp:208），
   返回 true=本帧渲染了（调用方勿休眠）/false=静止可短休眠：
   1. Channel::flush（C++→JS dispatch + 帧合并 + 定时器）
@@ -85,7 +85,7 @@ compatibility: opencode
   7. needsRedraw / hasDirtySubtree → renderFrame()（保留式清单路径）
 
 ## 扩展组件 (插件) 机制 — 与内置组件平级
-- 目录：extensions/<name>/interface/*.cppm + impl/*.cpp（独立库 kwik_ext_<name>）
+- 目录：packages/ext/<name>/interface/*.cppm + impl/*.cpp（独立库 kwik_ext_<name>）
 - 模块命名：kwik.ext.<name>（如 kwik.ext.video / kwik.ext.g3d）
 - 构建开关：Extension.cmake 中 `option(KWIK_ENABLE_<NAME>)`；关闭时完全不构建/拉取第三方
   （如 G3D 的 fastgltf add_subdirectory 只在开关内）
@@ -106,7 +106,7 @@ compatibility: opencode
 
 ## 渲染后端（Vulkan，清单 §四 收口后）
 
-- 分层：RenderBackend 抽象（modules/render/backend.cppm）→ VulkanBackend
+- 分层：RenderBackend 抽象（packages/render/backend.cppm）→ VulkanBackend
   聚合层（纯委托）→ VulkanContext（设备/swapchain/持久画布/主 pass）
   + 6 子渲染器（rect/glyph/image/triangle/mesh/backdrop）+ ClipManager。
 - 后端选择集中在 backend_factory（createBackend(BackendType)），render_thread
@@ -158,20 +158,20 @@ compatibility: opencode
 - Tabs selectedIndex / StackIndex index 等只经 getProp/setProp，不需要 State。
 
 ## 关键文件索引
-- 属性结构:   modules/core/props.cppm (所有组件 ViewProps/专有 Props 集中定义)
-- 绑定接口:   modules/core/binding.cppm (StateBinding 抽象, element 层可见)
-- 类型注册:   modules/element/element_type.cppm + src/element/element_type.cpp
-- 插件契约:   modules/bridge/element_spec.cppm + src/bridge/element_spec.cpp
-- 解析注册:   modules/bridge/element_parser.cppm + src/bridge/element_parser.cpp
+- 属性结构:   packages/core/props.cppm (所有组件 ViewProps/专有 Props 集中定义)
+- 绑定接口:   packages/core/binding.cppm (StateBinding 抽象, element 层可见)
+- 类型注册:   packages/element/element_type.cppm + packages/element/src/element_type.cpp
+- 插件契约:   packages/bridge/element_spec.cppm + packages/bridge/src/element_spec.cpp
+- 解析注册:   packages/bridge/element_parser.cppm + packages/bridge/src/element_parser.cpp
              (registerType / registerExtension / reconcile / canonicalTypeName)
-- 事件适配:   src/bridge/event_adapter.cpp (attachJsHandlers, JS 事件契约分派)
-- JS 工厂:    src/bridge/bindings.cpp + modules/bridge/bindings.cppm
+- 事件适配:   packages/bridge/src/event_adapter.cpp (attachJsHandlers, JS 事件契约分派)
+- JS 工厂:    packages/bridge/src/bindings.cpp + packages/bridge/bindings.cppm
              (register_kwikui_module / makeElementHelper / registerG2DElement)
-- 属性解析:   modules/bridge/props_parser.cppm + src/bridge/props_parser.cpp
-- 扩展目录:   extensions/video + extensions/g3d（可插拔扩展模板）
-- G2D 内置桥: modules/element/g2d.cppm + src/element/g2d.cpp（元素）,
-             modules/bridge/g2d.cppm + src/bridge/g2d.cpp（registerG2DElement）
-- CMake:      cmake/modules/Element.cmake（内置）/ Bridge.cmake / Extension.cmake（扩展）
+- 属性解析:   packages/bridge/props_parser.cppm + packages/bridge/src/props_parser.cpp
+- 扩展目录:   packages/ext/video + packages/ext/g3d（可插拔扩展模板）
+- G2D 内置桥: packages/element/g2d.cppm + packages/element/src/g2d.cpp（元素）,
+             packages/bridge/g2d.cppm + packages/bridge/src/g2d.cpp（registerG2DElement）
+- CMake:      packages/*/CMakeLists.txt（目录即 target：内置与扩展同构，扩展在 packages/ext/）
 - SDK 消费:   安装树默认落构建树（build/install、build-release/install）；
              编译档入口 KWIK_BUILD_TYPE（preset：gcc=Debug 树 / gcc-release=
              Release 树），单配置生成器 --build 不带 --config；外部工程
@@ -180,12 +180,12 @@ compatibility: opencode
              examples/serial-assistant 为本地验证工程，gitignore 不入库）
 - 测试入口:   test/example.cpp（registerVideoElement/registerG3DElement + resolveDemo）
 - 独立示例:   examples/external
-- 数据源:     modules/element/table_data_source.cppm（抽象）+ src/bridge/js_table_data_source.cpp
-- 平台窗口:   modules/platform/window_*.cppm（win32 / wayland / drm / fbdev / android）+ window_factory
-- 渲染后端:   modules/render/backend.cppm（抽象）+ backend_factory.cppm（选择工厂）
-             modules/render/vulkan/（context / pipeline_factory / 6 渲染器 / clip_manager）
-             src/render/render_thread.cpp（回放调度）
-- 运行时:     modules/app/kwik_runtime.cppm + src/app/kwik_runtime.cpp（一窗一树）
+- 数据源:     packages/element/table_data_source.cppm（抽象）+ packages/bridge/src/js_table_data_source.cpp
+- 平台窗口:   packages/platform/window_*.cppm（win32 / wayland / drm / fbdev / android）+ window_factory
+- 渲染后端:   packages/render/backend.cppm（抽象）+ backend_factory.cppm（选择工厂）
+             packages/render/vulkan/（context / pipeline_factory / 6 渲染器 / clip_manager）
+             packages/render/src/render_thread.cpp（回放调度）
+- 运行时:     packages/app/kwik_runtime.cppm + packages/app/src/kwik_runtime.cpp（一窗一树）
 - 任务清单:   docs/当前优化任务清单.md（v0.1 冲刺单一任务清单，按紧急度
              T0-T4 排序）
              docs/CHANGELOG.md（每批次改动记录）
@@ -193,29 +193,30 @@ compatibility: opencode
 ## 新增组件检查清单
 
 ### A. 内置组件（view.cppm 枚举 + registerType 路径）
-1. 在 modules/core/props.cppm 定义专有 Props 结构体（POD，带默认值）
-2. 创建 modules/element/xxx.cppm (export module kwik.element.xxx)
-3. 创建 src/element/xxx.cpp (实现，继承 View)；在 Element.cmake 的 PUBLIC/PRIVATE 两处登记
-4. 在 modules/bridge/props_parser.cppm 声明 parseXxxProps，src/bridge/props_parser.cpp 实现——
+1. 在 packages/core/props.cppm 定义专有 Props 结构体（POD，带默认值）
+2. 创建 packages/element/xxx.cppm (export module kwik.element.xxx)
+3. 创建 packages/element/src/xxx.cpp (实现，继承 View)；在 Element.cmake 的 PUBLIC/PRIVATE 两处登记
+4. 在 packages/bridge/props_parser.cppm 声明 parseXxxProps，packages/bridge/src/props_parser.cpp 实现——
    反射桥口径：专有 Props 为 POD（成员名 ≡ JS 属性名），函数体一行
    `parseStructProps(ex, result)`（kwik.bridge.props_reflect，自动继承
    类型分派/绑定检测/@token/NaN 拒绝）；真语义成员（如百分比三路）在
    PropsTraits<P>::overrides 列名跳过反射、交手写片段
-5. src/bridge/bindings.cpp 添加 js_xxx 工厂 + 注册到 ui_exports[]，并在 bindings.cppm 声明
-6. src/bridge/element_parser.cpp 的 InitBuiltinTypes 调 registerType(name, creator)+applyBindings
+5. packages/bridge/src/bindings.cpp 添加 js_xxx 工厂 + 注册到 ui_exports[]，并在 bindings.cppm 声明
+6. packages/bridge/src/element_parser.cpp 的 InitBuiltinTypes 调 registerType(name, creator)+applyBindings
 7. element_type.cppm 加枚举值 + element_type.cpp registerElementType（含 to_string/别名）
 8. 需要 JS 回调 → 实现 fireChange()（引擎中立），再在 event_adapter.cpp makeChangeEvent 按类型补形状
 9. 需要 ref 双向绑定（State 增量）→ 覆写 setPropertyTyped（std::get_if 提取 + markDirty，
    text 类字段还需 layoutResult_/textResult_.reset()）+ 字段提 public + reconcileNode 补 switch
 
 ### B. 扩展组件（插件，推荐 Video/G3D 模板）
-1. 建 extensions/<name>/interface/<name>.cppm（export module kwik.ext.<name>）
+1. 建 packages/ext/<name>/interface/<name>.cppm（export module kwik.ext.<name>）
    + impl/<name>.cpp + impl/bindings.cpp
 2. 类 type() 覆写返回 `registerExtensionType("Xxx")`
 3. interface 末尾导出 `register<Name>Element()`
 4. bindings.cpp：js_<name> 工厂（makeElementHelper + 方法绑定 + 事件），
    register<Name>Element() 组装 ElementSpec → ElementParser::registerExtension
-5. Extension.cmake 加 `option(KWIK_ENABLE_<NAME>)` + kwik_ext_<name> 库（含第三方依赖）
+5. 建 packages/ext/<name>/CMakeLists.txt：option 守卫（OFF → return()）+ kwik_ext_<name> 库 + install，
+   并在 packages/ext/CMakeLists.txt 注册一行 add_subdirectory(<name>)（含第三方依赖）
 6. CMakeLists kwik INTERFACE 链接 kwik_ext_<name>
 7. main()（test/example.cpp）import kwik.ext.<name> + 构造前调 register<Name>Element()
 8. reconcile 复用：ElementSpec.reconcileProps 重解析专有属性

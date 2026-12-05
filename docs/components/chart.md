@@ -9,7 +9,7 @@ docsite: chart（四节：饼图/环形图 / 柱状图 / 折线图 / 纯视觉�
 饼图 / 环形图 / 柱状图 / 折线图组件，数据经 `series` 传入。支持入场动画（smoothstep 缓动）、
 顶部/底部图例、水平网格线 + y 轴数值刻度、数据标签与 x 轴分类标签。
 
-> 组件位置：可选扩展 `extensions/chart/`（模块 `kwik.ext.chart`，CMake 目标
+> 组件位置：可选扩展 `packages/ext/chart/`（模块 `kwik.ext.chart`，CMake 目标
 > `kwik_ext_chart`，`KWIK_ENABLE_CHART=OFF` 可整体裁剪）。JS 工厂与用法与内置组件一致。
 
 ## 专有属性

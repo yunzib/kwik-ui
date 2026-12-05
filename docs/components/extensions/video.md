@@ -134,7 +134,7 @@ Video({ src: '../../test/assets/sample.mp4', width: 640, height: 360,
 | `seek(t)` | 跳转到第 t 秒 |
 
 方法定位机制：按元素的 `props.id` 从树中 `findById` 找到 C++ Video 对象
-（`extensions/video/impl/bindings.cpp`）；**元素需要有 id**——未显式给出时
+（`packages/ext/video/impl/bindings.cpp`）；**元素需要有 id**——未显式给出时
 JS 工厂自动生成 `__video_N` 占位 id，但它每次渲染都会变化，需要调用方法
 或参与重排的 Video 建议显式给 id。
 
@@ -153,7 +153,7 @@ JS 工厂自动生成 `__video_N` 占位 id，但它每次渲染都会变化，�
   setLoop / setMuted / stream() / currentTime / duration / isPaused` +
   `onEvent` 槽；实现把解码帧写进私有 VideoStream（与流模式同一条显示通路）。
   经 `registerMediaPlayerFactory` 注入；首次使用时按需创建（流模式不创建）
-- **随库实现**：FFmpeg（本地文件；`extensions/video/impl/ffmpeg/player.cpp`）
+- **随库实现**：FFmpeg（本地文件；`packages/ext/video/impl/ffmpeg/player.cpp`）
   与 Null 播放器（静态帧兜底）
 - **事件**：通用指针事件（onClick 等）+ 媒体事件（见「文件播放」六事件）
 
@@ -166,7 +166,7 @@ JS 工厂自动生成 `__video_N` 占位 id，但它每次渲染都会变化，�
   （对照 `test/example.cpp` main 内注册处注释）
 - 构建开关：`KWIK_ENABLE_VIDEO`（默认 ON，关闭则不构建扩展）、
   `KWIK_VIDEO_FFMPEG`（默认 ON，关闭则回退 Null 播放器）——
-  `cmake/modules/Extension.cmake`
+  `packages/ext/video/CMakeLists.txt`（packages/ext/ 专区注册）
 - demo：`test/ui/video_media.js`（`example.exe video_media`，FFmpeg 文件
   播放）；`test/ui/video_stream.js`（`example.exe video_stream`，流模式，
   C++ 合成生产者在 `test/example.cpp` 的 VideoStreamDemo）；
@@ -175,7 +175,7 @@ JS 工厂自动生成 `__video_N` 占位 id，但它每次渲染都会变化，�
 
 ## 关联
 
-- 与 G3D 同为扩展（插件机制）组件，不属于内置核心（本文档位于 extensions/
+- 与 G3D 同为扩展（插件机制）组件，不属于内置核心（本文档位于 docs/components/extensions/
   目录）：[G3D — 3D 绘制组件](g3d.md)
 - 通用属性与数据类型格式：[View 篇（通用属性完备实例）](../view.md)
 - JS↔C++ 通信机制：[4. Channel](../../4.%20Channel.md)
