@@ -151,6 +151,11 @@ compatibility: opencode
   `KWIK_CXX17_TESTS`（仓内测试 target，消费侧 OFF）。
 - **deferred ext 边界**：video(FFmpeg)/g3d(fastgltf C++23) 三方链未入
   cxx17 构建；chart/gauge 纯第一方已双模式。cxx17 smoke 白名单排除 4 demo。
+- **Clang（llvm-mingw，libc++）cxx17 口径**：快照线可用（ctest 5/5 +
+  smoke 40/40）；三方 simdjson 需 `<iterator>` 补丁（patches/simdjson/，
+  vendor_update --3way 可重放）；cxx26 模块线等 Clang 反射支持后恢复。
+  注意运行期 libc++.dll 与编译器同源（PATH 上多工具链混装会加载错版
+  DLL 报"无法定位程序输入点"）。
 - 一键门禁 `python scripts/kwik_gate17.py`（快照新鲜度/双 std build+ctest/
   双 smoke offscreen/install diff——HEAD 基线 worktree 校验 cxx26 SDK 面
   零破坏）；集成与 API 差异表见 docs/双模式构建与集成指南.md。

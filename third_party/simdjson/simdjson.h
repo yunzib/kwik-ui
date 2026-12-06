@@ -179,6 +179,8 @@
 #include <cfloat>
 #include <cassert>
 #include <climits>
+// libc++（llvm-mingw）不间接带入 <iterator>——std::inserter 使用点需显式 include
+#include <iterator>
 #ifndef _WIN32
 // strcasecmp, strncasecmp
 #include <strings.h>
