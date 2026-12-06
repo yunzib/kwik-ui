@@ -1,5 +1,47 @@
 # 更新日志
 
+# 0.5.0 — 2026-12-06
+### 新增（Android：NativeActivity 壳 + cxx17 快照线）
+- **窗口壳 `PlatformWindowAndroid`**：`android_native_app_glue` 生命周期桥
+  （INIT/TERM_WINDOW → surface 就绪/失效、焦点转发）、AInputQueue 触摸/按键
+  翻译为框架 `RawEvent`、`ANativeWindow_setBuffersGeometry` 设全尺寸（规避
+  glue 默认半分辨率导致 swapchain 减半、画面占屏 1/4）。线程口径：框架主
+  线程 = glue 的 `android_main` 线程，渲染线程归框架自有，ANativeWindow
+  引用计数跨线程安全。
+- **逻辑像素（dp）口径**：`GetSize`/`GetScreenWorkArea` 返回物理÷density
+  （411×914 @ 1080×2400、density 2.625），`GetDpiScale` = density/160，
+  runtime renderScale 的 Android 臂同源——应用布局按 dp 编写，与桌面
+  px=逻辑像素模型一致。
+- **系统返回统一事件链**：AKEYCODE_BACK（返回键/全面屏侧滑手势合成）→
+  `RawEvent::WindowBack` → 分发根 LayerStack 转发 base 树根 →
+  `View::onEvent` 码 30 → `onBack` 槽（唯一落点 = Root）；未消费（JS 返回
+  false）经 EventRouter 钩子调 `CloseWindow()` → `ANativeActivity_finish`，
+  关 Activity 回桌面。
+- **空闲主循环防 ANR**：glue 输入/命令不接入 run() 的 fd poll 集——
+  `BeginBlockingPoll` 返回“无 fd + 不持读权”，无 fd 窗口平台空闲帧钳 4ms
+  轮询（改前 poll 无限阻塞：MotionEvent 不 finish → ANR、渲染同步饿死，
+  实测 FPS 0.4）。
+- **Vulkan / 字体 / 日志 Android 臂**：surface 走 ANativeWindow + 系统
+  libvulkan（无第三方 loader；Vulkan 1.1 入口经 vkGetInstanceProcAddr，
+  host memory import 关闭）；系统字体 `/system/fonts`（NotoSansCJK 中文
+  回退）；日志经 `__android_log_print`（tag=kwik，剥 ANSI 色码）。
+- **JS 字节码嵌入 Android**：`kwik_js()` → 宿主 `compile_js_bundle` →
+  注册源链入 so，Release 态单 so 零文件依赖；glue 源随 SHARED target 编入
+  （`ANativeActivity_onCreate` 是系统 dlsym 入口、无内部引用，进静态库
+  不被拉取会致 UnsatisfiedLinkError）。
+- **应用模板 `examples/external-android/`**：NativeActivity manifest
+  （hasCode=false + lib_name）、CMakeLists 源级集成、`build_apk.py`
+  （aapt2 compile/link → 塞 so → zipalign → apksigner → adb install）、
+  自适应启动图标（纯 XML）、微信风格小屏示例（四 tab / 会话页 / 输入发送 /
+  系统返回）。
+- **文档**：新立 `docs/Android开发指南.md`（环境安装 / SDK 编译 / 应用
+  搭建 / 应用编写 / 调试 / 已知边界）；README 中英双版与 SKILL 增补
+  Android 构建部署与调试要点。
+- **构建**：`KwikCxx17Packages.cmake` 增 ANDROID 分支（glue include 经
+  gen_deps 下发、platform 链接 `android`/`log`、render 链接系统 `vulkan`、
+  桌面 demo 集跳过）；libc++ 无浮点 `std::from_chars`，easing 数值解析改
+  `strtof`。
+
 # 0.4.0 — 2026-12-06
 ### 新增（同仓双构建：cxx26 主线 + cxx17 兼容线）
 - **`KWIK_BUILD_STD` 双构建开关**（cxx26 | cxx17）：一份源两种交付。cxx26

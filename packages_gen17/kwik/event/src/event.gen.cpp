@@ -45,6 +45,7 @@ int dispatchEventTypeToCode(DispatchEvent::Type t) {
     case DispatchEvent::Type::WindowPaint: return 27;
     case DispatchEvent::Type::ContextMenu: return 28;    // 右键上下文菜单（与 ViewEventHandlers 槽位同源）
     case DispatchEvent::Type::WindowStateChanged: return 29;    // 窗口状态翻转（最大化/还原/最小化）
+    case DispatchEvent::Type::WindowBack: return 30;            // 系统返回（Android 侧滑/BACK 合成；根声明消费）
     // Pinch/Rotate 暂未分配给 JS 回调
     default: return -1;
     }
@@ -764,6 +765,13 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
         }
         case RawEvent::Action::WindowFocusIn:
             break;    // 预留：恢复前台焦点态无需变更
+        case RawEvent::Action::WindowBack:
+            // 系统返回（Android 侧滑/BACK 合成）——根直投（同 StateChanged
+            // 口径），JS 根声明 onBack 消费；无消费者 → 壳端走系统默认行为
+            winEvt.type = DispatchEvent::Type::WindowBack;
+            winEvt.presetTarget = rootTarget_;
+            emitWin = true;
+            break;
         default: return;    // 未知窗口事件, 跳过
         }
         if (emitWin) events.push_back(winEvt);
@@ -775,13 +783,21 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
     focusManager_.process(events);
 
     // ⑤ 分发
+    bool sawBack = false;
+    bool backConsumed = false;
     for (auto &evt : events) {
         if (evt.propagationStopped) continue;
         // L4：presetTarget 已销毁（LazyList 出窗行等）→ 事件整体丢弃，
         // 不再派发到悬空指针
         if (evt.presetTarget && !TargetLiveness::instance().isAlive(evt.presetTarget)) continue;
-        dispatcher_.dispatch(rootTarget_, evt);
+        bool consumed = dispatcher_.dispatch(rootTarget_, evt);
+        if (evt.type == DispatchEvent::Type::WindowBack) {
+            sawBack = true;
+            backConsumed = consumed;
+        }
     }
+    // 系统返回未被树消费 → 平台默认行为（Android 关 Activity 回桌面）
+    if (sawBack && !backConsumed && backUnconsumed_) backUnconsumed_();
 }
 
 void EventRouter::feedWindowResize(int width, int height) {

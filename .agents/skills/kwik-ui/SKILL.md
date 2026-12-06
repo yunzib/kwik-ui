@@ -160,6 +160,46 @@ compatibility: opencode
   双 smoke offscreen/install diff——HEAD 基线 worktree 校验 cxx26 SDK 面
   零破坏）；集成与 API 差异表见 docs/双模式构建与集成指南.md。
 
+## Android（cxx17 快照线，用户手册见 docs/Android开发指南.md）
+
+- **形态**：NativeActivity + `android_native_app_glue` 壳（
+  `packages/platform/window_android.cpp`：attach/onAppCmd/onInputEvent 桥）
+  + 系统 Vulkan（`-lvulkan`，无第三方 loader）+ JS 字节码嵌入单个
+  `libkwik-android.so`（`kwik_js()`，Release=嵌入态）。
+- **构建两棵树**：框架自检树 = 仓根 `build-android`（12 静态库 + 5 个
+  arm64 测试 ELF，ctest 不适用）；应用树 = `examples/external-android/build-android`
+  （产 so）。configure 一律显式传 NDK 工具链 + `KWIK_BUILD_STD=cxx17` +
+  `ANDROID_ABI=arm64-v8a` + `ANDROID_PLATFORM=android-26`。
+- **glue 源必须在 SHARED target**：`ANativeActivity_onCreate` 是系统
+  dlsym 入口、无内部引用——进静态库不会被拉取，加载即
+  UnsatisfiedLinkError。
+- **dp 口径**：`GetSize`/`GetScreenWorkArea` 返回物理÷density；
+  `GetDpiScale` = density/160；runtime renderScale 的 Android 臂同源
+  （411×914 @ 1080×2400、density 2.625）。
+- **主循环 ANR 红线**：glue 输入/命令不接入 run() 的 fd poll 集——
+  `BeginBlockingPoll` 返回 -1 且 `readHeld=false`，让空闲帧走 4ms 轮询钳。
+  改回阻塞会复现 MotionEvent 不 finish → ANR。
+- **系统返回链**：AKEYCODE_BACK UP → `RawEvent::WindowBack` → 分发根
+  LayerStack 转发 base_ 树根（`LayerStack::onEvent`）→ `View::onEvent`
+  码 30 → `onBack` 槽（唯一落点 = Root）。未消费（JS 返回 false）→
+  EventRouter 的 backUnconsumed 钩子 → `CloseWindow()` →
+  `ANativeActivity_finish` → APP_CMD_DESTROY → WindowClose 收口。
+  DOWN 吞、UP 产事件，不透传键盘管线。
+- **surface 全尺寸**：INIT_WINDOW 时 `ANativeWindow_setBuffersGeometry`
+  设全尺寸（glue 默认半分辨率，swapchain 会减半成 1/4 屏）。
+- **字体**：`createRuntime({ fontDirs: {"/system/fonts"} })`；缺省
+  NotoSansCJK-Regular.ttc。
+- **图标**：`res/mipmap-anydpi-v26/ic_launcher.xml` 自适应图标（纯 XML），
+  `build_apk.py` 先 `aapt2 compile --dir res` 再 link。
+- **JS 小屏布局红线**：Flex 交叉轴默认不拉伸（搜索条/表头显式 width）；
+  ScrollView 子级是画布语义（套 column Flex + 显式宽）；无高度占位 View
+  在无界高容器里会被量成无限高（把自己消息气泡推出视口）。
+- **libc++**：NDK 无浮点 `std::from_chars`（用 strtof）；Vulkan 1.1 入口
+  不静态导出（hostImport 在 Android 关闭）。
+- **真机调试**：`adb logcat -s kwik` / `exec-out screencap` /
+  `shell screenrecord`；Git Bash 传 `/sdcard/...` 需
+  `MSYS_NO_PATHCONV=1`，否则被改写成 C 盘路径。
+
 ## 验证门禁（提交前必跑，见 docs/当前优化任务清单.md §七）
 
 1. `cmake --build build -j`——零新增警告

@@ -8,6 +8,10 @@
 #if defined(_WIN32)
 #include <Windows.h>
 #include <vulkan/vulkan_win32.h>
+#elif defined(__ANDROID__)
+// Android 原生呈现：nativeHandle = ANativeWindow*（glue INIT_WINDOW 时下发）
+#include <vulkan/vulkan_android.h>
+#include <android/native_window.h>
 #elif defined(__linux__)
 // Wayland 原生呈现：nativeHandle = wl_surface*，display 经 wl_surface_get_display 取回
 #include <vulkan/vulkan_wayland.h>
@@ -130,8 +134,9 @@ bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int
         shutdown();
         return false;
     }
-    Log::info("[startup] ctx.createSwapchain = {} ms",
-              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t3).count());
+    Log::info("[startup] ctx.createSwapchain = {} ms (extent {}x{})",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t3).count(),
+              swapchainExtent_.width, swapchainExtent_.height);
 
     auto t4 = std::chrono::steady_clock::now();
     if (!createRenderPass()) {
@@ -307,6 +312,9 @@ bool VulkanContext::createInstance(void *nativeHandle) {
     std::vector<const char *> ext = {VK_KHR_SURFACE_EXTENSION_NAME};
 #if defined(_WIN32)
     ext.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
+#elif defined(__ANDROID__)
+    // Android 7.0+ 系统自带 libvulkan.so（NDK 直接链接，无 loader 库）
+    ext.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
 #elif defined(__linux__)
     ext.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
 #endif
@@ -372,6 +380,18 @@ bool VulkanContext::createInstance(void *nativeHandle) {
         vkInstance_ = VK_NULL_HANDLE;
         return false;
     }
+#elif defined(__ANDROID__)
+    // Android 原生：nativeHandle 即 ANativeWindow*（窗口壳经
+    // GetNativeHandle 下发，glue 的 APP_CMD_INIT_WINDOW 时取得）
+    auto *anWindow = static_cast<ANativeWindow *>(nativeHandle);
+    if (!anWindow) return false;
+    VkAndroidSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+    si.window = anWindow;
+    if (vkCreateAndroidSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
+        vkDestroyInstance(vkInstance_, nullptr);
+        vkInstance_ = VK_NULL_HANDLE;
+        return false;
+    }
 #elif defined(__linux__)
     // Wayland 原生：nativeHandle 即 wl_surface*；wl_display 由 surface 反查，
     // 与窗口后端同一连接（合成器要求 surface 与 display 同源）
@@ -426,6 +446,11 @@ bool VulkanContext::createLogicalDevice() {
     //    KWIK_VK_NO_HOST_IMPORT=1 强制关（回退 memcpy 路径，A/B 对比与兜底）。
     //    依赖 VK_KHR_external_memory（1.1 核心，实例 API 1.1 满足）──
     bool hostImport = false;
+#if defined(__ANDROID__)
+    // Android 首版无 video（zero-copy host memory import 的唯一消费方），
+    // 且 1.1 实例入口（Properties2/ExternalBufferProperties）系统库不静态
+    // 导出需经 ProcAddr 解析——直接关闭，走普通上传路径
+#else
     {
         const char *off = std::getenv("KWIK_VK_NO_HOST_IMPORT");
         std::uint32_t n = 0;
@@ -446,6 +471,7 @@ bool VulkanContext::createLogicalDevice() {
                 hostImport = false;
         }
     }
+#endif
     if (hostImport) exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
 
     // 启用 dualSrcBlend: LCD 子像素文字需要每通道独立混合因子
@@ -462,6 +488,7 @@ bool VulkanContext::createLogicalDevice() {
     di.pEnabledFeatures = &enabled;
     if (vkCreateDevice(vkPhysicalDevice_, &di, nullptr, &vkDevice_) != VK_SUCCESS) return false;
 
+#if !defined(__ANDROID__)
     if (hostImport) {
         getHostPointerProps_ = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
             vkGetDeviceProcAddr(vkDevice_, "vkGetMemoryHostPointerPropertiesEXT"));
@@ -473,6 +500,7 @@ bool VulkanContext::createLogicalDevice() {
         hostImportAlignment_ = hp.minImportedHostPointerAlignment;
         if (!getHostPointerProps_ || hostImportAlignment_ == 0) getHostPointerProps_ = nullptr;
     }
+#endif
     Log::info("[startup] host memory import (zero-copy video) = {}{}", getHostPointerProps_ ? "on" : "off",
               getHostPointerProps_ ? kwik::format(", align {}", hostImportAlignment_) : std::string());
     return true;

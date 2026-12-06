@@ -22,20 +22,30 @@ EasingConfig parseEasing(const std::string &desc) {
     else if (kwik::starts_with(desc, "spring(")) {
         cfg.type = EasingConfig::Spring;
         // "spring(100,10)" → stiffness=100, damping=10
+        // libc++（NDK r27）对浮点 from_chars = delete（libstdc++ 有实现，故
+        // mingw 两树未暴露）——按 typedToFloat 先例走 strtof，全量消耗才算
+        // 成功（语义对齐原 from_chars+ec 检查）
         auto start = desc.find('(') + 1;
         auto comma = desc.find(',', start);
-        if (comma != std::string::npos) {
-            auto [p, ec1] = std::from_chars(desc.data() + start, desc.data() + comma, cfg.stiffness);
-            auto end = desc.find(')', comma);
-            if (end != std::string::npos) {
-                auto [p2, ec2] = std::from_chars(desc.data() + comma + 1, desc.data() + end, cfg.damping);
-                if (ec1 != std::errc{} || ec2 != std::errc{}) {
-                    Log::warn("[easing] 解析 spring 参数失败: {}", desc);
-                    cfg.type = EasingConfig::Ease;   // 解析失败回退到 ease
-                    cfg.stiffness = 100.0f;
-                    cfg.damping = 10.0f;
-                }
+        auto end = comma == std::string::npos ? std::string::npos : desc.find(')', comma);
+        if (comma != std::string::npos && end != std::string::npos) {
+            std::string s1 = desc.substr(start, comma - start);
+            std::string s2 = desc.substr(comma + 1, end - comma - 1);
+            char *e1 = nullptr;
+            char *e2 = nullptr;
+            cfg.stiffness = std::strtof(s1.c_str(), &e1);
+            cfg.damping = std::strtof(s2.c_str(), &e2);
+            if (e1 == s1.c_str() || *e1 != '\0' || e2 == s2.c_str() || *e2 != '\0') {
+                Log::warn("[easing] 解析 spring 参数失败: {}", desc);
+                cfg.type = EasingConfig::Ease;   // 解析失败回退到 ease
+                cfg.stiffness = 100.0f;
+                cfg.damping = 10.0f;
             }
+        } else {
+            Log::warn("[easing] 解析 spring 参数失败: {}", desc);
+            cfg.type = EasingConfig::Ease;
+            cfg.stiffness = 100.0f;
+            cfg.damping = 10.0f;
         }
     }
     // 否则保持默认 cfg.type = Ease

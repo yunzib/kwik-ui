@@ -83,6 +83,9 @@ int Application::run() {
     // ③ 各运行时窗口的事件回调：生命周期事件特殊处理，其余进本树路由
     for (auto &rt : runtimes_) {
         KwikRuntime *rtPtr = rt.get();
+        // 系统返回未被树消费 → 平台默认返回（Android 关 Activity 回桌面；
+        // 其余平台等价点关闭按钮，走各自 CloseWindow 生命周期）
+        rtPtr->eventRouter().setBackUnconsumedHandler([rtPtr]() { rtPtr->window().CloseWindow(); });
         rt->window().SetRawEventCallback([this, rtPtr](const RawEvent &rawEvent) {
             if (rawEvent.device == RawEvent::Device::Window) {
                 if (rawEvent.action == RawEvent::Action::WindowClose) {
@@ -132,11 +135,13 @@ int Application::run() {
         std::vector<pollfd> fds;
         std::vector<PlatformWindow *> fdWindows;    // 与 fds 一一对应（唤醒 fd 项为 nullptr）
         fds.reserve(runtimes_.size() + 1);
+        bool anyFdWindow = false;   // 存在 fd 型窗口（Wayland）才允许 idle 无限阻塞
         bool allReadHeld = true;    // 全部窗口持 Wayland 读权才允许无限阻塞
         for (auto &rt : runtimes_) {
             bool readHeld = false;
             const int fd = rt->window().BeginBlockingPoll(&readHeld);
             if (fd >= 0) {
+                anyFdWindow = true;
                 fds.push_back({fd, POLLIN, 0});
                 fdWindows.push_back(&rt->window());
                 if (!readHeld) allReadHeld = false;
@@ -169,7 +174,13 @@ int Application::run() {
             // ① 有窗口未持读权：渲染线程（Vulkan WSI）正在读同一连接，读到
             //    的主队列事件可能滞留而 fd 不再可读——本次不得无限阻塞
             // ② 冒烟模式按帧计数退出：空闲阻塞会让 totalFrames 停滞，封顶 4ms
-            if ((timeout < 0 || timeout > 4) && (!allReadHeld || smokeMaxFrames_ > 0)) timeout = 4;
+            // 无 fd 窗口平台（Android glue：输入/命令在自有 looper，fd 不入
+            // 本 poll 集）idle 帧同样钳 4ms 轮询——否则 poll(wakeFd) 无限
+            // 阻塞，glue 输入永不消费（MotionEvent 不 finish → ANR + 画面
+            // 停摆，实测 FPS 0.4）
+            if ((timeout < 0 || timeout > 4) &&
+                (!anyFdWindow || !allReadHeld || smokeMaxFrames_ > 0))
+                timeout = 4;
             const int n = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout);
             if (n < 0 && errno != EINTR) {
                 Log::warn("主循环 poll 失败: errno={}", errno);

@@ -20,6 +20,10 @@ static std::string systemDefaultFont() {
     return "C:/Windows/Fonts/msyh.ttc";
 #elif defined(__APPLE__)
     return "/System/Library/Fonts/PingFang.ttc";
+#elif defined(__ANDROID__)
+    // Android 系统字体目录（应用可读）：CJK 无衬线覆盖中英文——Noto 家族
+    // 为全设备标配，厂商 ROM 同路径保留兼容文件
+    return "/system/fonts/NotoSansCJK-Regular.ttc";
 #else
     return "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc";
 #endif

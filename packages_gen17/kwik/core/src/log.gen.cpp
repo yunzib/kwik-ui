@@ -1,6 +1,10 @@
 // localtime_s/_r 为平台扩展（std 模块不含），经纯 C 头文本引入；
 // time.h 无 libstdc++ C++ 包装，与 import std 无冲突
 #include <time.h>
+#if defined(__ANDROID__)
+// Android 日志出口（logcat）；stdout 在 Android 应用不落任何可见处
+#include <android/log.h>
+#endif
 
 #include "kwik/core/log.h"
 
@@ -121,10 +125,34 @@ void format_log_message(LogLevel level, std::string_view msg,
     // 4. 日志信息
     t_buffer.append(msg);
 }
+#if defined(__ANDROID__)
+// LogLevel → android logcat 优先级（非 Android 平台返回 -1 无出口）
+constexpr int androidLogLevel(LogLevel level) noexcept {
+    switch (level) {
+    case LogLevel::Debug:   return ANDROID_LOG_DEBUG;
+    case LogLevel::Info:    return ANDROID_LOG_INFO;
+    case LogLevel::Warning: return ANDROID_LOG_WARN;
+    case LogLevel::Error:   return ANDROID_LOG_ERROR;
+    }
+    return -1;
+}
+#endif
+
 } // anonymous namespace
 
 void Log::log_impl(LogLevel level, std::string_view msg, const kwik::source_location* loc) {
     format_log_message(level, msg, loc, color_enabled_);
     // println 是线程安全的，无需额外加锁
     kwik::println("{}", t_buffer);
+#if defined(__ANDROID__)
+    // Android 出口：stdout 不进 logcat——日志经 __android_log_print 落
+    // logcat（tag=kwik，adb logcat -s kwik 过滤；顺手剥 ANSI 色码）
+    int prio = androidLogLevel(level);
+    if (prio >= 0) {
+        std::string clean;
+        for (char c : t_buffer)
+            if (c != '\033') clean += c;
+        __android_log_print(prio, "kwik", "%s", clean.c_str());
+    }
+#endif
 }

@@ -15,8 +15,13 @@
 # ============================================================================
 
 # ── 平台后端（与 packages/platform 同口径）──────────────────
+# android：NDK 交叉编译（ANDROID 由 NDK 工具链文件置位）——窗口实现为
+# 占位骨架（不依赖 android 头，全平台可编译），链接面 6b 接线时补
+# libandroid/native_app_glue
 if(NOT KWIK_PLATFORM_BACKEND)
-    if(WIN32)
+    if(ANDROID)
+        set(KWIK_PLATFORM_BACKEND android)
+    elseif(WIN32)
         set(KWIK_PLATFORM_BACKEND win32)
     else()
         set(KWIK_PLATFORM_BACKEND wayland)
@@ -77,6 +82,11 @@ target_include_directories(kwik17_gen_deps INTERFACE
     "${PROJECT_SOURCE_DIR}/packages/ext/g3d/impl"     # g3d_gltf.h（包私有头）
     ${Vulkan_INCLUDE_DIRS}
 )
+if(KWIK_PLATFORM_BACKEND STREQUAL "android")
+    # glue 头（应用壳 android_main + window_android.cpp 的结构/API 面）
+    target_include_directories(kwik17_gen_deps INTERFACE
+        "${CMAKE_ANDROID_NDK}/sources/android/native_app_glue")
+endif()
 foreach(_pkg utils core event platform render engine element bridge app)
     target_link_libraries(kwik_${_pkg} PRIVATE kwik17_gen_deps)
 endforeach()
@@ -103,11 +113,26 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
     pkg_check_modules(LIBDECOR REQUIRED IMPORTED_TARGET libdecor-0)
     target_link_libraries(kwik_platform PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::LIBDECOR)
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "android")
+    # native_app_glue：include 路径经 gen_deps 下发（window_android.cpp 的
+    # glue 结构/API + 应用壳的 android_main）；glue 的 .c 源**不进静态库**——
+    # ANativeActivity_onCreate 是系统 dlsym 入口、无内部引用，静态库语义
+    # 不会拉取该 obj（so 缺入口 → 加载即 UnsatisfiedLinkError），由最终
+    # SHARED target 自行 target_sources 编入
+    target_include_directories(kwik_platform PRIVATE
+        "${CMAKE_ANDROID_NDK}/sources/android/native_app_glue")
+    target_link_libraries(kwik_platform PRIVATE android log)
 endif()
 
 # ── render：后端链接 + 着色器生成（shaders.cmake 按 kwik_render 挂接）──
-find_package(Vulkan REQUIRED)
-target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz Vulkan::Vulkan)
+if(ANDROID)
+    # 交叉编译：host 的 vulkan-1.lib 不适用——直接链 NDK 系统库
+    # libvulkan.so（Android 7.0+ 自带，NDK 头 + -lvulkan）
+    target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz vulkan)
+else()
+    find_package(Vulkan REQUIRED)
+    target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz Vulkan::Vulkan)
+endif()
 target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_VULKAN)
 include("${PROJECT_SOURCE_DIR}/packages/render/shaders.cmake")
 
@@ -140,20 +165,24 @@ target_link_libraries(kwik INTERFACE kwik_ext_gauge)
 # ── 例程 + 单测（源 = 快照 test/ 镜像——transpiler Pass 3 的消费源转译；
 #    链接表镜像 test/CMakeLists.txt；ctest 双模式口径）──
 # add_subdirectory 独立消费侧可置 KWIK_CXX17_TESTS=OFF 跳过（仓内门禁
-# 默认 ON，ctest 双模式口径不变）
+# 默认 ON，ctest 双模式口径不变）。Android 跳过 example（桌面 demo 集的
+# 窗口选择只覆盖 win32/wayland，手机小屏示例单独写——见 Android 开发指南），
+# 五件纯逻辑单测保留（交叉编译验证面）。
 option(KWIK_CXX17_TESTS "附建 example + 单测 target（仓内门禁用）" ON)
 if(NOT KWIK_CXX17_TESTS)
     return()
 endif()
 enable_testing()
 
-add_executable(example "${KWIK_GEN17}/test/example.cpp")
-target_link_libraries(example PRIVATE kwik kwik17_gen_deps)
-target_compile_definitions(example PRIVATE KWIK_HAVE_CHART KWIK_HAVE_GAUGE)
-# 与主线同构：example 输出到 <build>/test/——demo JS 的 ../../test/ui/
-# 相对路径以 <build>/test 为 cwd 解析（build/test → 仓库根 test/ui）
-set_target_properties(example PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
+if(NOT ANDROID)
+    add_executable(example "${KWIK_GEN17}/test/example.cpp")
+    target_link_libraries(example PRIVATE kwik kwik17_gen_deps)
+    target_compile_definitions(example PRIVATE KWIK_HAVE_CHART KWIK_HAVE_GAUGE)
+    # 与主线同构：example 输出到 <build>/test/——demo JS 的 ../../test/ui/
+    # 相对路径以 <build>/test 为 cwd 解析（build/test → 仓库根 test/ui）
+    set_target_properties(example PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
+endif()
 
 add_executable(kwik_unit_tests "${KWIK_GEN17}/test/unit/core_tests.cpp")
 target_link_libraries(kwik_unit_tests PRIVATE kwik_element kwik_core kwik_event kwik17_gen_deps)

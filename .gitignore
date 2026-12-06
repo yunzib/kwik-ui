@@ -22,3 +22,11 @@ build-cxx17-clang
 
 # KwiK Serial 示例工程：本地独立 git 仓库管理（不提交到框架仓库）
 examples/serial-assistant/
+
+# Android 构建树与打包产物（示例工程的本地文件，不入仓）
+build-android/
+*.apk
+*.apk.idsig
+examples/external-android/debug.keystore
+examples/external-android/debug.p12
+

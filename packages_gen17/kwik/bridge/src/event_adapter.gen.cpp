@@ -284,6 +284,14 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
         };
     }
 
+    // ── onBack: 系统返回（Android 侧滑/BACK 合成；根直投）──
+    // 返回 true = 应用消费（返回上一级）；false = 未消费 → 壳端走系统默认
+    if (auto h = dupHandler(ctx, props, "onBack")) {
+        view.handlers.onBack = [ctx, h](const PointerArgs &) {
+            return callJs1(ctx, h, JS_UNDEFINED, "onBack");
+        };
+    }
+
     // ── onWindowStateChange: 窗口状态翻转（{state, maximized, minimized}）──
     // 载荷走位置参数 x=state（0 普通 / 1 最大化 / 2 最小化）；根直投
     if (auto h = dupHandler(ctx, props, "onWindowStateChange")) {

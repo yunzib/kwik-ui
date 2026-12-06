@@ -65,6 +65,7 @@ struct RawEvent {
         WindowFocusIn,
         WindowFocusOut,
         WindowStateChanged,    // 最大化/还原/最小化翻转（windowState 载荷）
+        WindowBack,            // 系统返回（Android 侧滑/BACK 合成）
     };
 
     Device device = Device::Mouse;
@@ -145,6 +146,7 @@ struct DispatchEvent {
         WindowResize,
         WindowPaint,
         WindowStateChanged,    // 最大化/还原/最小化（载荷 windowState）
+        WindowBack,            // 系统返回（Android 侧滑/BACK 合成；根声明 onBack 消费）
     };
 
     Type type = Type::Tap;
@@ -716,6 +718,15 @@ public:
     void feedRawEvent(const RawEvent &raw);
 
     /**
+     * @brief 系统返回（WindowBack）未被树消费时的默认行为挂钩
+     *
+     * 语义 = 平台默认返回：Android 关闭 Activity 回桌面（壳端 CloseWindow
+     * → ANativeActivity_finish → APP_CMD_DESTROY → WindowClose 收口）。
+     * 树内 onBack 返回 true 即消费，本钩子不触发；未接钩子保持原状。
+     */
+    void setBackUnconsumedHandler(std::function<void()> handler) { backUnconsumed_ = std::move(handler); }
+
+    /**
      * @brief 窗口尺寸变更专投——以根为预设目标直投
      *
      * 窗口事件非坐标事件：走 feedRawEvent 常规路径会按 (globalX, globalY)
@@ -774,6 +785,8 @@ private:
     EventTarget *rootTarget_ = nullptr;
 
     std::atomic<std::int64_t> inputStampNs_{0};    // 最近键入到达时刻（ns；0=无）
+
+    std::function<void()> backUnconsumed_;    // WindowBack 未消费默认行为（壳端接）
 
     PointerTracker pointerTracker_;
     GestureRecognizer gestureRecognizer_;

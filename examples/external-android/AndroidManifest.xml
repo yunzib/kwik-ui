@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NativeActivity 壳：hasCode=false = 零 Java/dex（全 C++ so）；
+     android.app.lib_name 指向 SHARED 库名（ANativeActivity_onCreate 由
+     native_app_glue 导出）。minSdk 26 = Android 8.0（系统 Vulkan 稳定面）-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="com.kwik.demo"
+          android:versionCode="1"
+          android:versionName="0.5.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+    <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
+    <application
+        android:label="KwiK Demo"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:hasCode="false"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.DeviceDefault.Light">
+        <activity
+            android:name="android.app.NativeActivity"
+            android:label="KwiK Demo"
+            android:exported="true"
+            android:configChanges="orientation|keyboardHidden|screenSize">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="kwik-android"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

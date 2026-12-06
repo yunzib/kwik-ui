@@ -213,9 +213,15 @@ def main():
         step_sync_check()
         step_build_ctest(CXX17_BUILD, "cxx17")
         step_build_ctest(CXX26_BUILD, "cxx26")
+        # clang 口径（可选）：llvm-mingw 树存在即纳入——libc++ 兼容面防回归
+        clang_tree = ROOT / "build-cxx17-clang"
+        if clang_tree.exists():
+            step_build_ctest(clang_tree, "cxx17-clang")
         if not args.skip_smoke:
             step_smoke(CXX17_BUILD, "cxx17", is_cxx17=True)
             step_smoke(CXX26_BUILD, "cxx26", is_cxx17=False)
+            if clang_tree.exists() and (clang_tree / "test/example.exe").exists():
+                step_smoke(clang_tree, "cxx17-clang", is_cxx17=True)
     step_install_diff(args)
     print("\n===== 门禁全绿：双 std build+ctest+smoke + install 导出面零破坏 =====")
 
