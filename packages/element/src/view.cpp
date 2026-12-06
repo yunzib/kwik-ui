@@ -15,6 +15,8 @@ import kwik.animation.engine;    // ~View 反注册动画（AnimationEngine）
 
 import std;
 
+#include "kwik/compat.h"    // kwik::format（须在 import std 之后）
+
 bool View::sLayoutPhase = false;
 
 // ============================================================================
@@ -729,19 +731,19 @@ static std::string formatPropValue(const TypedProp &v) {
     // 数值格式化统一 std::format（GCC16 std 模块下 snprintf 文本头与模块声明
     // 语言链接冲突，且模块版不可普通查找——format 语义与 %g/%.6g 等价）
     if (const auto *d = std::get_if<double>(&v)) {
-        return std::format("{:.6g}", *d);
+        return kwik::format("{:.6g}", *d);
     }
     if (const auto *b = std::get_if<bool>(&v)) return *b ? "true" : "false";
     if (const auto *s = std::get_if<std::string>(&v)) return *s;
     if (const auto *c = std::get_if<Color>(&v)) {
-        return std::format("#{:02X}{:02X}{:02X}{:02X}", c->r, c->g, c->b, c->a);
+        return kwik::format("#{:02X}{:02X}{:02X}{:02X}", c->r, c->g, c->b, c->a);
     }
     if (const auto *t = std::get_if<Transform>(&v)) {
-        return std::format("{:g},{:g},{:g},{:g}",
+        return kwik::format("{:g},{:g},{:g},{:g}",
                            t->translateX, t->translateY, t->rotate, t->scale);
     }
     if (const auto *e = std::get_if<EdgeInsets>(&v)) {
-        return std::format("{:g},{:g},{:g},{:g}", e->left, e->top, e->right, e->bottom);
+        return kwik::format("{:g},{:g},{:g},{:g}", e->left, e->top, e->right, e->bottom);
     }
     return "";    // monostate 等：无值
 }

@@ -31,7 +31,12 @@ import std;                         // std::meta 随 std 模块收编（libstdc+
  *      成员访问经 index_sequence 展开 + [:r:] splice 完成编译期注入
  *    - identifier_of 返回 string_view<char>，底层字符数组带 '\0' 终止
  *      （consteval 内断言锁死）——.data() 可安全传给 get(const char*)
+ *
+ *  cxx17 经典构建：反射枚举替换为 PropsMembers<P> 代码生成成员表
+ *  （scripts/kwik_props_codegen.py 入仓；parseStructProps 语义不变）。
  */
+
+#ifdef __cpp_impl_reflection
 
 /** @brief P 的非静态数据成员数（consteval：vector<info> 消费纪律） */
 template <typename P>
@@ -67,6 +72,14 @@ void for_each_member(P &obj, F &&f) {
         (f(nth_member_name<P, I>(), obj.[:nth_member<P, I>():]), ...);
     }(std::make_index_sequence<member_count<P>()>{});
 }
+
+#else
+
+// cxx17 经典构建：成员枚举来自代码生成表（props_members.gen.h；未登记
+// 结构体走主模板 = 编译错，fail-loud）
+#include "kwik/core/props_members.gen.h"
+
+#endif
 
 /**
  * @brief Props 结构体的解析特征 — 语义例外名单的登记处
@@ -106,8 +119,15 @@ constexpr bool in_overrides(std::initializer_list<std::string_view> overrides,
  */
 export template <typename P>
 void parseStructProps(PropsExtractor &ex, P &out) {
+#ifdef __cpp_impl_reflection
     for_each_member(out, [&](std::string_view name, auto &member) {
         if (in_overrides(PropsTraits<P>::overrides, name)) return;
         ex.get(name.data(), member);
     });
+#else
+    PropsMembers<P>::each([&](std::string_view name, auto &member) {
+        if (in_overrides(PropsTraits<P>::overrides, name)) return;
+        ex.get(name.data(), member);
+    }, out);
+#endif
 }

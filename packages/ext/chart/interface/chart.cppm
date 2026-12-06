@@ -53,7 +53,14 @@ export struct ChartSeries {
 	bool visible = true;
 
 	/// P1a reconcile 精准标脏：applyChartProps 全等门（真值变化才重绘）
+#if __cplusplus >= 202002L
 	constexpr bool operator==(const ChartSeries&) const = default;
+#else
+	// cxx17 无 defaulted 比较：逐成员展开（新增成员须同步；cxx26 自动覆盖）
+	constexpr bool operator==(const ChartSeries &o) const {
+		return label == o.label && data == o.data && color == o.color && visible == o.visible;
+	}
+#endif
 };
 
 /**
@@ -67,7 +74,14 @@ export struct PieProps {
 	float startAngle = -90.0f;       ///< 起始角（度，-90=12 点方向顺时针展开）
 
 	/// P1a reconcile 精准标脏：applyChartProps 全等门
+#if __cplusplus >= 202002L
 	constexpr bool operator==(const PieProps&) const = default;
+#else
+	constexpr bool operator==(const PieProps &o) const {
+		return innerRatio == o.innerRatio && labelRadiusRatio == o.labelRadiusRatio &&
+		       startAngle == o.startAngle;
+	}
+#endif
 };
 
 /**
@@ -107,7 +121,21 @@ export struct ChartStyle {
 	bool lineCurve = false;            ///< true → 折线平滑（二次贝塞尔中点法，仍走胶囊线段管线）
 
 	/// P1a reconcile 精准标脏：applyChartProps 全等门
+#if __cplusplus >= 202002L
 	constexpr bool operator==(const ChartStyle&) const = default;
+#else
+	constexpr bool operator==(const ChartStyle &o) const {
+		return palette == o.palette && pieLabelFontSize == o.pieLabelFontSize &&
+		       axisTickFontSize == o.axisTickFontSize && categoryFontSize == o.categoryFontSize &&
+		       legendFontSize == o.legendFontSize && tooltipFontSize == o.tooltipFontSize &&
+		       legendBandHeight == o.legendBandHeight && xAxisBandHeight == o.xAxisBandHeight &&
+		       plotPadding == o.plotPadding && pieRadiusInset == o.pieRadiusInset &&
+		       gridDivisions == o.gridDivisions && barCornerRadius == o.barCornerRadius &&
+		       barWidthRatio == o.barWidthRatio && dotDiameter == o.dotDiameter &&
+		       valueFormat == o.valueFormat && lineAreaOpacity == o.lineAreaOpacity &&
+		       lineCurve == o.lineCurve;
+	}
+#endif
 };
 
 /**
@@ -169,8 +197,11 @@ export struct ChartProps {
 	AxisProps axis;                 ///< 轴值域覆写（type=="line"/"bar" 时生效；子结构模式）
 	ChartStyle style;               ///< 集中样式覆写（新增能力；旧顶层颜色字段优先于此处对应项）
 
-	/// P1a reconcile 精准标脏：applyChartProps 全等门
+	/// P1a reconcile 精准标脏：applyChartProps 全等门（走 structPropsEqual 成员级比较；
+	/// 类内 == 仅为 cxx26 defaulted 保留，cxx17 不展开——无直接使用，误用即编译错）
+#if __cplusplus >= 202002L
 	constexpr bool operator==(const ChartProps&) const = default;
+#endif
 };
 
 // ════════════════════════════════════════════════════════════

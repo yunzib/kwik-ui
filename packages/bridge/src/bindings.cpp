@@ -42,6 +42,8 @@ import kwik.bridge.binding_registry;    // getRegisteredWindow/getRegisteredFram
 
 import std;
 
+#include "kwik/compat.h"    // kwik::format/println（须在 import std 之后）
+
 // ---------- 内部静态数据 ----------
 static JSClassID state_class_id = 0;
 static JSClassID channel_class_id = 0;
@@ -561,18 +563,18 @@ static JSValue js_textViewIds(JSContext *ctx, JSValueConst this_val, int argc, J
 // 额外内省代码。输出 stdout 树形文本（type#id [frame] + 属性名 = 值）。
 static void dumpTypedValue(const TypedProp &v, std::string &out) {
     if (auto *d = std::get_if<double>(&v)) {
-        out += std::format("{:.6g}", *d);
+        out += kwik::format("{:.6g}", *d);
     } else if (auto *b = std::get_if<bool>(&v)) {
         out += *b ? "true" : "false";
     } else if (auto *c = std::get_if<Color>(&v)) {
-        out += std::format("#{:02X}{:02X}{:02X}{:02X}", c->r, c->g, c->b, c->a);
+        out += kwik::format("#{:02X}{:02X}{:02X}{:02X}", c->r, c->g, c->b, c->a);
     } else if (auto *s = std::get_if<std::string>(&v)) {
-        out += std::format("\"{}\"", *s);
+        out += kwik::format("\"{}\"", *s);
     } else if (auto *t = std::get_if<Transform>(&v)) {
-        out += std::format("tx={},ty={},rot={},scale={}", t->translateX, t->translateY,
+        out += kwik::format("tx={},ty={},rot={},scale={}", t->translateX, t->translateY,
                            t->rotate, t->scale);
     } else if (auto *e = std::get_if<EdgeInsets>(&v)) {
-        out += std::format("l={},t={},r={},b={}", e->left, e->top, e->right, e->bottom);
+        out += kwik::format("l={},t={},r={},b={}", e->left, e->top, e->right, e->bottom);
     }
 }
 
@@ -583,14 +585,14 @@ static void dumpViewProps(const View &view, const std::string &indent) {
         if (std::holds_alternative<std::monostate>(v)) continue;    // 桩/不可读行跳过
         std::string val;
         dumpTypedValue(v, val);
-        std::println("{}  {} = {}", indent, m.name, val);
+        kwik::println("{}  {} = {}", indent, m.name, val);
     }
 }
 
 static void dumpViewTree(const View &view, int depth) {
     std::string indent(static_cast<std::size_t>(depth) * 2, ' ');
-    std::println("{}- {}{} [x={} y={} w={} h={}]", indent, to_string(view.type()),
-                 view.props.id.empty() ? "" : std::format("#{}", view.props.id),
+    kwik::println("{}- {}{} [x={} y={} w={} h={}]", indent, to_string(view.type()),
+                 view.props.id.empty() ? "" : kwik::format("#{}", view.props.id),
                  view.props.x, view.props.y, view.frame.width, view.frame.height);
     dumpViewProps(view, indent);
     for (const auto &child : view.children) dumpViewTree(*child, depth + 1);
@@ -609,7 +611,7 @@ static JSValue js_dumpTree(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         Log::warn("dumpTree: 无根视图（用户指针未挂）或 id 未命中——忽略");
         return JS_UNDEFINED;
     }
-    std::println("── View 树 dump（属性语义表 {} 行）──", kPropCount);
+    kwik::println("── View 树 dump（属性语义表 {} 行）──", kPropCount);
     dumpViewTree(*root, 0);
     return JS_UNDEFINED;
 }

@@ -8,6 +8,7 @@ import kwik.element.view;
 import kwik.core.constraints;
 import kwik.render.graphics;
 import kwik.core.theme;
+import kwik.core.props_compare;    // setTheme 全等门（成员级比较，双构建同语义）
 
 import std;
 
@@ -18,7 +19,7 @@ ThemeProvider::ThemeProvider(ViewProps p, ThemeData data)
 // 免去子树 token 重解析——reconcile 每轮都跑，同值重解析既白费又会覆写
 // 运行期 setProp 已改的 token 属性）
 bool ThemeProvider::setTheme(ThemeData data) {
-    if (data == themeData_) return false;
+    if (structPropsEqual(data, themeData_)) return false;
     themeData_ = std::move(data);
     return true;
 }

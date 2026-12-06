@@ -63,12 +63,14 @@ private:
     WakeupEvent wake_;
 };
 
+#if __cplusplus >= 202002L
 /**
  * @struct MainThreadAwaitable
- * @brief 协程 awaitable — 从 worker 线程切回主线程
+ * @brief 协程 awaitable — 从 worker 线程切回主线程（cxx26 糖 = TaskQueue::post）
  *
  * 用法: co_await MainThreadAwaitable(queue);
  * 协程挂起后由主线程在下一帧 flush() 中恢复执行。
+ * cxx17 经典构建无协程设施——等价路径为 Scheduler::postMain（post）。
  */
 export struct MainThreadAwaitable {
     TaskQueue& queue_;
@@ -83,3 +85,4 @@ export struct MainThreadAwaitable {
 
     void await_resume() const noexcept {}
 };
+#endif    // __cplusplus >= 202002L（awaitable 糖）

@@ -2,7 +2,7 @@
 #
 # 后端选项：KWIK_RENDER_VULKAN（默认 ON）/ KWIK_RENDER_SOFTWARE；
 # Vulkan 条件段内是 backend_factory + vulkan/* 渲染器族。Slang 着色器编译
-# 在 shaders.cmake（本目录，被末尾 include——路径全部为绝对 CMAKE_SOURCE_DIR/
+# 在 shaders.cmake（本目录，被末尾 include——路径全部为绝对 PROJECT_SOURCE_DIR/
 # BINARY_DIR，位置无关）。
 
 # ── 渲染后端选项 ─────────────────────────────────────────────

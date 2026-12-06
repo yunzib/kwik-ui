@@ -17,6 +17,10 @@
 //   - 相等判定的语义 = "视觉与布局等价"——含浮点直接比较（解析路径对同
 //     一 JS 源产出的值位级一致；跨解析的 -0.0/NaN 等病态值由 props_reflect
 //     的 NaN 拒绝在入口挡掉）
+//
+// cxx17 经典构建：反射枚举替换为 PropsMembers<P> 代码生成成员表
+// （scripts/kwik_props_codegen.py 入仓；新增成员零遗漏由 --check 新鲜度
+// 门禁 + 表漂移重跑保障）。
 // ============================================================================
 module;
 
@@ -26,6 +30,8 @@ import std;    // std::meta 随 std 模块收编（GCC16 -freflection）
 
 // 注：辅助函数不放匿名命名空间——export template 的实例化会"暴露 TU-local
 // 实体"（GCC 报错）；模块作用域普通模板即可（与 props_reflect 同款纪律）。
+
+#ifdef __cpp_impl_reflection
 
 /** @brief P 的非静态数据成员数（consteval：vector<info> 消费纪律） */
 template <typename P>
@@ -54,6 +60,14 @@ bool cmp_all_members(const P &a, const P &b) {
     return equal;
 }
 
+#else
+
+// cxx17 经典构建：成员枚举来自代码生成表（props_members.gen.h，特化随
+// 结构体扫描自动增补；未登记结构体走主模板 = 编译错，fail-loud）
+#include "kwik/core/props_members.gen.h"
+
+#endif
+
 /**
  * @brief Props 结构体逐成员相等比较（P1a reconcile 精准标脏的消费入口）
  *
@@ -63,5 +77,13 @@ bool cmp_all_members(const P &a, const P &b) {
  */
 export template <typename P>
 bool structPropsEqual(const P &a, const P &b) {
+#ifdef __cpp_impl_reflection
     return cmp_all_members(a, b);
+#else
+    bool equal = true;
+    PropsMembers<P>::each2([&](std::string_view, const auto &x, const auto &y) {
+        equal = equal && (x == y);
+    }, a, b);
+    return equal;
+#endif
 }

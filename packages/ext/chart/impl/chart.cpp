@@ -13,12 +13,20 @@ import kwik.core.props;
 import kwik.core.types;
 import kwik.core.constraints;
 import kwik.core.ring_geom;
+import kwik.core.props_compare;    // applyChartProps 全等门（成员级比较，双构建同语义）
 import kwik.render.graphics;
 import kwik.render.text.pipeline;
 import kwik.render.text.types;
 import kwik.core.timer;
 
 import std;
+
+#if __cplusplus < 202002L
+// PropsMembers<ChartProps>（cxx17 成员表）：经典 TU 专属——快照头是经典
+// include 链，cxx26 模块 TU 文本 include 会把 std 声明挂进模块与 import std
+// 冲突，故 cxx26 臂不出现
+#include "kwik/core/props_members_ext.gen.h"
+#endif
 
 // ============================================================================
 // 构造 — 只初始化成员, 动画在首帧 onDraw 启动；样式基线留解析原件
@@ -69,7 +77,7 @@ void Chart::applyChartProps(const ChartProps &cp) {
 	if (dataSame) {
 		// P1a：全等门判定（此前靠 rebuildTree 全树 markAllDirty 兜底重绘，
 		// 精准标脏后样式/轴/主题等非数据字段变化须自行标脏）
-		const bool visualChanged = !(cp == cp_);
+		const bool visualChanged = !structPropsEqual(cp, cp_);    // 成员级全等（双构建同语义）
 		cp_ = cp;                     // 非数据字段（样式/主题重解析）照常更新
 		styleParsed_ = cp_.style;
 		if (visualChanged) markDirty();

@@ -60,8 +60,13 @@ def main():
         del argv[i:i + 2]
     validation = "--validation" in argv
     offscreen = "--offscreen" in argv    # 窗口不弹出（渲染照常；手动运行不受影响）
+    exclude = set()
+    if "--exclude" in argv:              # 逗号分隔的排除集（如 deferred ext）
+        i = argv.index("--exclude")
+        exclude = set(argv[i + 1].split(","))
+        del argv[i:i + 2]
     args = [a for a in argv if not a.startswith("--")]
-    demos = args if args else DEMOS
+    demos = [d for d in (args if args else DEMOS) if d not in exclude]
 
     exe = "./example.exe" if os.name == "nt" else "./example"
     results, failed = [], 0

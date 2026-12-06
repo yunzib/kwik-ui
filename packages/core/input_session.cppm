@@ -21,6 +21,8 @@ export module kwik.core.input_session;
 
 import std;
 
+#include "kwik/compat.h"    // kwik::erase_if（须在 import std 之后）
+
 /**
  * @brief 编辑器输入模式（会话快照 mode 字段）
  *
@@ -43,7 +45,15 @@ export struct TextInputTraits {
     bool password = false;                 // 密码态
     bool readOnly = false;                 // 只读（编辑器自拒；键盘仍可开）
     bool multiline = false;                // 多行（TextArea 等；Enter=换行语义）
+#if __cplusplus >= 202002L
     constexpr bool operator==(const TextInputTraits &) const = default;
+#else
+    // cxx17：optional<Traits> 快照比较（input_session）需要成员级 ==
+    constexpr bool operator==(const TextInputTraits &o) const {
+        return mode == o.mode && password == o.password && readOnly == o.readOnly &&
+               multiline == o.multiline;
+    }
+#endif
 };
 
 /**
@@ -79,7 +89,7 @@ public:
 
     /** @brief 按令牌退订（未知令牌静默） */
     void removeListener(std::size_t id) {
-        std::erase_if(listeners_, [id](const auto &entry) { return entry.first == id; });
+        kwik::erase_if(listeners_, [id](const auto &entry) { return entry.first == id; });
     }
 
 private:

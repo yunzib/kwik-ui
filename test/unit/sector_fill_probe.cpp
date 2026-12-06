@@ -5,6 +5,8 @@
 // 出自 CPU 几何（剖分/外扩），还是 GPU 管线（顶点展开/shader）。
 // 全 PASS 退出码 0。
 import std;
+
+#include "kwik/compat.h"    // kwik::print 家族（须在 import std 之后）
 import kwik.core.path;
 
 
@@ -38,10 +40,10 @@ static bool inSector(float x, float y, float cx, float cy, float r, float a0, fl
     float dx = x - cx, dy = y - cy;
     if (dx * dx + dy * dy > r * r) return false;
     float ang = std::atan2(dy, dx);
-    if (ang < 0.0f) ang += std::numbers::pi_v<float> * 2.0f;
+    if (ang < 0.0f) ang += 3.14159265358979323846f * 2.0f;
     float s = a0, e = a1;
     auto norm = [](float a) {
-        float t = std::numbers::pi_v<float> * 2.0f;
+        float t = 3.14159265358979323846f * 2.0f;
         a = std::fmod(a, t);
         if (a < 0.0f) a += t;
         return a;
@@ -111,7 +113,7 @@ static void probeSector(const char *name, float a0, float a1, float dilate) {
 
 int main() {
     std::printf("=== 饼图扇形覆盖探针（示例④）===\n");
-    const float pi = std::numbers::pi_v<float>;
+    const float pi = 3.14159265358979323846f;
 
     // ── 调试：绿色扇形轮廓与三角形明细 ──
     {

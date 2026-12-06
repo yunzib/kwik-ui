@@ -11,6 +11,7 @@
 
 # 1. 项目描述
 - 基于 C++26 Modules、QuickJS 与 Vulkan 的声明式跨平台 UI 框架。Vulkan GPU 硬件加速渲染，QuickJS 驱动 JS 声明组件树，实现高性能、低延迟的原生 UI 体验。低开销 C++ 内核 + 灵活 JS 逻辑，适用于嵌入式 Linux 及跨平台应用开发。
+- **同仓双构建**：一份源两种交付——cxx26 主线（GCC16 模块 + P2996 反射）；cxx17 兼容线（`packages_gen17/` 入仓快照，经典头/TU，零模块零转译零 Python，面向 C++17 工具链 / Android NDK）。详见 [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md)。
 - 支持Debug和Release模式， 通过enableHotReload 配置启用
     - Debug： 支持ui文件热重载，实时预览
     - Release: ui文件直接编译为字节码嵌入可执行程序，单可执行程序发布，无运行时文件解析, 性能和原生C++持平。
@@ -255,6 +256,16 @@ cmake --build build-release -j      # 构建 Release
 `KWIK_BUILD_TYPE` 为编译档总入口（Debug / Release / MinSizeRel；`CMAKE_BUILD_TYPE`
 被其 FORCE 绑定，直传无效）。
 
+**cxx17 兼容构建**（同编译档语义，另立构建树）：
+```
+cmake -B build-cxx17 -G Ninja -DKWIK_BUILD_STD=cxx17   # 消费 packages_gen17/ 入仓快照
+cmake --build build-cxx17 -j
+ctest --test-dir build-cxx17                            # 5/5（与 cxx26 同口径）
+```
+配置期默认执行快照新鲜度校验（漂移即 FATAL 并提示 `python scripts/kwik_sync17.py`）；
+独立消费侧可 `KWIK_CXX17_VERIFY=OFF` 关闭。改动 `packages/` 后同步快照：
+`python scripts/kwik_sync17.py`。
+
 ## 4.3 安装 SDK
 安装前缀默认落构建树（哪里构建就安装哪里）：
 ```
@@ -263,8 +274,20 @@ cmake --install build-release       # → build-release/install（Release SDK）
 ```
 要装到别处：configure 时 `-DCMAKE_INSTALL_PREFIX=<路径>` 一次定死。
 
-## 4.4 新建工程（SDK 消费）
-样板：`examples\external\`（入库；构建 `examples\external\build.bat`）。三行接入：
+## 4.4 新建工程（两条集成路径）
+**路径 A · cxx17 经典集成**（C++17 工具链 / NDK——样板 `examples\external17\`）：
+```cmake
+set(KWIK_BUILD_STD cxx17 CACHE STRING "" FORCE)      # 锁快照分支
+set(KWIK_CXX17_VERIFY OFF CACHE BOOL "" FORCE)       # 快照即交付物（免 Python）
+set(KWIK_CXX17_TESTS OFF CACHE BOOL "" FORCE)        # 跳过仓内测试 target
+add_subdirectory(<kwik-ui 仓库路径> kwik-ui-build)
+target_link_libraries(my-app PRIVATE kwik)           # 聚合 target（含 chart/gauge）
+```
+应用代码 `#include "kwik/**.h"`（快照经典链），异步用回调核心
+（`Scheduler::postWorker/postMain`、Channel 回调 handler）。
+
+**路径 B · cxx26 模块集成**（SDK 消费——样板 `examples\external\`，构建
+`examples\external\build.bat`）：
 ```bash
 cmake -B build -G Ninja -DCMAKE_PREFIX_PATH=<本仓库>/build-release/install \
       -DCMAKE_BUILD_TYPE=Release
@@ -272,7 +295,8 @@ cmake -B build -G Ninja -DCMAKE_PREFIX_PATH=<本仓库>/build-release/install \
 find_package(kwik-ui REQUIRED)
 kwik_js(<target> ENTRY js/main.js)   # Debug=文件系统热重载 / Release=嵌入字节码
 ```
-反射旗标与链接保序由包配置自动注入，消费者零额外设置。
+反射旗标与链接保序由包配置自动注入，消费者零额外设置。两路径的 API 差异
+（协程糖 ↔ 回调迁移写法）见 [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md) §五。
 
 ## 4.5 测试
 
@@ -286,6 +310,8 @@ python ../../test/tools/smoke.py                    # 全部 44 示例，默认 
 python ../../test/tools/smoke.py glass layer car    # 只跑指定示例
 python ../../test/tools/smoke.py --frames 400       # 加长帧数（动画路径压测）
 python ../../test/tools/smoke.py --validation       # 开 Vulkan 验证层抓规格违规
+python ../../test/tools/smoke.py --exclude g3d,docs,video_stream,video_media
+# --exclude：逗号分隔排除（cxx17 构建树用——video/g3d 三方链未入 cxx17）
 
 # 手动运行单个示例（正常窗口，目视检查）
 ./example.exe glass

@@ -16,7 +16,7 @@ set(CMAKE_EXPERIMENTAL_MAPPED_PACKAGE_INFO "ababa1b5-7099-495f-a9cd-e22d38f274f2
 set(CMAKE_EXPERIMENTAL_GENERATE_SBOM "ca494ed3-b261-4205-a01f-603c95e4cae0")
 
 # 版本语义自 v0.1.0 启动（定版锚点，回滚/分界用）
-project(KwiKUI VERSION 0.3.1 LANGUAGES C CXX)
+project(KwiKUI VERSION 0.4.0 LANGUAGES C CXX)
 
 # ── 安装前缀（默认 <构建树>/install：哪里构建，就安装哪里）──
 # 必须在 project() 之后用 INITIALIZED_TO_DEFAULT 门控：GNUInstallDirs
@@ -124,6 +124,37 @@ if(WIN32)
     add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
 endif()
 
+# ============================================================================
+# 双构建开关：KWIK_BUILD_STD
+#   cxx26（默认）— C++26 modules 主线，下方全部行为与历史一致
+#   cxx17        — 消费 packages_gen17/ 提交快照（转译头/.gen.cpp + 代码生
+#                  成表）组织经典静态库；唯一事实源仍是 .cppm，快照禁手改。
+#                  configure 期校验快照新鲜度（漂移即 FATAL 指引同步）；
+#                  首版只铺试点包（ternmath/utils），跳过 probes/-
+#                  freflection/packages/tests/install（cxx26 专用面），
+#                  见 KwikCxx17.cmake
+# 切换: cmake -B build-cxx17 -DKWIK_BUILD_STD=cxx17 ...
+# 同步: python scripts/kwik_sync17.py
+# ============================================================================
+option(KWIK_BUILD_STD "Kwik 构建标准: cxx26 | cxx17" "cxx26")
+set_property(CACHE KWIK_BUILD_STD PROPERTY STRINGS cxx26 cxx17)
+if(KWIK_BUILD_STD STREQUAL "cxx17")
+    include(cmake/KwikCxx17.cmake)
+    kwik_cxx17_enter()
+    option(KWIK_CXX17_VERIFY "快照新鲜度校验（需 Python + git；独立消费侧可关）" ON)
+    if(KWIK_CXX17_VERIFY)
+        kwik_cxx17_verify()
+    endif()
+    # 三方依赖（与主线同一入口；vendored 纯 CMake，与构建标准无关）
+    include(cmake/Dependencies.cmake)
+    # 全包构建（快照 TU → 分层库 + chart/gauge 扩展 + 聚合 + 例程/单测）
+    include(cmake/KwikCxx17Packages.cmake)
+    message(STATUS "========================================")
+    message(STATUS "KwiKUI cxx17 经典构建（packages_gen17 快照全包）")
+    message(STATUS "========================================")
+    return()
+endif()
+
 # ── 构建工具（始终构建）──
 add_subdirectory(tools)
 
@@ -155,7 +186,10 @@ endif()
 
 # 跨包 C ABI / SDK 嵌入面（include/kwik/ 四头：c_bridge / kwikui_exports /
 # bytecode_module / app_js）——被多包实现单元与 tools、SDK 消费者共用，
-# 不归属单一包；包私有头已随包（element/src/svg_decoder.h、ext/g3d/impl/g3d_gltf.h）
+# 不归属单一包；包私有头已随包（element/src/svg_decoder.h、ext/g3d/impl/g3d_gltf.h）。
+# 注意：packages_gen17/ 快照树是经典 include 链，cxx26 模块 TU 不得文本
+# include（std 声明会挂进模块与 import std 冲突）——ext Props 成员表等
+# 快照头只出现在源码的 cxx17 守卫段内，无需进 cxx26 include 域
 include_directories(include)
 
 # ── 第一方包（目录即 target）────────────────────────────────

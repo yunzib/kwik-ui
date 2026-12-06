@@ -5,7 +5,7 @@ if(NOT KWIK_ENABLE_G3D)
 endif()
 
 # 快照守卫（防御性）：源码随主仓分发，理论必然存在；缺则跳过防误删后 configure 报错
-if(NOT EXISTS ${CMAKE_SOURCE_DIR}/third_party/fastgltf/CMakeLists.txt)
+if(NOT EXISTS ${PROJECT_SOURCE_DIR}/third_party/fastgltf/CMakeLists.txt)
     message(STATUS "G3D 扩展：third_party/fastgltf 缺失，跳过构建")
     return()
 endif()
@@ -35,7 +35,7 @@ target_link_libraries(kwik_ext_g3d
         TernMath
         fastgltf
 )
-target_include_directories(kwik_ext_g3d PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_include_directories(kwik_ext_g3d PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_compile_definitions(kwik_ext_g3d PRIVATE KWIK_EXT_G3D_MODULE)
 # SDK 安装：归档 + 模块接口 + glTF 三方（fastgltf/simdjson 归档 ~15MB，
 # 同样按符号拉取）

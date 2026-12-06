@@ -10,7 +10,7 @@
 option(KWIK_ENABLE_VIDEO "Build video extension" ON)             # OFF=不编 video 插件
 option(KWIK_VIDEO_FFMPEG "Build FFmpeg media player backend" ON) # OFF=仅 Null 播放器
 
-set(FFMPEG_SRC   ${CMAKE_SOURCE_DIR}/third_party/FFmpeg)
+set(FFMPEG_SRC   ${PROJECT_SOURCE_DIR}/third_party/FFmpeg)
 set(FFMPEG_BUILD ${CMAKE_BINARY_DIR}/ffmpeg-build)
 set(KWIK_HAVE_FFMPEG OFF)
 

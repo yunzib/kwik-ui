@@ -1,0 +1,1345 @@
+// GCC16 模块边界守卫：C 标准头直取 mingw-w64 纯 C 版本（include_next），
+// 绕开 libstdc++ 的 C++ 包装头——否则 windows.h→stdlib.h→mm_malloc→xmmintrin
+// 的文本链与 import std 的同名声明产生语言链接冲突
+// 内在函数头同因：mingw intrin.h 将 x86intrin 包进 extern "C"（文本侧 C 链接），
+// 与 std 模块内 C++ 链接的同名声明冲突——预置 guard 使文本路径落空（声明仍由
+// import std 提供，用户代码无感）
+#include <vulkan/vulkan.h>
+#if defined(_WIN32)
+#include <Windows.h>
+#include <vulkan/vulkan_win32.h>
+#elif defined(__linux__)
+// Wayland 原生呈现：nativeHandle = wl_surface*，display 经 wl_surface_get_display 取回
+#include <vulkan/vulkan_wayland.h>
+#include <wayland-client.h>
+#endif
+// memcpy/strcmp 族 std 模块不导出（using 声明不可导出），文本 string.h 提供全局名（无 C++ 包装，与 std 模块无冲突）
+#include <string.h>
+#include "kwik/render/vulkan/vulkan_context.h"
+#include "kwik/std_umbrella.h"
+#include "kwik/core/types.h"
+#include "kwik/core/log.h"
+
+#include "kwik/compat.h"    // kwik::source_location / kwik::format（须在 import std 之后）
+
+// ── 单位四边形（所有管线复用）──────────────────────────────────
+namespace {
+const float kQuadVertices[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
+const std::uint16_t kQuadIndices[] = {0, 1, 2, 0, 2, 3};
+constexpr std::uint32_t MAX_FRAMES_IN_FLIGHT = VulkanContext::kMaxFramesInFlight;    // 别名到导出常量（唯一事实源）
+}    // namespace
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                                    VkDebugUtilsMessageTypeFlagsEXT /*type*/,
+                                                    const VkDebugUtilsMessengerCallbackDataEXT *data,
+                                                    void * /*userData*/) {
+    if (!data) return VK_FALSE;
+    switch (severity) {
+    case VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT: Log::error("[VK] {}", data->pMessage); break;
+    case VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT: Log::warn("[VK] {}", data->pMessage); break;
+    default: Log::debug("[VK] {}", data->pMessage); break;
+    }
+    return VK_FALSE;
+}
+
+// ================================================================
+// 析构 / shutdown
+// ================================================================
+VulkanContext::~VulkanContext() {
+    shutdown();
+}
+void VulkanContext::shutdown() {
+    if (vkDevice_ == VK_NULL_HANDLE) return;
+    vkDeviceWaitIdle(vkDevice_);
+    destroyCanvas();    // scFramebuffers_ + depth（SC 图归 swapchain，随链销毁）
+    for (auto &s : imageAvailableSemaphores_)
+        if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
+    imageAvailableSemaphores_.clear();
+    for (auto &s : renderFinishedSemaphores_)
+        if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
+    renderFinishedSemaphores_.clear();
+    for (auto &f : inFlightFences_)
+        if (f != VK_NULL_HANDLE) vkDestroyFence(vkDevice_, f, nullptr);
+    inFlightFences_.clear();
+    if (commandPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(vkDevice_, commandPool_, nullptr);
+    if (indexBufferMemory_ != VK_NULL_HANDLE) {
+        vkDestroyBuffer(vkDevice_, indexBuffer_, nullptr);
+        vkFreeMemory(vkDevice_, indexBufferMemory_, nullptr);
+    }
+    if (vertexBufferMemory_ != VK_NULL_HANDLE) {
+        vkDestroyBuffer(vkDevice_, vertexBuffer_, nullptr);
+        vkFreeMemory(vkDevice_, vertexBufferMemory_, nullptr);
+    }
+    if (renderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(vkDevice_, renderPass_, nullptr);
+    if (renderPassPlain_ != VK_NULL_HANDLE) vkDestroyRenderPass(vkDevice_, renderPassPlain_, nullptr);
+    renderPass_ = renderPassPlain_ = VK_NULL_HANDLE;
+    if (pipelineCache_ != VK_NULL_HANDLE) {
+        vkDestroyPipelineCache(vkDevice_, pipelineCache_, nullptr);
+        pipelineCache_ = VK_NULL_HANDLE;
+    }
+
+    cleanupSwapchain();
+    if (vkSurface_ != VK_NULL_HANDLE) vkDestroySurfaceKHR(vkInstance_, vkSurface_, nullptr);
+    if (vkDevice_ != VK_NULL_HANDLE) vkDestroyDevice(vkDevice_, nullptr);
+    if (debugMessenger_ != VK_NULL_HANDLE) {
+        auto destroyFn =
+            (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(vkInstance_, "vkDestroyDebugUtilsMessengerEXT");
+        if (destroyFn) destroyFn(vkInstance_, debugMessenger_, nullptr);
+    }
+    if (vkInstance_ != VK_NULL_HANDLE) vkDestroyInstance(vkInstance_, nullptr);
+    vkDevice_ = VK_NULL_HANDLE;
+}
+// ================================================================
+// initialize — 核心初始化（Instance → Device → Swapchain → ...）
+// ================================================================
+bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int height) {
+    depthEnabled_ = enable3D;    // 114：静态声明，pass/framebuffer/depth 全链据此
+    // Wayland（及任何 currentExtent undefined 的 WSI）首次建链的唯一尺寸来源；
+    // Win32 的 caps.currentExtent 恒有定义，传入值在 createSwapchain 内被覆盖
+    if (width > 0 && height > 0) {
+        swapchainExtent_ = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    if (!createInstance(nativeHandle)) return false;
+    Log::info("[startup] ctx.createInstance = {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+
+    auto t1 = std::chrono::steady_clock::now();
+    if (!pickPhysicalDevice()) return false;
+    Log::info("[startup] ctx.pickPhysicalDevice = {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count());
+
+    auto t2 = std::chrono::steady_clock::now();
+    if (!createLogicalDevice()) {
+        shutdown();
+        return false;
+    }
+    Log::info("[startup] ctx.createLogicalDevice = {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t2).count());
+    vkGetDeviceQueue(vkDevice_, queueFamilyIndex_, 0, &vkQueue_);
+
+    // ── 管线缓存（§四）：14 条管线工厂共用，加速同源派生（blurH/blurV 等）；
+    //    进程内生效，磁盘持久化留作后续 ──
+    VkPipelineCacheCreateInfo pcci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    if (vkCreatePipelineCache(vkDevice_, &pcci, nullptr, &pipelineCache_) != VK_SUCCESS) {
+        pipelineCache_ = VK_NULL_HANDLE;    // 可选加速，失败降级为无缓存继续
+    }
+
+    auto t3 = std::chrono::steady_clock::now();
+    if (!createSwapchain()) {
+        shutdown();
+        return false;
+    }
+    Log::info("[startup] ctx.createSwapchain = {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t3).count());
+
+    auto t4 = std::chrono::steady_clock::now();
+    if (!createRenderPass()) {
+        shutdown();
+        return false;
+    }
+    Log::info("[startup] ctx.createRenderPass(双变体) = {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t4).count());
+
+    auto t5 = std::chrono::steady_clock::now();
+    if (!createCommandBuffers()) {
+        shutdown();
+        return false;
+    }
+    Log::info("[startup] ctx.createCommandBuffers = {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t5).count());
+
+    // 114 depth 静态声明：仅 enable3D 窗口建全屏 D16 附件（4.6M @1920×1200）；
+    // 2D 窗口恒不建，主 pass 走 plain 变体
+    if (depthEnabled_) {
+        auto t6 = std::chrono::steady_clock::now();
+        if (!createDepthImage()) {
+            shutdown();
+            return false;
+        }
+        Log::info("[startup] ctx.createDepthImage = {} ms",
+                  std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t6).count());
+    }
+
+    auto t7 = std::chrono::steady_clock::now();
+    if (!createScFramebuffers()) {
+        shutdown();
+        return false;
+    }
+    Log::info("[startup] ctx.createScFramebuffers = {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t7).count());
+
+    auto t8 = std::chrono::steady_clock::now();
+    if (!createVertexBuffer()) {
+        shutdown();
+        return false;
+    }
+    Log::info("[startup] ctx.createVertexBuffer = {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t8).count());
+
+    auto t9 = std::chrono::steady_clock::now();
+    if (!createSyncObjects()) {
+        shutdown();
+        return false;
+    }
+    Log::info("[startup] ctx.createSyncObjects = {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t9).count());
+    return true;
+}
+// ================================================================
+// resize — 重建 swapchain + canvas，返回 bool
+// ================================================================
+// ================================================================
+// resize — 重建 swapchain + canvas，返回 bool
+// 短路判断改用 surface 实际尺寸（caps.currentExtent），事件参数 w/h 仅作日志参考；
+// 成功重建后置位 justRecreated_，通知下一成功帧强制全量重绘。
+// ================================================================
+bool VulkanContext::resize(int w, int h) {
+    // ── ① 查询 surface 当前真实尺寸（Windows 上 currentExtent 恒为窗口客户区）──
+    VkSurfaceCapabilitiesKHR caps;
+    VkResult capsResult = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
+    if (capsResult != VK_SUCCESS) {
+        Log::error("resize: vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed: {}", static_cast<int>(capsResult),
+                   kwik::source_location::current());
+        return false;
+    }
+
+    // ── ② 最小化/不可见（0×0）：不可重建，直接失败（调用方决定跳帧/重试）──
+    if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
+        Log::debug("resize: surface 0x0 (minimized), skip (event {}x{})", w, h, kwik::source_location::current());
+        return false;
+    }
+
+    // ── ③ 短路：以 surface 真实尺寸为准（而非事件参数，事件可能滞后）──
+    //    currentExtent 为 std::numeric_limits<std::uint32_t>::max() 表示由 swapchain 决定（Win32 不会出现），此时退回事件尺寸比较。
+    //    链缺失（上次失败遗留）时跳过短路必重建——extent 匹配不代表链存在
+    const bool extentDefined = caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max();
+    // currentExtent undefined（Wayland）：事件尺寸为准；0×0 的"原地重建"
+    // 调用（如 SUBOPTIMAL 自愈）沿用当前 extent，不得退回 0 被 clamp 成 1×1
+    const std::uint32_t targetW =
+        extentDefined ? caps.currentExtent.width : (w > 0 ? static_cast<std::uint32_t>(w) : swapchainExtent_.width);
+    const std::uint32_t targetH =
+        extentDefined ? caps.currentExtent.height : (h > 0 ? static_cast<std::uint32_t>(h) : swapchainExtent_.height);
+    if (swapchain_ != VK_NULL_HANDLE && swapchainExtent_.width == targetW && swapchainExtent_.height == targetH) {
+        Log::debug("resize: extent unchanged {}x{} (event {}x{}), skip", swapchainExtent_.width,
+                   swapchainExtent_.height, w, h, kwik::source_location::current());
+        return true;
+    }
+
+    const std::uint32_t oldW = swapchainExtent_.width;
+    const std::uint32_t oldH = swapchainExtent_.height;
+
+    vkDeviceWaitIdle(vkDevice_);
+
+    // ── ④ 仅释放 + 重建 swapchain 和 canvas（不碰 sync objects / command buffers）──
+    destroyCanvas();
+
+    // 保留旧 swapchain 句柄，经 oldSwapchain 传入新建（spec 要求：同 surface 上存在
+    // 未 retire 的 swapchain 时必须传 oldSwapchain，否则可能 NATIVE_WINDOW_IN_USE）
+    VkSwapchainKHR oldSwapchain = swapchain_;
+    swapchain_ = VK_NULL_HANDLE;
+    for (auto &iv : swapchainImageViews_) {
+        if (iv) vkDestroyImageView(vkDevice_, iv, nullptr);
+    }
+    swapchainImageViews_.clear();
+    swapchainImages_.clear();
+    accumulatedDirtyRects_.clear();
+    accumulatedDamageLogical_.clear();    // 新链各图内容失效，双域账本一并重置
+    swapchainImageLayouts_.clear();
+
+    // currentExtent 未定义（Wayland）：createSwapchain 无法从 caps 取目标尺寸，
+    // 只能 clamp 现有 swapchainExtent_——必须先把目标值写回，否则重建仍是旧尺寸
+    // （最大化/手动缩放在 Wayland 下表现为 surface 变大、buffer 停在左上角的根因）
+    if (!extentDefined) swapchainExtent_ = {targetW, targetH};
+
+    if (!createSwapchain(oldSwapchain)) {
+        Log::error("resize: createSwapchain failed ({}x{})", targetW, targetH, kwik::source_location::current());
+        if (oldSwapchain != VK_NULL_HANDLE) { vkDestroySwapchainKHR(vkDevice_, oldSwapchain, nullptr); }
+        // createSwapchain 可能在 view 创建步失败遗留新链半成品——统一释放，
+        // 进入"无 swapchain"恢复态（beginFrame 帧首检测缺失并重试重建）
+        cleanupSwapchain();
+        return false;
+    }
+
+    // 新链已建立，安全销毁旧链
+    if (oldSwapchain != VK_NULL_HANDLE) { vkDestroySwapchainKHR(vkDevice_, oldSwapchain, nullptr); }
+
+    // present 等待信号量按图像索引，数量必须与新链一致（旧链信号量已无在飞
+    // 呈现——上面已 waitIdle），此处整体重建
+    if (!createRenderFinishedSemaphores()) {
+        Log::error("resize: renderFinished semaphore recreation failed ({}x{})", targetW, targetH,
+                   kwik::source_location::current());
+        cleanupSwapchain();
+        return false;
+    }
+
+    // depth 仅 enable3D 窗口随 resize 重建（2D 窗口恒无 depth 附件）
+    if (depthEnabled_ && !createDepthImage()) {
+        Log::error("resize: depth recreation failed ({}x{})", targetW, targetH, kwik::source_location::current());
+        cleanupSwapchain();
+        return false;
+    }
+    if (!createScFramebuffers()) {
+        Log::error("resize: sc framebuffer recreation failed ({}x{})", targetW, targetH,
+                   kwik::source_location::current());
+        // 帧缓冲缺失新链同样不可呈现——释放进"无 swapchain"恢复态
+        // （beginFrame 帧首重试，残件由下次 resize 的 destroyCanvas 清理）
+        cleanupSwapchain();
+        return false;
+    }
+
+    currentImageIndex_ = 0;
+    frameIndex_ = 0;
+    justRecreated_ = true;    // ← 下一成功帧强制全量重绘（新链各图 layout UNDEFINED，内容全部失效）
+
+    Log::info("resize: recreated swapchain+framebuffers {}x{} → {}x{} (event {}x{})", oldW, oldH, swapchainExtent_.width,
+              swapchainExtent_.height, w, h, kwik::source_location::current());
+    return true;
+}
+
+// ================================================================
+// createInstance — Vulkan 实例 + 平台 Surface
+// ================================================================
+bool VulkanContext::createInstance(void *nativeHandle) {
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName = "KwiK UI";
+    app.apiVersion = VK_API_VERSION_1_1;
+    std::vector<const char *> ext = {VK_KHR_SURFACE_EXTENSION_NAME};
+#if defined(_WIN32)
+    ext.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
+#elif defined(__linux__)
+    ext.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+#endif
+    ext.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ci.pApplicationInfo = &app;
+    ci.enabledExtensionCount = (std::uint32_t)ext.size();
+    ci.ppEnabledExtensionNames = ext.data();
+
+    // 条件启用 validation layer
+    const char *validationLayers[] = {"VK_LAYER_KHRONOS_validation"};
+    std::uint32_t layerCount;
+    vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+    std::vector<VkLayerProperties> available(layerCount);
+    vkEnumerateInstanceLayerProperties(&layerCount, available.data());
+    bool hasValidation = false;
+    for (auto &l : available) {
+        if (strcmp(l.layerName, "VK_LAYER_KHRONOS_validation") == 0) {
+            hasValidation = true;
+            break;
+        }
+    }
+    // KWIK_VALIDATION 环境变量覆盖编译期开关：=1 强制开（自查/冒烟），=0 强制关，
+    // 未设则按 KWIK_ENABLE_VALIDATION 编译选项
+    bool wantValidation = false;
+#ifdef KWIK_ENABLE_VALIDATION
+    wantValidation = true;
+#endif
+    if (const char *venv = std::getenv("KWIK_VALIDATION")) { wantValidation = (venv[0] == '1'); }
+    if (wantValidation && hasValidation) {
+        ci.enabledLayerCount = 1;
+        ci.ppEnabledLayerNames = validationLayers;
+    }
+
+    // 创建实例（若不支持 VK_EXT_debug_utils 则降级重试）
+    VkResult instResult = vkCreateInstance(&ci, nullptr, &vkInstance_);
+    if (instResult == VK_ERROR_EXTENSION_NOT_PRESENT) {
+        ext.pop_back();    // 去掉 VK_EXT_debug_utils
+        ci.enabledExtensionCount = (std::uint32_t)ext.size();
+        instResult = vkCreateInstance(&ci, nullptr, &vkInstance_);
+    }
+    if (instResult != VK_SUCCESS) return false;
+
+    // ── 注册 Debug Messenger ──
+    auto vkCreateDebugUtilsMessengerEXT =
+        (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(vkInstance_, "vkCreateDebugUtilsMessengerEXT");
+    if (vkCreateDebugUtilsMessengerEXT && hasValidation) {
+        VkDebugUtilsMessengerCreateInfoEXT dci{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+        dci.messageSeverity =
+            VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
+        dci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
+                          | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+        dci.pfnUserCallback = debugCallback;
+        vkCreateDebugUtilsMessengerEXT(vkInstance_, &dci, nullptr, &debugMessenger_);
+    }
+
+#if defined(_WIN32)
+    VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+    si.hinstance = GetModuleHandle(nullptr);
+    si.hwnd = static_cast<HWND>(nativeHandle);
+    if (vkCreateWin32SurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
+        vkDestroyInstance(vkInstance_, nullptr);
+        vkInstance_ = VK_NULL_HANDLE;
+        return false;
+    }
+#elif defined(__linux__)
+    // Wayland 原生：nativeHandle 即 wl_surface*；wl_display 由 surface 反查，
+    // 与窗口后端同一连接（合成器要求 surface 与 display 同源）
+    auto *wlSurface = static_cast<wl_surface *>(nativeHandle);
+    if (!wlSurface) return false;
+    VkWaylandSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR};
+    si.display = wl_proxy_get_display(reinterpret_cast<wl_proxy *>(wlSurface));
+    si.surface = wlSurface;
+    if (vkCreateWaylandSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
+        vkDestroyInstance(vkInstance_, nullptr);
+        vkInstance_ = VK_NULL_HANDLE;
+        return false;
+    }
+#endif
+    return true;
+}
+// ================================================================
+// pickPhysicalDevice — 选取第一个满足条件的 GPU
+// ================================================================
+bool VulkanContext::pickPhysicalDevice() {
+    std::uint32_t n = 0;
+    vkEnumeratePhysicalDevices(vkInstance_, &n, nullptr);
+    if (n == 0) return false;
+    std::vector<VkPhysicalDevice> devs(n);
+    vkEnumeratePhysicalDevices(vkInstance_, &n, devs.data());
+    vkPhysicalDevice_ = devs[0];
+    std::uint32_t fn = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(vkPhysicalDevice_, &fn, nullptr);
+    std::vector<VkQueueFamilyProperties> fams(fn);
+    vkGetPhysicalDeviceQueueFamilyProperties(vkPhysicalDevice_, &fn, fams.data());
+    for (std::uint32_t i = 0; i < fn; i++) {
+        if (fams[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+            VkBool32 present = VK_FALSE;
+            vkGetPhysicalDeviceSurfaceSupportKHR(vkPhysicalDevice_, i, vkSurface_, &present);
+            if (present) {
+                queueFamilyIndex_ = i;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+// ================================================================
+// createLogicalDevice
+// ================================================================
+bool VulkanContext::createLogicalDevice() {
+    float pri = 1.0f;
+    VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, queueFamilyIndex_, 1, &pri};
+    std::vector<const char *> exts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+
+    // ── 宿主内存导入（V1 推流批 3 零拷贝）：设备支持即启用；
+    //    KWIK_VK_NO_HOST_IMPORT=1 强制关（回退 memcpy 路径，A/B 对比与兜底）。
+    //    依赖 VK_KHR_external_memory（1.1 核心，实例 API 1.1 满足）──
+    bool hostImport = false;
+    {
+        const char *off = std::getenv("KWIK_VK_NO_HOST_IMPORT");
+        std::uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> props(n);
+        vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, props.data());
+        for (const auto &p : props)
+            if (strcmp(p.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0) hostImport = true;
+        if (off && off[0] == '1') hostImport = false;
+        if (hostImport) {
+            // 拷贝源缓冲（TRANSFER_SRC）须支持宿主分配句柄的导入——规范要求先查能力
+            VkPhysicalDeviceExternalBufferInfo bi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
+            bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            bi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+            VkExternalBufferProperties ep{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+            vkGetPhysicalDeviceExternalBufferProperties(vkPhysicalDevice_, &bi, &ep);
+            if (!(ep.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT))
+                hostImport = false;
+        }
+    }
+    if (hostImport) exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+
+    // 启用 dualSrcBlend: LCD 子像素文字需要每通道独立混合因子
+    VkPhysicalDeviceFeatures supported{};
+    vkGetPhysicalDeviceFeatures(vkPhysicalDevice_, &supported);
+    VkPhysicalDeviceFeatures enabled{};
+    enabled.dualSrcBlend = supported.dualSrcBlend;
+
+    VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    di.queueCreateInfoCount = 1;
+    di.pQueueCreateInfos = &qi;
+    di.enabledExtensionCount = static_cast<std::uint32_t>(exts.size());
+    di.ppEnabledExtensionNames = exts.data();
+    di.pEnabledFeatures = &enabled;
+    if (vkCreateDevice(vkPhysicalDevice_, &di, nullptr, &vkDevice_) != VK_SUCCESS) return false;
+
+    if (hostImport) {
+        getHostPointerProps_ = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
+            vkGetDeviceProcAddr(vkDevice_, "vkGetMemoryHostPointerPropertiesEXT"));
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &hp;
+        vkGetPhysicalDeviceProperties2(vkPhysicalDevice_, &p2);
+        hostImportAlignment_ = hp.minImportedHostPointerAlignment;
+        if (!getHostPointerProps_ || hostImportAlignment_ == 0) getHostPointerProps_ = nullptr;
+    }
+    Log::info("[startup] host memory import (zero-copy video) = {}{}", getHostPointerProps_ ? "on" : "off",
+              getHostPointerProps_ ? kwik::format(", align {}", hostImportAlignment_) : std::string());
+    return true;
+}
+// ================================================================
+// beginFrame — 获取 swapchain + 结转伤害账本 + 开主 pass（直渲当前 SC 图）
+// 返回 FrameToken（drawable=U 物理域 / drawableLogical=U 逻辑域）或
+// nullopt（swapchain 不可用）
+// 增量绘制核心：U = 本帧伤害 ∪ 当前图陈旧区 H_i；带外像素 = 该图上次呈现
+// 后未被动过的区域（内容没变过），旧像素即最新像素，不画即正确；带内用
+// 本帧保留式清单重放覆盖，画出来即最新状态。U 必须"实际重绘"而非只框住：
+// renderArea/scissor 用 U 物理域，回放剔除带用 U 逻辑域（FrameToken
+// drawableLogical 供 render_thread 传给 replay）——只框不画会让陈旧区
+// 永不修正（闪烁/残留根因）。三兜底升级全量：首用（layout UNDEFINED）/
+// justRecreated / U 面积>65% 屏幕——判定对象从旧拷贝方案的"拷贝区域"
+// 平移为"重放区域"。
+// ================================================================
+std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysical,
+                                                    const Rect &frameDamageLogical) {
+    // ── ⓪' swapchain 缺失（上次 resize 失败遗留）：先尝试重建——缺失态下
+    //    每帧对 NULL 句柄 acquire 属非法调用（画面永久冻结且无法自愈）；
+    //    surface 仍不可用（最小化等）则跳帧，下帧再试 ──
+    if (swapchain_ == VK_NULL_HANDLE) {
+        Log::info("beginFrame: swapchain missing -> try recreate");
+        if (!resize(0, 0)) return std::nullopt;
+    }
+    // ── ⓪ 上一帧报告过 SUBOPTIMAL：surface 与 swapchain 已不匹配 ──
+    // 主动重建（resize 内部以 caps.currentExtent 为准，参数仅作日志），
+    // 本帧跳过；重建置位 justRecreated_，下一帧强制全量重绘。
+    if (suboptimalPending_) {
+        suboptimalPending_ = false;
+        Log::info("beginFrame: suboptimal pending -> recreate swapchain");
+        resize(0, 0);
+        return std::nullopt;
+    }
+    // ── ① 等待当前帧槽完成 ──
+    VkResult fenceWait = vkWaitForFences(vkDevice_, 1, &inFlightFences_[frameIndex_], VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+    if (fenceWait != VK_SUCCESS) {
+        Log::error("beginFrame: vkWaitForFences failed: {}", static_cast<int>(fenceWait),
+                   kwik::source_location::current());
+        return std::nullopt;
+    }
+
+    // ── ② 获取 swapchain 图像 ──
+    VkResult r = vkAcquireNextImageKHR(vkDevice_, swapchain_, std::numeric_limits<std::uint64_t>::max(), imageAvailableSemaphores_[frameIndex_],
+                                       VK_NULL_HANDLE, &currentImageIndex_);
+    Log::info("[Ctx] acquire result={} image={}", static_cast<int>(r), currentImageIndex_);
+
+    // ── swapchain out-of-date → 重建后跳过当前帧 ──
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+        VkSurfaceCapabilitiesKHR caps;
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
+        if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
+            return std::nullopt;    // 窗口最小化/不可见
+        }
+        // Wayland 的 currentExtent 为 undefined（UINT32_MAX）：resize(0,0)
+        // 在内部退回当前 extent / 事件值，不能把 UINT32_MAX 强转 int 传入
+        const bool extentDefined = caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max();
+        Log::debug("beginFrame: swapchain out-of-date, {}x{} → {}x{}, recreating + skip frame", swapchainExtent_.width,
+                   swapchainExtent_.height, extentDefined ? caps.currentExtent.width : swapchainExtent_.width,
+                   extentDefined ? caps.currentExtent.height : swapchainExtent_.height, kwik::source_location::current());
+        resize(extentDefined ? static_cast<int>(caps.currentExtent.width) : 0,
+               extentDefined ? static_cast<int>(caps.currentExtent.height) : 0);
+        // ── 已重建 swapchain，但当前帧命令仍按旧尺寸录制 → 跳过，下帧尺寸匹配 ──
+        return std::nullopt;
+    }
+
+    if (r == VK_ERROR_SURFACE_LOST_KHR) {
+        Log::error("beginFrame: VK_ERROR_SURFACE_LOST_KHR", kwik::source_location::current());
+        return std::nullopt;
+    }
+    // VK_SUBOPTIMAL_KHR 视为成功，不触发 resize
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+        Log::error("beginFrame: vkAcquireNextImageKHR failed: {}", static_cast<int>(r),
+                   kwik::source_location::current());
+        return std::nullopt;
+    }
+
+    // ── SUBOPTIMAL：图像本身可用（信号量已 signal，必须正常走完本帧消费它），──
+    // ── 但 surface 与 swapchain 尺寸已不匹配，标记下一帧重建。              ──
+    // ── 注意：不能像 OUT_OF_DATE 一样直接跳帧——跳帧会遗留已 signal 的     ──
+    // ── imageAvailable 信号量，破坏后续 acquire/submit 同步。              ──
+    if (r == VK_SUBOPTIMAL_KHR) {
+        Log::info("beginFrame: acquire SUBOPTIMAL -> schedule recreate");
+        suboptimalPending_ = true;
+    }
+
+    // Log::info("beginFrame: acquired img={} slot={} result={}", currentImageIndex_, frameIndex_, (int)r);
+
+    vkResetFences(vkDevice_, 1, &inFlightFences_[frameIndex_]);
+
+    // ── ③ 开始录制 ──
+    vkResetCommandBuffer(commandBuffers_[frameIndex_], 0);
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(commandBuffers_[frameIndex_], &bi);
+
+    // ── ③' 每帧显式清深度一次（depth=1；仅 enable3D 窗口）──
+    // pass 用 LOAD 保留（液态玻璃中断/恢复不丢深度），清深改由帧首完成：
+    // UNDEFINED→TRANSFER_DST（弃旧内容）→ clear → DEPTH_ATTACHMENT（= initialLayout）
+    if (depthEnabled_) {
+        VkCommandBuffer cbk = commandBuffers_[frameIndex_];
+        VkImageSubresourceRange dsRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        VkImageMemoryBarrier toClear{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        toClear.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        toClear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        toClear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toClear.image = canvasDepthImage_;
+        toClear.subresourceRange = dsRange;
+        toClear.srcQueueFamilyIndex = toClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        vkCmdPipelineBarrier(cbk, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &toClear);
+        VkClearDepthStencilValue dsv{1.0f, 0};
+        vkCmdClearDepthStencilImage(cbk, canvasDepthImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dsv, 1, &dsRange);
+        VkImageMemoryBarrier toAtt{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        toAtt.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toAtt.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        toAtt.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toAtt.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        toAtt.image = canvasDepthImage_;
+        toAtt.subresourceRange = dsRange;
+        toAtt.srcQueueFamilyIndex = toAtt.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        vkCmdPipelineBarrier(cbk, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &toAtt);
+    }
+
+    // ── ③'' 帧首预处理钩子（V1 推流）──
+    // 此刻 fence 等待刚完成（③ 前）且命令缓冲已开始（③ 后）、主 pass 未开：
+    // 录流纹理上传等 transfer 命令的唯一合法窗口。资源通道 drain 也移此
+    // （VulkanBackend::prePassRecord），语义与原 beginFrame 内调用一致。
+    if (prePassHook_) prePassHook_(commandBuffers_[frameIndex_]);
+
+    // ── ④ 伤害账本结转 + 可画域计算（增量绘制核心，无持久画布）──
+    // U 双域 = 本帧伤害 ∪ 当前图陈旧区 H_i（像素对齐取整）；三兜底升级全量。
+    // 当前图账本不在此时清零——present 成功后才清（present 失败重试时 H_i
+    // 未消费，重试帧 U 不缩水，幂等）；其余图并入本帧伤害（union 幂等）
+    const bool firstUse = swapchainImageLayouts_[currentImageIndex_] == VK_IMAGE_LAYOUT_UNDEFINED;
+    auto [U, ULogical] = resolveFrameDamage(frameDamagePhysical, frameDamageLogical);
+    const double screenArea = static_cast<double>(swapchainExtent_.width) * swapchainExtent_.height;
+    if (firstUse || justRecreated_ || (U.width * U.height) > screenArea * 0.65) {
+        U = Rect{0.0f, 0.0f, static_cast<float>(swapchainExtent_.width), static_cast<float>(swapchainExtent_.height)};
+        ULogical = U;    // 双域同步全量（逻辑域与清单 bounds 同系）
+    }
+    justRecreated_ = false;    // 兜底已消费（原 consumeJustRecreated 语义并入）
+
+    // ── ④' 主图布局就位：tracked → COLOR_ATTACHMENT（与 pass initialLayout 对齐）──
+    // 首用 UNDEFINED（内容弃用，全量兜底已覆盖）/ 上帧呈现后 PRESENT_SRC，均需
+    // 显式转换；pass 结束 finalLayout 自动回 PRESENT_SRC（endFrame 记账）。
+    // UNDEFINED 按规范要求 TOP_OF_PIPE 源阶段
+    {
+        VkImageMemoryBarrier toColor{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        toColor.srcAccessMask = 0;
+        toColor.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        toColor.oldLayout = swapchainImageLayouts_[currentImageIndex_];
+        toColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        toColor.srcQueueFamilyIndex = toColor.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toColor.image = swapchainImages_[currentImageIndex_];
+        toColor.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(commandBuffers_[frameIndex_], VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &toColor);
+        swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    }
+
+    // ── ⑤ 主 pass：直渲当前 SC image（framebuffer=当前图，renderArea=U）──
+    // LOAD_OP_LOAD 保留带外历史像素（增量正确性根基）；renderArea 收口到 U
+    // 免 tile GPU 全屏 on-tile load（renderArea 外 load/store 不触碰，规范保证）
+    // 114：pass 变体随 enable3D（2D 窗口跑 plain，仅色附件）
+    VkRenderPassBeginInfo rpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rpInfo.renderPass = depthEnabled_ ? renderPass_ : renderPassPlain_;
+    rpInfo.framebuffer = scFramebuffers_[currentImageIndex_];
+    rpInfo.renderArea = {{static_cast<std::int32_t>(U.x), static_cast<std::int32_t>(U.y)},
+                         {static_cast<std::uint32_t>(U.width), static_cast<std::uint32_t>(U.height)}};
+    VkClearValue cvs[2];
+    cvs[0].color = {{0.96f, 0.96f, 0.96f, 1.0f}};    // LOAD_OP_LOAD 下不生效，占位防驱动告警
+    cvs[1].depthStencil = {1.0f, 0};
+    rpInfo.clearValueCount = depthEnabled_ ? 2 : 1;
+    rpInfo.pClearValues = cvs;
+    vkCmdBeginRenderPass(commandBuffers_[frameIndex_], &rpInfo, VK_SUBPASS_CONTENTS_INLINE);
+
+    // ── ⑥ Viewport 全屏 / Scissor = U（回放绘制被硬件限制在可画域内）──
+    VkViewport vp{0,    0,   static_cast<float>(swapchainExtent_.width), static_cast<float>(swapchainExtent_.height),
+                  0.0f, 1.0f};
+    vkCmdSetViewport(commandBuffers_[frameIndex_], 0, 1, &vp);
+    VkRect2D sc{{static_cast<std::int32_t>(U.x), static_cast<std::int32_t>(U.y)},
+                {static_cast<std::uint32_t>(U.width), static_cast<std::uint32_t>(U.height)}};
+    vkCmdSetScissor(commandBuffers_[frameIndex_], 0, 1, &sc);
+
+    return FrameToken{
+        .commandBuffer = commandBuffers_[frameIndex_],
+        .extent = swapchainExtent_,
+        .vertexBuffer = vertexBuffer_,
+        .indexBuffer = indexBuffer_,
+        .drawable = U,
+        .drawableLogical = ULogical,
+    };
+}
+// ================================================================
+// endFrame — 结束 render pass（finalLayout=PRESENT_SRC_KHR 自动达呈现布局）
+// 无持久画布后不再有 canvas→SC 拷贝段：正常帧零手动 barrier、零拷贝带宽；
+// 伤害账本已在 beginFrame 结转（resolveFrameDamage），present 直接提交
+// ================================================================
+void VulkanContext::endFrame() {
+    vkCmdEndRenderPass(commandBuffers_[frameIndex_]);
+    // pass finalLayout 已把颜色附件转到 PRESENT_SRC——记账供下帧 beginFrame
+    // 的布局就位 barrier（PRESENT→COLOR）与首用判定（UNDEFINED）使用
+    swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkEndCommandBuffer(commandBuffers_[frameIndex_]);
+}
+
+// ================================================================
+// present — 提交 + 呈现，内含 out-of-date 自愈
+// ================================================================
+bool VulkanContext::present() {
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    VkPipelineStageFlags stages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+    si.waitSemaphoreCount = 1;
+    si.pWaitSemaphores = &imageAvailableSemaphores_[frameIndex_];
+    si.pWaitDstStageMask = stages;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &commandBuffers_[frameIndex_];
+    // present 等待信号量必须按被呈现的图像索引：该图完成呈现前它仍被
+    // swapchain 占用，按帧槽复用会与上一轮同槽的 present 重叠（VUID 00067）
+    VkSemaphore renderDone = renderFinishedSemaphores_[currentImageIndex_];
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &renderDone;
+
+    VkResult submitResult = vkQueueSubmit(vkQueue_, 1, &si, inFlightFences_[frameIndex_]);
+    if (submitResult != VK_SUCCESS) {
+        Log::error("present: vkQueueSubmit failed: {}", static_cast<int>(submitResult),
+                   kwik::source_location::current());
+        // 恢复槽位不变量：本帧 fence 已在 beginFrame reset、imageAvailable 已被
+        // acquire signal——失败帧无提交者，轮转回本槽时 vkWaitForFences
+        // (std::numeric_limits<std::uint64_t>::max()) 将永久阻塞；且已 signal 的信号量复用给下轮 acquire
+        // 属未定义行为。空提交等掉信号量并 signal fence。
+        VkSubmitInfo recovery{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        VkPipelineStageFlags recoveryStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        recovery.waitSemaphoreCount = 1;
+        recovery.pWaitSemaphores = &imageAvailableSemaphores_[frameIndex_];
+        recovery.pWaitDstStageMask = &recoveryStage;
+        VkResult recoveryResult = vkQueueSubmit(vkQueue_, 1, &recovery, inFlightFences_[frameIndex_]);
+        if (recoveryResult != VK_SUCCESS) {
+            // 空提交也失败 = 设备级错误（LOST/OOM），fence 无法恢复，后续
+            // 等待/提交将逐个显式失败——只记日志不吞错
+            Log::error("present: recovery submit failed: {}", static_cast<int>(recoveryResult),
+                       kwik::source_location::current());
+        }
+        frameIndex_ = (frameIndex_ + 1) % MAX_FRAMES_IN_FLIGHT;    // 保持槽位轮转
+        return false;
+    }
+
+    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &renderDone;
+    pi.swapchainCount = 1;
+    pi.pSwapchains = &swapchain_;
+    pi.pImageIndices = &currentImageIndex_;
+
+    VkResult presentResult = vkQueuePresentKHR(vkQueue_, &pi);
+    // Log::info("present: result={} img={} slot={}", (int)presentResult, currentImageIndex_, frameIndex_);
+    if (presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR) {
+        Log::warn("present: failed result={} (frame not shown)", (int)presentResult);
+    }
+
+    // present 侧 SUBOPTIMAL 同样安排下一帧重建（帧已正常呈现，仅是被拉伸）
+    if (presentResult == VK_SUBOPTIMAL_KHR) { suboptimalPending_ = true; }
+
+    frameIndex_ = (frameIndex_ + 1) % MAX_FRAMES_IN_FLIGHT;
+    const bool ok = presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR;
+    if (ok) {
+        // 呈现成功：本图 U 区已上屏，陈旧账清零（物理+逻辑双域）。账本在此清
+        // 而非 beginFrame——present 失败重试时 H_i 未消费，重试帧 U 不缩水
+        // （幂等），丢帧后该图下次 acquire 仍会重放陈旧区自愈
+        accumulatedDirtyRects_[currentImageIndex_] = {};
+        accumulatedDamageLogical_[currentImageIndex_] = {};
+    }
+    return ok;
+}
+// ======================================================================
+// 交换链
+// ======================================================================
+bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
+    VkSurfaceCapabilitiesKHR caps;
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
+    std::uint32_t fmtCount;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(vkPhysicalDevice_, vkSurface_, &fmtCount, nullptr);
+    std::vector<VkSurfaceFormatKHR> fmts(fmtCount);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(vkPhysicalDevice_, vkSurface_, &fmtCount, fmts.data());
+    // 使用 UNORM 而非 SRGB: SRGB 格式会导致硬件在线性空间混合, 使文字边缘偏软
+    // UNORM + SRGB_NONLINEAR 色彩空间 = sRGB 空间混合, 与浏览器一致, 文字更清晰
+    swapchainFormat_ = VK_FORMAT_R8G8B8A8_UNORM;
+    for (auto &f : fmts) {
+        if (f.format == VK_FORMAT_R8G8B8A8_UNORM) {
+            swapchainFormat_ = f.format;
+            break;
+        }
+    }
+    std::uint32_t pmCount;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(vkPhysicalDevice_, vkSurface_, &pmCount, nullptr);
+    std::vector<VkPresentModeKHR> pms(pmCount);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(vkPhysicalDevice_, vkSurface_, &pmCount, pms.data());
+    VkPresentModeKHR pm = VK_PRESENT_MODE_FIFO_KHR;
+    for (auto &m : pms) {
+        if (m == VK_PRESENT_MODE_MAILBOX_KHR) {
+            pm = m;
+            break;
+        }
+    }
+    if (caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max())
+        swapchainExtent_ = caps.currentExtent;
+    else
+        swapchainExtent_ = {
+            std::clamp((std::uint32_t)swapchainExtent_.width, caps.minImageExtent.width, caps.maxImageExtent.width),
+            std::clamp((std::uint32_t)swapchainExtent_.height, caps.minImageExtent.height, caps.maxImageExtent.height)};
+
+    std::uint32_t imgCount = caps.minImageCount + 1;
+    if (caps.maxImageCount > 0 && imgCount > caps.maxImageCount) imgCount = caps.maxImageCount;
+    if (imgCount < 3) imgCount = 3;
+
+    VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    sci.surface = vkSurface_;
+    sci.minImageCount = imgCount;
+    sci.imageFormat = swapchainFormat_;
+    sci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    sci.imageExtent = swapchainExtent_;
+    sci.imageArrayLayers = 1;
+    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT;    // 玻璃捕获源=当前 SC 图（直渲 swapchain，无离屏画布）
+    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    sci.preTransform = caps.currentTransform;
+    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    sci.presentMode = pm;
+    sci.clipped = VK_TRUE;
+    sci.oldSwapchain = oldSwapchain;
+    if (vkCreateSwapchainKHR(vkDevice_, &sci, nullptr, &swapchain_) != VK_SUCCESS) return false;
+    std::uint32_t n;
+    vkGetSwapchainImagesKHR(vkDevice_, swapchain_, &n, nullptr);
+    swapchainImages_.resize(n);
+
+    accumulatedDirtyRects_.resize(n);
+    accumulatedDamageLogical_.resize(n);
+    swapchainImageLayouts_.resize(n, VK_IMAGE_LAYOUT_UNDEFINED);
+
+    vkGetSwapchainImagesKHR(vkDevice_, swapchain_, &n, swapchainImages_.data());
+    swapchainImageViews_.resize(n);
+    for (std::uint32_t i = 0; i < n; i++) {
+        VkImageViewCreateInfo iv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        iv.image = swapchainImages_[i];
+        iv.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        iv.format = swapchainFormat_;
+        iv.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        iv.subresourceRange.levelCount = 1;
+        iv.subresourceRange.layerCount = 1;
+        if (vkCreateImageView(vkDevice_, &iv, nullptr, &swapchainImageViews_[i]) != VK_SUCCESS) return false;
+    }
+    return true;
+}
+void VulkanContext::cleanupSwapchain() {
+    for (auto &iv : swapchainImageViews_)
+        if (iv) vkDestroyImageView(vkDevice_, iv, nullptr);
+    swapchainImageViews_.clear();
+    if (swapchain_ != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(vkDevice_, swapchain_, nullptr);
+        swapchain_ = VK_NULL_HANDLE;
+    }
+    swapchainImages_.clear();
+
+    accumulatedDirtyRects_.clear();
+    accumulatedDamageLogical_.clear();
+    swapchainImageLayouts_.clear();
+}
+// ================================================================
+// RenderPass — 主 pass 双变体（114 depth 惰性）：
+//   renderPass_      = color + depth（D16_UNORM, 1x, LOAD；0.2.10 SDF 裁剪
+//                      后无 stencil——D24S8 全屏附件退役为 D16 纯 depth，
+//                      仅 mesh 3D 消费）
+//   renderPassPlain_ = 仅 color（无 depth 引用——subpass 引用 depth 时
+//                      framebuffer 必须在场，惰性激活前 framebuffer 只有
+//                      色附件，故 depth 变体须独立 pass；两变体互不兼容，
+//                      管线按各自变体创建）
+// 主色附件 = SC image（1x, LOAD_OP_LOAD, finalLayout=PRESENT_SRC）直渲
+// swapchain，pass 结束自动达 present 布局；LOAD_OP_LOAD 保留带外历史像素。
+// Depth 用 LOAD + ATTACHMENT initialLayout：液态玻璃帧中途中断/恢复主 pass
+// 时深度内容不丢；每帧开头由 beginFrame 显式清一次 depth=1。
+// ================================================================
+bool VulkanContext::createRenderPass() {
+    VkAttachmentDescription colorAtt{};
+    colorAtt.format = swapchainFormat_;
+    colorAtt.samples = VK_SAMPLE_COUNT_1_BIT;
+    colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    colorAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    colorAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    colorAtt.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    colorAtt.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;    // pass 结束直达 present（无 canvas→SC 拷贝段）
+
+    VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+
+    // ── depth 格式探测前移至此（114：depth 图惰性建，但 depth 变体 pass 在
+    //    init 即创建——格式必须先定，createDepthImage 沿用不再探测）──
+    //    D16 → D32 → D24S8（首个支持 depth attachment 用途者）
+    const VkFormat candidates[] = {VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT};
+    depthFormat_ = VK_FORMAT_D16_UNORM;
+    for (auto fmt : candidates) {
+        VkImageFormatProperties p{};
+        if (vkGetPhysicalDeviceImageFormatProperties(vkPhysicalDevice_, fmt, VK_IMAGE_TYPE_2D,
+                                                     VK_IMAGE_TILING_OPTIMAL,
+                                                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, &p) == VK_SUCCESS) {
+            depthFormat_ = fmt;
+            break;
+        }
+    }
+
+    // ── plain 变体（仅 color，激活前主 pass）──
+    VkSubpassDescription plainSubpass{};
+    plainSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    plainSubpass.colorAttachmentCount = 1;
+    plainSubpass.pColorAttachments = &colorRef;
+    VkRenderPassCreateInfo plainInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    plainInfo.attachmentCount = 1;
+    plainInfo.pAttachments = &colorAtt;
+    plainInfo.subpassCount = 1;
+    plainInfo.pSubpasses = &plainSubpass;
+    if (vkCreateRenderPass(vkDevice_, &plainInfo, nullptr, &renderPassPlain_) != VK_SUCCESS) return false;
+
+    // ── depth 变体（color + depth，mesh 3D 用）──
+    VkAttachmentDescription depthAtt{};
+    depthAtt.format = depthFormat_;
+    depthAtt.samples = VK_SAMPLE_COUNT_1_BIT;
+    depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    depthAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depthAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAtt.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depthAtt.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    VkAttachmentReference depthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colorRef;
+    subpass.pDepthStencilAttachment = &depthRef;
+
+    VkAttachmentDescription atts[] = {colorAtt, depthAtt};
+    VkRenderPassCreateInfo rpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rpInfo.attachmentCount = 2;
+    rpInfo.pAttachments = atts;
+    rpInfo.subpassCount = 1;
+    rpInfo.pSubpasses = &subpass;
+    return vkCreateRenderPass(vkDevice_, &rpInfo, nullptr, &renderPass_) == VK_SUCCESS;
+}
+// ================================================================
+// createScFramebuffers — 每张 SC image 一个 framebuffer（直渲 swapchain，
+// 无持久画布）；颜色附件各绑各的 view。114 depth 惰性：depthActive_ 时
+// 绑 depth pass + 共享单份 depth view（帧首显式清一次，跨帧不承载内容），
+// 否则绑 plain 变体、仅色附件。随 swapchain 生命周期重建。
+// ================================================================
+bool VulkanContext::createScFramebuffers() {
+    const bool withDepth = depthEnabled_;
+    scFramebuffers_.resize(swapchainImageViews_.size());
+    for (std::size_t i = 0; i < swapchainImageViews_.size(); i++) {
+        VkImageView plainAtts[] = {swapchainImageViews_[i]};
+        VkImageView depthAtts[] = {swapchainImageViews_[i], canvasDepthView_};
+        VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fb.renderPass = withDepth ? renderPass_ : renderPassPlain_;
+        fb.attachmentCount = withDepth ? 2 : 1;
+        fb.pAttachments = withDepth ? depthAtts : plainAtts;
+        fb.width = swapchainExtent_.width;
+        fb.height = swapchainExtent_.height;
+        fb.layers = 1;
+        if (vkCreateFramebuffer(vkDevice_, &fb, nullptr, &scFramebuffers_[i]) != VK_SUCCESS) {
+            // 失败即清全部已建项，防半成品残留（resize 进入"无链"恢复态重试）
+            for (std::size_t j = 0; j <= i; j++) {
+                if (scFramebuffers_[j]) vkDestroyFramebuffer(vkDevice_, scFramebuffers_[j], nullptr);
+            }
+            scFramebuffers_.clear();
+            return false;
+        }
+    }
+    return true;
+}
+// ================================================================
+// 顶点 / 索引缓冲
+// ================================================================
+bool VulkanContext::createVertexBuffer() {
+    VkDeviceSize vbSize = sizeof(kQuadVertices);
+    VkDeviceSize ibSize = sizeof(kQuadIndices);
+    VkBuffer stagingVB, stagingIB;
+    VkDeviceMemory stagingVBMem, stagingIBMem;
+    if (!createBuffer(vbSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stagingVB,
+                      stagingVBMem))
+        return false;
+    if (!createBuffer(ibSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stagingIB,
+                      stagingIBMem)) {
+        vkDestroyBuffer(vkDevice_, stagingVB, nullptr);
+        vkFreeMemory(vkDevice_, stagingVBMem, nullptr);
+        return false;
+    }
+    void *data = nullptr;
+    // map 失败时 data 指针无效，继续 memcpy 即野指针写——释放 staging 按 init 失败收场
+    if (vkMapMemory(vkDevice_, stagingVBMem, 0, vbSize, 0, &data) != VK_SUCCESS) {
+        Log::error("createVertexBuffer: vkMapMemory (vertex staging) failed", kwik::source_location::current());
+        vkDestroyBuffer(vkDevice_, stagingVB, nullptr);
+        vkFreeMemory(vkDevice_, stagingVBMem, nullptr);
+        vkDestroyBuffer(vkDevice_, stagingIB, nullptr);
+        vkFreeMemory(vkDevice_, stagingIBMem, nullptr);
+        return false;
+    }
+    memcpy(data, kQuadVertices, vbSize);
+    vkUnmapMemory(vkDevice_, stagingVBMem);
+    if (vkMapMemory(vkDevice_, stagingIBMem, 0, ibSize, 0, &data) != VK_SUCCESS) {
+        Log::error("createVertexBuffer: vkMapMemory (index staging) failed", kwik::source_location::current());
+        vkDestroyBuffer(vkDevice_, stagingVB, nullptr);
+        vkFreeMemory(vkDevice_, stagingVBMem, nullptr);
+        vkDestroyBuffer(vkDevice_, stagingIB, nullptr);
+        vkFreeMemory(vkDevice_, stagingIBMem, nullptr);
+        return false;
+    }
+    memcpy(data, kQuadIndices, ibSize);
+    vkUnmapMemory(vkDevice_, stagingIBMem);
+    if (!createBuffer(vbSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, vertexBuffer_, vertexBufferMemory_)
+        || !createBuffer(ibSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, indexBuffer_, indexBufferMemory_)) {
+        vkDestroyBuffer(vkDevice_, stagingVB, nullptr);
+        vkFreeMemory(vkDevice_, stagingVBMem, nullptr);
+        vkDestroyBuffer(vkDevice_, stagingIB, nullptr);
+        vkFreeMemory(vkDevice_, stagingIBMem, nullptr);
+        return false;
+    }
+    copyBuffer(stagingVB, vertexBuffer_, vbSize);
+    copyBuffer(stagingIB, indexBuffer_, ibSize);
+    vkDestroyBuffer(vkDevice_, stagingVB, nullptr);
+    vkFreeMemory(vkDevice_, stagingVBMem, nullptr);
+    vkDestroyBuffer(vkDevice_, stagingIB, nullptr);
+    vkFreeMemory(vkDevice_, stagingIBMem, nullptr);
+    return true;
+}
+// ================================================================
+// createCommandBuffers — 按 MAX_FRAMES_IN_FLIGHT 创建
+// ================================================================
+bool VulkanContext::createCommandBuffers() {
+    if (commandPool_ != VK_NULL_HANDLE) {
+        vkDestroyCommandPool(vkDevice_, commandPool_, nullptr);
+        commandPool_ = VK_NULL_HANDLE;
+    }
+    VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    cp.queueFamilyIndex = queueFamilyIndex_;
+    cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    if (vkCreateCommandPool(vkDevice_, &cp, nullptr, &commandPool_) != VK_SUCCESS) return false;
+    commandBuffers_.resize(MAX_FRAMES_IN_FLIGHT);
+    VkCommandBufferAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ai.commandPool = commandPool_;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = MAX_FRAMES_IN_FLIGHT;
+    return vkAllocateCommandBuffers(vkDevice_, &ai, commandBuffers_.data()) == VK_SUCCESS;
+}
+// ================================================================
+// createSyncObjects — 图像可用/围栏按飞行槽，renderFinished 按 SC 图像
+// ================================================================
+bool VulkanContext::createSyncObjects() {
+    imageAvailableSemaphores_.resize(MAX_FRAMES_IN_FLIGHT);
+    inFlightFences_.resize(MAX_FRAMES_IN_FLIGHT);
+    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
+    for (std::uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        if (vkCreateSemaphore(vkDevice_, &si, nullptr, &imageAvailableSemaphores_[i]) != VK_SUCCESS) return false;
+        if (vkCreateFence(vkDevice_, &fi, nullptr, &inFlightFences_[i]) != VK_SUCCESS) return false;
+    }
+    return createRenderFinishedSemaphores();
+}
+
+bool VulkanContext::createRenderFinishedSemaphores() {
+    // 旧链的 present 信号量全部回收（调用方保证 vkDeviceWaitIdle 或尚无在飞帧）
+    for (auto &s : renderFinishedSemaphores_)
+        if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
+    renderFinishedSemaphores_.clear();
+    if (swapchainImages_.empty()) return false;
+    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    renderFinishedSemaphores_.resize(swapchainImages_.size(), VK_NULL_HANDLE);
+    for (auto &s : renderFinishedSemaphores_)
+        if (vkCreateSemaphore(vkDevice_, &si, nullptr, &s) != VK_SUCCESS) return false;
+    return true;
+}
+// ================================================================
+// 工具函数（VulkanContext 成员 + 静态）
+// ================================================================
+std::uint32_t VulkanContext::findMemoryType(VkPhysicalDevice physDevice, std::uint32_t typeFilter, VkMemoryPropertyFlags props) {
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(physDevice, &mp);
+    for (std::uint32_t i = 0; i < mp.memoryTypeCount; i++)
+        if ((typeFilter & (1u << i)) && (mp.memoryTypes[i].propertyFlags & props) == props) return i;
+    return 0;
+}
+bool VulkanContext::createBuffer(VkDevice device, VkPhysicalDevice physDevice, VkDeviceSize size,
+                                 VkBufferUsageFlags usage, VkMemoryPropertyFlags props, VkBuffer &buffer,
+                                 VkDeviceMemory &memory) {
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, size, usage, VK_SHARING_MODE_EXCLUSIVE};
+    if (vkCreateBuffer(device, &bi, nullptr, &buffer) != VK_SUCCESS) return false;
+    VkMemoryRequirements mr;
+    vkGetBufferMemoryRequirements(device, buffer, &mr);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size,
+                            findMemoryType(physDevice, mr.memoryTypeBits, props)};
+    if (vkAllocateMemory(device, &ai, nullptr, &memory) != VK_SUCCESS) return false;
+    vkBindBufferMemory(device, buffer, memory, 0);
+    return true;
+}
+bool VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props,
+                                 VkBuffer &buffer, VkDeviceMemory &memory) {
+    return createBuffer(vkDevice_, vkPhysicalDevice_, size, usage, props, buffer, memory);
+}
+bool VulkanContext::copyBuffer(VkBuffer src, VkBuffer dst, VkDeviceSize size) {
+    return runOneOff(vkDevice_, commandPool_, vkQueue_, [&](VkCommandBuffer cmd) {
+        VkBufferCopy region{0, 0, size};
+        vkCmdCopyBuffer(cmd, src, dst, 1, &region);
+    });
+}
+// ================================================================
+// runOneOff — 一次性命令缓冲骨架（§四收口）：
+// alloc→begin→record→end→submit→wait→free。调用方只写录制体。
+// ================================================================
+bool VulkanContext::runOneOff(VkDevice device, VkCommandPool pool, VkQueue queue,
+                              const std::function<void(VkCommandBuffer)> &record) {
+    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool,
+                                   VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+    VkCommandBuffer cmd;
+    if (vkAllocateCommandBuffers(device, &ai, &cmd) != VK_SUCCESS) return false;
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &bi);
+    record(cmd);
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+    vkQueueWaitIdle(queue);
+    vkFreeCommandBuffers(device, pool, 1, &cmd);
+    return true;
+}
+VkShaderModule VulkanContext::createShaderModule(VkDevice device, const std::uint8_t *spv, std::size_t size) {
+    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, size,
+                                reinterpret_cast<const std::uint32_t *>(spv)};
+    VkShaderModule mod = VK_NULL_HANDLE;
+    vkCreateShaderModule(device, &ci, nullptr, &mod);
+    return mod;
+}
+// ================================================================
+// createDepthImage — Depth 附件（1x，单份，不随 swapchain 轮转）
+// 114 depth 惰性：由 activateDepth（首次含 mesh 帧）调用，非 3D 窗口恒不建。
+// 0.2.10 SDF 裁剪后无 stencil：D24S8 全屏附件退役为 D16_UNORM 纯 depth
+// （4B→2B/px，1920×1200 省 4.6M），仅 mesh 3D 消费。无持久颜色画布：
+// 主色即各 SC image（直渲 swapchain）。帧首每帧显式清一次（跨帧不承载
+// 内容），玻璃中断/恢复靠 pass LOAD 保留帧内值。
+// 格式探测已前移至 createRenderPass（depth 变体 pass 在 init 即建），此处
+// 沿用 depthFormat_。
+// ================================================================
+bool VulkanContext::createDepthImage() {
+    VkExtent2D ext = swapchainExtent_;
+
+    // ── Depth 附件（1x，单份）──
+    // TRANSFER_DST：beginFrame 帧首显式清需要（pass 内 LOAD 保留，
+    // 液态玻璃中断/恢复主 pass 时深度不丢）
+    VkImageCreateInfo sImg{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    sImg.imageType = VK_IMAGE_TYPE_2D;
+    sImg.format = depthFormat_;
+    sImg.extent = {ext.width, ext.height, 1};
+    sImg.mipLevels = 1;
+    sImg.arrayLayers = 1;
+    sImg.samples = VK_SAMPLE_COUNT_1_BIT;
+    sImg.tiling = VK_IMAGE_TILING_OPTIMAL;
+    sImg.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    sImg.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(vkDevice_, &sImg, nullptr, &canvasDepthImage_) != VK_SUCCESS) return false;
+    VkMemoryRequirements smr;
+    vkGetImageMemoryRequirements(vkDevice_, canvasDepthImage_, &smr);
+    VkMemoryAllocateInfo sAlloc{
+        VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, smr.size,
+        findMemoryType(vkPhysicalDevice_, smr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+    if (vkAllocateMemory(vkDevice_, &sAlloc, nullptr, &canvasDepthMemory_) != VK_SUCCESS) return false;
+    if (vkBindImageMemory(vkDevice_, canvasDepthImage_, canvasDepthMemory_, 0) != VK_SUCCESS) return false;
+    VkImageViewCreateInfo sView{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    sView.image = canvasDepthImage_;
+    sView.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    sView.format = depthFormat_;
+    sView.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(vkDevice_, &sView, nullptr, &canvasDepthView_) != VK_SUCCESS) return false;
+
+    // ── 初始化 Depth Image 布局（UNDEFINED→ATTACHMENT；颜色画布已不存在，
+    //    SC 图首用帧由全量兜底重放负责内容）──
+    runOneOff(vkDevice_, commandPool_, vkQueue_, [this](VkCommandBuffer initCb) {
+        VkImageMemoryBarrier depthBar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        depthBar.srcAccessMask = 0;
+        depthBar.dstAccessMask =
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        depthBar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        depthBar.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depthBar.srcQueueFamilyIndex = depthBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        depthBar.image = canvasDepthImage_;
+        depthBar.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(initCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 0,
+                             0, nullptr, 0, nullptr, 1, &depthBar);
+    });
+    return true;
+}
+// ================================================================
+// destroyCanvas
+// ================================================================
+void VulkanContext::destroyCanvas() {
+    // framebuffer 引用 SC image view 与 depth view，须先于两者销毁
+    // （直渲 swapchain：此处只销毁每图帧缓冲 + depth，SC 图归 swapchain 管）
+    for (auto fb : scFramebuffers_) {
+        if (fb) vkDestroyFramebuffer(vkDevice_, fb, nullptr);
+    }
+    scFramebuffers_.clear();
+    if (canvasDepthView_) {
+        vkDestroyImageView(vkDevice_, canvasDepthView_, nullptr);
+        canvasDepthView_ = VK_NULL_HANDLE;
+    }
+    if (canvasDepthImage_) {
+        vkDestroyImage(vkDevice_, canvasDepthImage_, nullptr);
+        canvasDepthImage_ = VK_NULL_HANDLE;
+    }
+    if (canvasDepthMemory_) {
+        vkFreeMemory(vkDevice_, canvasDepthMemory_, nullptr);
+        canvasDepthMemory_ = VK_NULL_HANDLE;
+    }
+}
+// ── accessor 实现 ──
+VkDevice VulkanContext::device() const {
+    return vkDevice_;
+}
+VkQueue VulkanContext::graphicsQueue() const {
+    return vkQueue_;
+}
+VkCommandPool VulkanContext::commandPool() const {
+    return commandPool_;
+}
+VkRenderPass VulkanContext::renderPass() const {
+    return renderPass_;
+}
+VkRenderPass VulkanContext::activeRenderPass() const {
+    return depthEnabled_ ? renderPass_ : renderPassPlain_;
+}
+VkPhysicalDevice VulkanContext::physicalDevice() const {
+    return vkPhysicalDevice_;
+}
+VkPipelineCache VulkanContext::pipelineCache() const {
+    return pipelineCache_;
+}
+VkBuffer VulkanContext::vertexBuffer() const {
+    return vertexBuffer_;
+}
+VkBuffer VulkanContext::indexBuffer() const {
+    return indexBuffer_;
+}
+
+// ================================================================
+// resolveFrameDamage — 伤害账本结转 + 本帧可画域计算（无持久画布核心）
+//
+// 语义（直渲 swapchain 增量正确性根基）：
+//   H_i = accumulatedDirtyRects_[i] = 该图自上次呈现以来内容发生变化的并集
+//   （陈旧区地图，物理+逻辑双域）。U = 本帧伤害 ∪ H_acquired：U 外像素 =
+//   该图上次呈现后从未被任何帧伤害触及（没变过），旧像素即最新像素，不画
+//   即正确；U 内陈旧，本帧保留式清单重放覆盖（剔除带必须用 U 逻辑域），
+//   画出来即最新状态。
+// 结转：其余图并入本帧伤害（它们未被刷新，陈旧度增长；union 幂等，present
+// 失败重试安全）。当前图不清账——present 成功后清（此刻 U 内已上屏），
+// 重试帧 H_i 保持原样 → U 不缩水 → 陈旧区仍被重放。
+// 取整：floor/ceil 像素对齐（原 VulkanBackend::beginFrame 逻辑移入，
+// renderArea/scissor 与账本同源同矩形）。
+// ================================================================
+std::pair<Rect, Rect> VulkanContext::resolveFrameDamage(const Rect &frameDamagePhysical,
+                                                        const Rect &frameDamageLogical) {
+    // 本帧伤害像素对齐（物理域，≥1px 防 0 尺寸 scissor）
+    const double dw = std::ceil(frameDamagePhysical.x + frameDamagePhysical.width);
+    const double dh = std::ceil(frameDamagePhysical.y + frameDamagePhysical.height);
+    Rect frame{std::max(0.0f, static_cast<float>(std::floor(frameDamagePhysical.x))),
+               std::max(0.0f, static_cast<float>(std::floor(frameDamagePhysical.y))),
+               std::max(1.0f, static_cast<float>(dw - std::floor(frameDamagePhysical.x))),
+               std::max(1.0f, static_cast<float>(dh - std::floor(frameDamagePhysical.y)))};
+    // 逻辑域伤害只做界内裁剪（与清单 bounds 同系，不取整——剔除带判交用）
+    Rect frameLogical = frameDamageLogical;
+    frameLogical.x = std::max(0.0f, frameLogical.x);
+    frameLogical.y = std::max(0.0f, frameLogical.y);
+    frameLogical.width = std::min(frameLogical.width, swapchainExtent_.width - frameLogical.x);
+    frameLogical.height = std::min(frameLogical.height, swapchainExtent_.height - frameLogical.y);
+
+    // U = 本帧伤害 ∪ 当前图陈旧区 H_i（双域并集，物理域裁剪到屏内）
+    Rect &acquiredPhys = accumulatedDirtyRects_[currentImageIndex_];
+    Rect &acquiredLog = accumulatedDamageLogical_[currentImageIndex_];
+    Rect U = acquiredPhys.isEmpty() ? frame : frame.unionRect(acquiredPhys);
+    U.x = std::max(0.0f, U.x);
+    U.y = std::max(0.0f, U.y);
+    U.width = std::min(U.width, swapchainExtent_.width - U.x);
+    U.height = std::min(U.height, swapchainExtent_.height - U.y);
+    U.width = std::max(1.0f, U.width);
+    U.height = std::max(1.0f, U.height);
+    Rect ULogical = acquiredLog.isEmpty() ? frameLogical : frameLogical.unionRect(acquiredLog);
+    ULogical.x = std::max(0.0f, ULogical.x);
+    ULogical.y = std::max(0.0f, ULogical.y);
+    ULogical.width = std::min(ULogical.width, swapchainExtent_.width - ULogical.x);
+    ULogical.height = std::min(ULogical.height, swapchainExtent_.height - ULogical.y);
+
+    // 结转账本：其余图并入本帧伤害（玻璃扩带后）；当前图不动（present 成功后清）
+    for (std::size_t i = 0; i < accumulatedDirtyRects_.size(); i++) {
+        if (i == currentImageIndex_) continue;
+        auto &accPhys = accumulatedDirtyRects_[i];
+        auto &accLog = accumulatedDamageLogical_[i];
+        accPhys = accPhys.isEmpty() ? frame : accPhys.unionRect(frame);
+        accLog = accLog.isEmpty() ? frameLogical : accLog.unionRect(frameLogical);
+    }
+    return {U, ULogical};
+}
+
+void VulkanContext::endRenderPass() {
+    // pass finalLayout 自动达 PRESENT_SRC——玻璃捕获需 TRANSFER_SRC 布局，
+    // 此处补转换并记账（PRESENT_SRC 不可作拷贝源，规范约束）
+    vkCmdEndRenderPass(commandBuffers_[frameIndex_]);
+    VkCommandBuffer cb = commandBuffers_[frameIndex_];
+    VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    toSrc.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toSrc.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toSrc.srcQueueFamilyIndex = toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.image = swapchainImages_[currentImageIndex_];
+    toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
+                         nullptr, 0, nullptr, 1, &toSrc);
+    swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+}
+
+void VulkanContext::beginMainRenderPass() {
+    // 恢复主 pass（玻璃中断后）：TRANSFER_SRC→COLOR barrier + LOAD_OP_LOAD
+    // 保留主图（当前 SC 图）；depth 激活时 pass LOAD 保留深度（布局未动，
+    // 仍在 DEPTH_STENCIL_ATTACHMENT，跨中断保留）。renderArea 全屏：玻璃帧
+    // 低频，LOAD 全屏语义与旧画布方案一致，增量收益由 scissor 保证
+    VkCommandBuffer cb = commandBuffers_[frameIndex_];
+    VkImageMemoryBarrier bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;    // endRenderPass 后的实际布局
+    bar.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    bar.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    bar.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    bar.srcQueueFamilyIndex = bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bar.image = swapchainImages_[currentImageIndex_];    // 主图=当前 SC 图（无持久画布）
+    bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &bar);
+    swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rp.renderPass = depthEnabled_ ? renderPass_ : renderPassPlain_;
+    rp.framebuffer = scFramebuffers_[currentImageIndex_];
+    rp.renderArea = {{0, 0}, swapchainExtent_};
+    VkClearValue cvs[2];
+    cvs[0].color = {{0,0,0,0}};    // LOAD_OP_LOAD 下不生效，占位
+    cvs[1].depthStencil = {1.0f, 0};
+    rp.clearValueCount = depthEnabled_ ? 2 : 1;
+    rp.pClearValues = cvs;
+    vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport vp{0,0,(float)swapchainExtent_.width,(float)swapchainExtent_.height,0,1};
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    VkRect2D sc{{0,0}, swapchainExtent_};
+    vkCmdSetScissor(cb, 0, 1, &sc);
+}

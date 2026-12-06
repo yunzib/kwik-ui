@@ -17,6 +17,8 @@ import kwik.engine.js_value;    // JSValueRef（rAF 回调队列）
 import kwik.core.log;
 import kwik.engine.vm_callbacks;
 
+#include "kwik/compat.h"    // kwik::erase_if（std 名经接口 export import 传递）
+
 // console 桥 — 全方法分级进 Log（error 计入 errorCount → 冒烟/宿主可感知
 // JS 错误；原先仅 log/error 且直通 println，错误对宿主全盲）
 static JSValue js_console_impl(JSContext *ctx, int argc, JSValueConst *argv, LogLevel level) {
@@ -116,7 +118,7 @@ static std::string suggestKwikUISymbol(const char *errMsg) {
     for (std::size_t i = 0; i < knownExportCount; ++i) {
         const char *exp = knownExports[i];
         if (id == exp) {
-            return std::format("未导入组件 '{}' — 请在文件开头添加: import {{ {} }} from 'kwikui'", id, id);
+            return kwik::format("未导入组件 '{}' — 请在文件开头添加: import {{ {} }} from 'kwikui'", id, id);
         }
     }
 
@@ -128,7 +130,7 @@ static std::string suggestKwikUISymbol(const char *errMsg) {
         std::string expLower(exp);
         for (auto &c : expLower) c = (char)std::tolower((unsigned char)c);
         if (idLower == expLower) {
-            return std::format("是否想用 '{}'？组件名首字母大写 — 请添加: import {{ {} }} from 'kwikui'", exp, exp);
+            return kwik::format("是否想用 '{}'？组件名首字母大写 — 请添加: import {{ {} }} from 'kwikui'", exp, exp);
         }
     }
 
@@ -143,7 +145,7 @@ static std::string suggestKwikUISymbol(const char *errMsg) {
             best = exp;
         }
     }
-    if (!best.empty()) { return std::format("是否想用 '{}'？", best); }
+    if (!best.empty()) { return kwik::format("是否想用 '{}'？", best); }
     return {};
 }
 
@@ -562,7 +564,7 @@ std::uint64_t QuickJSContext::scheduleAnimationFrame(std::shared_ptr<JSValueRef>
 }
 
 void QuickJSContext::cancelAnimationFrame(std::uint64_t id) {
-    std::erase_if(rafQueue_, [id](const auto &p) { return p.first == id; });
+    kwik::erase_if(rafQueue_, [id](const auto &p) { return p.first == id; });
 }
 
 bool QuickJSContext::runAnimationFrameCallbacks() {

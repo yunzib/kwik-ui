@@ -28,6 +28,8 @@ import kwik.bridge.js_table_data_source; // JsTableDataSource — onRowClick 行
 
 import std;
 
+#include "kwik/compat.h"    // kwik::format（须在 import std 之后）
+
 namespace {
 
 /** @brief JS 回调函数的共享持有器 (lambda 捕获用, 析构自动 JS_FreeValue) */
@@ -110,7 +112,7 @@ JSValue makeTextViewRunsEvent(JSContext *ctx, TextView &tv) {
         JS_SetPropertyStr(ctx, obj, "strikethrough", JS_NewBool(ctx, run.style.strikethrough ? 1 : 0));
 
         auto cs =
-            std::format("#{:02X}{:02X}{:02X}", run.style.textColor.r, run.style.textColor.g, run.style.textColor.b);
+            kwik::format("#{:02X}{:02X}{:02X}", run.style.textColor.r, run.style.textColor.g, run.style.textColor.b);
         JS_SetPropertyStr(ctx, obj, "textColor", JS_NewString(ctx, cs.c_str()));
 
         JS_SetPropertyUint32(ctx, arr, static_cast<std::uint32_t>(i), obj);

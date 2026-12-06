@@ -29,6 +29,9 @@ module kwik.render.vulkan.context;
 import std;
 import kwik.core.types;
 import kwik.core.log;
+
+#include "kwik/compat.h"    // kwik::source_location / kwik::format（须在 import std 之后）
+
 // ── 单位四边形（所有管线复用）──────────────────────────────────
 namespace {
 const float kQuadVertices[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
@@ -207,13 +210,13 @@ bool VulkanContext::resize(int w, int h) {
     VkResult capsResult = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
     if (capsResult != VK_SUCCESS) {
         Log::error("resize: vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed: {}", static_cast<int>(capsResult),
-                   std::source_location::current());
+                   kwik::source_location::current());
         return false;
     }
 
     // ── ② 最小化/不可见（0×0）：不可重建，直接失败（调用方决定跳帧/重试）──
     if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
-        Log::debug("resize: surface 0x0 (minimized), skip (event {}x{})", w, h, std::source_location::current());
+        Log::debug("resize: surface 0x0 (minimized), skip (event {}x{})", w, h, kwik::source_location::current());
         return false;
     }
 
@@ -229,7 +232,7 @@ bool VulkanContext::resize(int w, int h) {
         extentDefined ? caps.currentExtent.height : (h > 0 ? static_cast<std::uint32_t>(h) : swapchainExtent_.height);
     if (swapchain_ != VK_NULL_HANDLE && swapchainExtent_.width == targetW && swapchainExtent_.height == targetH) {
         Log::debug("resize: extent unchanged {}x{} (event {}x{}), skip", swapchainExtent_.width,
-                   swapchainExtent_.height, w, h, std::source_location::current());
+                   swapchainExtent_.height, w, h, kwik::source_location::current());
         return true;
     }
 
@@ -260,7 +263,7 @@ bool VulkanContext::resize(int w, int h) {
     if (!extentDefined) swapchainExtent_ = {targetW, targetH};
 
     if (!createSwapchain(oldSwapchain)) {
-        Log::error("resize: createSwapchain failed ({}x{})", targetW, targetH, std::source_location::current());
+        Log::error("resize: createSwapchain failed ({}x{})", targetW, targetH, kwik::source_location::current());
         if (oldSwapchain != VK_NULL_HANDLE) { vkDestroySwapchainKHR(vkDevice_, oldSwapchain, nullptr); }
         // createSwapchain 可能在 view 创建步失败遗留新链半成品——统一释放，
         // 进入"无 swapchain"恢复态（beginFrame 帧首检测缺失并重试重建）
@@ -275,20 +278,20 @@ bool VulkanContext::resize(int w, int h) {
     // 呈现——上面已 waitIdle），此处整体重建
     if (!createRenderFinishedSemaphores()) {
         Log::error("resize: renderFinished semaphore recreation failed ({}x{})", targetW, targetH,
-                   std::source_location::current());
+                   kwik::source_location::current());
         cleanupSwapchain();
         return false;
     }
 
     // depth 仅 enable3D 窗口随 resize 重建（2D 窗口恒无 depth 附件）
     if (depthEnabled_ && !createDepthImage()) {
-        Log::error("resize: depth recreation failed ({}x{})", targetW, targetH, std::source_location::current());
+        Log::error("resize: depth recreation failed ({}x{})", targetW, targetH, kwik::source_location::current());
         cleanupSwapchain();
         return false;
     }
     if (!createScFramebuffers()) {
         Log::error("resize: sc framebuffer recreation failed ({}x{})", targetW, targetH,
-                   std::source_location::current());
+                   kwik::source_location::current());
         // 帧缓冲缺失新链同样不可呈现——释放进"无 swapchain"恢复态
         // （beginFrame 帧首重试，残件由下次 resize 的 destroyCanvas 清理）
         cleanupSwapchain();
@@ -300,7 +303,7 @@ bool VulkanContext::resize(int w, int h) {
     justRecreated_ = true;    // ← 下一成功帧强制全量重绘（新链各图 layout UNDEFINED，内容全部失效）
 
     Log::info("resize: recreated swapchain+framebuffers {}x{} → {}x{} (event {}x{})", oldW, oldH, swapchainExtent_.width,
-              swapchainExtent_.height, w, h, std::source_location::current());
+              swapchainExtent_.height, w, h, kwik::source_location::current());
     return true;
 }
 
@@ -481,7 +484,7 @@ bool VulkanContext::createLogicalDevice() {
         if (!getHostPointerProps_ || hostImportAlignment_ == 0) getHostPointerProps_ = nullptr;
     }
     Log::info("[startup] host memory import (zero-copy video) = {}{}", getHostPointerProps_ ? "on" : "off",
-              getHostPointerProps_ ? std::format(", align {}", hostImportAlignment_) : std::string());
+              getHostPointerProps_ ? kwik::format(", align {}", hostImportAlignment_) : std::string());
     return true;
 }
 // ================================================================
@@ -519,7 +522,7 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
     VkResult fenceWait = vkWaitForFences(vkDevice_, 1, &inFlightFences_[frameIndex_], VK_TRUE, std::numeric_limits<std::uint64_t>::max());
     if (fenceWait != VK_SUCCESS) {
         Log::error("beginFrame: vkWaitForFences failed: {}", static_cast<int>(fenceWait),
-                   std::source_location::current());
+                   kwik::source_location::current());
         return std::nullopt;
     }
 
@@ -540,7 +543,7 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
         const bool extentDefined = caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max();
         Log::debug("beginFrame: swapchain out-of-date, {}x{} → {}x{}, recreating + skip frame", swapchainExtent_.width,
                    swapchainExtent_.height, extentDefined ? caps.currentExtent.width : swapchainExtent_.width,
-                   extentDefined ? caps.currentExtent.height : swapchainExtent_.height, std::source_location::current());
+                   extentDefined ? caps.currentExtent.height : swapchainExtent_.height, kwik::source_location::current());
         resize(extentDefined ? static_cast<int>(caps.currentExtent.width) : 0,
                extentDefined ? static_cast<int>(caps.currentExtent.height) : 0);
         // ── 已重建 swapchain，但当前帧命令仍按旧尺寸录制 → 跳过，下帧尺寸匹配 ──
@@ -548,13 +551,13 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
     }
 
     if (r == VK_ERROR_SURFACE_LOST_KHR) {
-        Log::error("beginFrame: VK_ERROR_SURFACE_LOST_KHR", std::source_location::current());
+        Log::error("beginFrame: VK_ERROR_SURFACE_LOST_KHR", kwik::source_location::current());
         return std::nullopt;
     }
     // VK_SUBOPTIMAL_KHR 视为成功，不触发 resize
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         Log::error("beginFrame: vkAcquireNextImageKHR failed: {}", static_cast<int>(r),
-                   std::source_location::current());
+                   kwik::source_location::current());
         return std::nullopt;
     }
 
@@ -711,7 +714,7 @@ bool VulkanContext::present() {
     VkResult submitResult = vkQueueSubmit(vkQueue_, 1, &si, inFlightFences_[frameIndex_]);
     if (submitResult != VK_SUCCESS) {
         Log::error("present: vkQueueSubmit failed: {}", static_cast<int>(submitResult),
-                   std::source_location::current());
+                   kwik::source_location::current());
         // 恢复槽位不变量：本帧 fence 已在 beginFrame reset、imageAvailable 已被
         // acquire signal——失败帧无提交者，轮转回本槽时 vkWaitForFences
         // (std::numeric_limits<std::uint64_t>::max()) 将永久阻塞；且已 signal 的信号量复用给下轮 acquire
@@ -726,7 +729,7 @@ bool VulkanContext::present() {
             // 空提交也失败 = 设备级错误（LOST/OOM），fence 无法恢复，后续
             // 等待/提交将逐个显式失败——只记日志不吞错
             Log::error("present: recovery submit failed: {}", static_cast<int>(recoveryResult),
-                       std::source_location::current());
+                       kwik::source_location::current());
         }
         frameIndex_ = (frameIndex_ + 1) % MAX_FRAMES_IN_FLIGHT;    // 保持槽位轮转
         return false;
@@ -984,7 +987,7 @@ bool VulkanContext::createVertexBuffer() {
     void *data = nullptr;
     // map 失败时 data 指针无效，继续 memcpy 即野指针写——释放 staging 按 init 失败收场
     if (vkMapMemory(vkDevice_, stagingVBMem, 0, vbSize, 0, &data) != VK_SUCCESS) {
-        Log::error("createVertexBuffer: vkMapMemory (vertex staging) failed", std::source_location::current());
+        Log::error("createVertexBuffer: vkMapMemory (vertex staging) failed", kwik::source_location::current());
         vkDestroyBuffer(vkDevice_, stagingVB, nullptr);
         vkFreeMemory(vkDevice_, stagingVBMem, nullptr);
         vkDestroyBuffer(vkDevice_, stagingIB, nullptr);
@@ -994,7 +997,7 @@ bool VulkanContext::createVertexBuffer() {
     memcpy(data, kQuadVertices, vbSize);
     vkUnmapMemory(vkDevice_, stagingVBMem);
     if (vkMapMemory(vkDevice_, stagingIBMem, 0, ibSize, 0, &data) != VK_SUCCESS) {
-        Log::error("createVertexBuffer: vkMapMemory (index staging) failed", std::source_location::current());
+        Log::error("createVertexBuffer: vkMapMemory (index staging) failed", kwik::source_location::current());
         vkDestroyBuffer(vkDevice_, stagingVB, nullptr);
         vkFreeMemory(vkDevice_, stagingVBMem, nullptr);
         vkDestroyBuffer(vkDevice_, stagingIB, nullptr);

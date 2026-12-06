@@ -1,0 +1,320 @@
+#ifndef KWIK_BRIDGE_PROPS_PARSER_H
+#define KWIK_BRIDGE_PROPS_PARSER_H
+
+
+#include "kwik/core/types.h"
+#include "kwik/core/props.h"
+#include "kwik/element/typed_prop.h"
+#include "kwik/engine/js_value.h"
+#include "kwik/element/view.h"
+#include "kwik/core/log.h"
+
+#include "kwik/std_umbrella.h"
+
+/**
+ * @brief 解析边距
+ *
+ * 支持格式：
+ * - 数值：四边相同
+ * - 数组[1]：四边相同
+ * - 数组[2]：[水平, 垂直]
+ * - 数组[4]：[上, 右, 下, 左]
+ * - 对象：{left, top, right, bottom}
+ */
+EdgeInsets parseEdgeInsets(const JSValueRef &value);
+
+/**
+ * @brief 解析框架级属性 (display + child layout)
+ */
+ViewProps parseViewProps(const JSValueRef &props);
+/**
+ * @brief 解析文字内容属性
+ */
+TextContent parseTextContent(const JSValueRef &props);
+/**
+ * @brief 解析按钮交互属性
+ */
+ButtonStateProps parseButtonState(const JSValueRef &props);
+/**
+ * @brief 解析容器布局属性
+ */
+ContainerProps parseContainerProps(const JSValueRef &props);
+
+/**
+ * @brief 解析图像属性
+ *
+ * 支持字段:
+ *   - src:       文件路径 (string)
+ *   - fit:       填充模式 ("fill"|"contain"|"cover"|"none")
+ *   - opacity:   图像透明度 (float)
+ *   - data:      像素缓冲区 (ArrayBuffer)
+ *   - width:     缓冲区宽度 (int, data 模式时必填)
+ *   - height:    缓冲区高度 (int, data 模式时必填)
+ */
+ImageProps parseImageProps(const JSValueRef &props);
+InputProps parseInputProps(const JSValueRef &props);
+RadioButtonProps parseRadioButtonProps(const JSValueRef &props);
+RadioGroupProps parseRadioGroupProps(const JSValueRef &props);
+CheckboxProps parseCheckboxProps(const JSValueRef &props);
+TextAreaProps parseTextAreaProps(const JSValueRef &props);
+DropdownProps parseDropdownProps(const JSValueRef &props);
+TextViewProps parseTextViewProps(const JSValueRef &props);
+DateTimePickerProps parseDateTimePickerProps(const JSValueRef &props);
+
+// ============================================================================
+// 类型转换函数族
+// ============================================================================
+
+/**
+ * @brief C++ 类型 → PropType 映射（模板默认未定义，仅允许特化类型）
+ *
+ * PropsExtractor::get<T>() 内部调用此函数获取类型枚举，
+ * 写入 TypedPropMap，供增量更新路径查询原始类型。
+ */
+template <typename T>
+constexpr PropType cppToPropType();
+
+template <>
+constexpr PropType cppToPropType<bool>() {
+    return PropType::Bool;
+}
+template <>
+constexpr PropType cppToPropType<int>() {
+    return PropType::Int;
+}
+template <>
+constexpr PropType cppToPropType<float>() {
+    return PropType::Float;
+}
+template <>
+constexpr PropType cppToPropType<double>() {
+    return PropType::Float;
+}
+template <>
+constexpr PropType cppToPropType<std::string>() {
+    return PropType::String;
+}
+template <>
+constexpr PropType cppToPropType<Color>() {
+    return PropType::Color;
+}
+
+/**
+ * @brief JSValueRef → C++ 类型转换（模板默认未定义，仅允许特化类型）
+ */
+template <typename T>
+T convertTo(const JSValueRef &v);
+
+template <>
+inline float convertTo<float>(const JSValueRef &v) {
+    return v.toFloat();
+}
+template <>
+inline bool convertTo<bool>(const JSValueRef &v) {
+    return v.toBool();
+}
+template <>
+inline int convertTo<int>(const JSValueRef &v) {
+    return v.toInt();
+}
+template <>
+inline std::string convertTo<std::string>(const JSValueRef &v) {
+    return v.toString();
+}
+template <>
+Color convertTo<Color>(const JSValueRef &v);
+
+// ============================================================================
+// PropsExtractor — 统一属性提取器，替代散落的 hasProperty+getProperty 调用
+// ============================================================================
+/**
+ * @brief 统一属性提取器
+ *
+ * 职责：
+ *   1. 类型安全读取属性值：ex.get("fontSize", ip.fontSize)
+ *   2. 自动检测双向绑定：在 get<T>() 内检测 __bind_{name}Key，
+ *      若存在则通过 cppToPropType<T>() 获取类型标识并写入 TypedPropMap
+ *   3. 统一枚举解析：ex.getEnum("align", result.align, {...})
+ *
+ * 设计约束：
+ *   - 不拥有 JSValueRef，生命周期由调用方（TypeCreator lambda）保证
+ *   - TypedPropMap* 为可选参数，不传递时不记录绑定
+ *   - EdgeInsets / Shadow / ArrayBuffer 等复杂类型通过 raw() 降级
+ */
+class PropsExtractor {
+public:
+    /**
+     * @brief 构造提取器
+     * @param props JS props 对象的引用（由 element_parser 传入）
+     * @param meta  TypedPropMap 指针，get<T>() 检测到绑定时写入
+     */
+    explicit PropsExtractor(const JSValueRef &props, TypedPropMap *meta = nullptr) : props_(props), meta_(meta) {}
+
+    /**
+     * @brief 类型安全地读取属性值
+     * @param name  属性名（如 "value"、"fontSize"、"background"）
+     * @param out   输出引用（支持 float/bool/int/string/Color）
+     * @return true  属性存在且值非 null/undefined
+     *
+     * 内部行为：
+     *   1. 检查 hasProperty(name)
+     *   2. 检查 __bind_{name}Key 是否存在
+     *      存在时记录 PropEntry{type, hasBinding=true} 到 meta_
+     *   3. 调用 convertTo<T>() 将 JSValue 转为 C++ 类型
+     *
+     * 对比旧模式（3行 → 1行）:
+     *   旧: if (props.hasProperty("fontSize")) result.fontSize = props.getProperty("fontSize").toFloat();
+     *   新: ex.get("fontSize", result.fontSize);
+     */
+    template <typename T>
+    bool get(const char *name, T &out) {
+        if (!props_.hasProperty(name)) return false;
+        auto val = props_.getProperty(name);
+        if (val.isNull() || val.isUndefined()) return false;
+        tryRecordBinding(name, cppToPropType<T>());
+        // ── @ 前缀 → 存 theme token，value 留默认 ──
+        if (val.isString()) {
+            std::string s = val.toString();
+            if (!s.empty() && s[0] == '@') {
+                themeTokens_[name] = s.substr(1);    // 去 @ 存名
+                return true;
+            }
+        }
+        // 非有限数值（NaN/±Inf）拒绝：JS 侧 0/0、动画残留等注入源——
+        // 先验后写（拒绝时 out 未触碰 → 字段默认值保留，防 NaN 沿
+        // measure/layout 传播；std::clamp 对 NaN 直通，最终子树消失）。
+        // 此前实现先赋值后检查，out 已被写坏为 NaN——注释承诺的默认值
+        // 保留从未兑现（反射桥试点锁 test_slider_reflect_parse 抓出）
+        if constexpr (std::is_same_v<T, float>) {
+            float f = convertTo<T>(val);
+            if (!std::isfinite(f)) {
+                Log::warn("属性 '{}' 非有限数值已拒绝: {}", name, val.toString());
+                return false;
+            }
+            out = f;
+            return true;
+        }
+        out = convertTo<T>(val);
+        return true;
+    }
+
+    /**
+     * @brief 枚举值提取（字符串 → C++ 枚举）
+     * @param name    属性名
+     * @param out     枚举值输出
+     * @param mapping 映射表 [{字符串, 枚举值}]
+     * @return true    属性存在且匹配映射表某项
+     *
+     * 枚举字段在 JS 侧以字符串传递，此处统一做 string→enum 转换。
+     * 绑定检测时 typeHint 记录为 PropType::String（因枚举源头是字符串）。
+     */
+    template <typename E>
+    bool getEnum(const char *name, E &out, std::initializer_list<std::pair<const char *, E>> mapping) {
+        if (!props_.hasProperty(name)) return false;
+        tryRecordBinding(name, PropType::String);
+        std::string str = props_.getProperty(name).toString();
+        for (auto &[key, val] : mapping) {
+            if (str == key) {
+                out = val;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @brief 检查属性是否存在
+     */
+    bool has(const char *name) const { return props_.hasProperty(name); }
+
+    /**
+     * @brief 获取原始 JSValueRef（用于复杂类型解析的降级路径）
+     *
+     * 使用场景（这些类型无法用 get<T> 一行解决）:
+     *   EdgeInsets:  number/array[2]/array[4]/object 多重形态
+     *   Shadow:      "offsetX offsetY blurRadius color" 字符串解析
+     *   ArrayBuffer: pixels 缓冲区直接操作 JSValue 底层接口
+     *
+     * 示例:
+     *   if (ex.has("padding"))
+     *       result.padding = parseEdgeInsets(ex.raw().getProperty("padding"));
+     */
+    const JSValueRef &raw() const { return props_; }
+
+    /** @brief 获取本次解析中收集的所有 @ token 引用 */
+    const std::unordered_map<std::string, std::string> &themeTokens() const { return themeTokens_; }
+
+private:
+    const JSValueRef &props_;
+    TypedPropMap *meta_;
+    /** @brief 本次解析遇到的 @ 前缀 token（propName → tokenName） */
+    std::unordered_map<std::string, std::string> themeTokens_;
+
+    /**
+     * @brief 检查并记录属性元数据（类型 + 绑定标志）
+     * @param name  属性名
+     * @param type  属性原始类型
+     *
+     * 无条件记录类型元数据（getProp 类型化返回的依据——此前仅绑定属性
+     * 记录，普通属性拿不到类型）；绑定标志按 props_ 上是否存在
+     * __bind_{name}Key 隐藏属性置位（resolveRefProp 在 JS 模块执行时注入）。
+     * element_parser 通过 forEachBinding 遍历 hasBinding 条目注册
+     * JSStateBinding——非绑定条目不参与增量，仅作类型标注。
+     */
+    void tryRecordBinding(const char *name, PropType type) {
+        if (!meta_) return;
+        std::string key = std::string("__bind_") + name + "Key";
+        bool hasBind = props_.hasProperty(key.c_str());
+        if (auto *e = meta_->find(name)) {
+            e->typeHint = type;
+            e->hasBinding = e->hasBinding || hasBind;    // 幂等合并（applyBindings 入口补记同源）
+        } else {
+            meta_->set(name, type, hasBind);
+        }
+    }
+};
+
+// ============================================================================
+// 解析函数声明 — 全部改为 PropsExtractor& 参数
+// ============================================================================
+
+/**
+ * @brief 解析边距保留 JSValueRef 签名（多重形态解析逻辑不变）
+ *
+ * 因为 EdgeInsets 需判断 number / array[2] / array[4] / object
+ * 四种不同的 JS 值形态，不适合用 get<T> 模板统一处理。
+ * parseXxxProps 中通过 ex.raw().getProperty("padding") 调用。
+ */
+EdgeInsets parseEdgeInsets(const JSValueRef &value);
+
+
+ViewProps parseViewProps(PropsExtractor &ex);
+TextContent parseTextContent(PropsExtractor &ex);
+ButtonStateProps parseButtonState(PropsExtractor &ex);
+ContainerProps parseContainerProps(PropsExtractor &ex);
+ImageProps parseImageProps(PropsExtractor &ex);
+InputProps parseInputProps(PropsExtractor &ex);
+RadioButtonProps parseRadioButtonProps(PropsExtractor &ex);
+RadioGroupProps parseRadioGroupProps(PropsExtractor &ex);
+CheckboxProps parseCheckboxProps(PropsExtractor &ex);
+TextAreaProps parseTextAreaProps(PropsExtractor &ex);
+DropdownProps parseDropdownProps(PropsExtractor &ex);
+SliderProps parseSliderProps(PropsExtractor &ex);
+ProgressBarProps parseProgressBarProps(PropsExtractor &ex);
+SwitchProps parseSwitchProps(PropsExtractor &ex);
+LineProps parseLineProps(PropsExtractor &ex);
+SpinnerProps parseSpinnerProps(PropsExtractor &ex);
+TableProps parseTableProps(PropsExtractor &ex);
+TextViewProps parseTextViewProps(PropsExtractor &ex);
+TabsProps parseTabsProps(PropsExtractor &ex);
+StackIndexProps parseStackIndexProps(PropsExtractor &ex);
+LayerProps parseLayerProps(PropsExtractor &ex);
+ScrollViewProps parseScrollViewProps(PropsExtractor &ex);
+TreeMenuProps parseTreeMenuProps(PropsExtractor &ex);
+LazyListProps parseLazyListProps(PropsExtractor &ex);
+KeyboardProps parseKeyboardProps(PropsExtractor &ex);
+DateTimePickerProps parseDateTimePickerProps(PropsExtractor &ex);
+// Chart 属性解析已随组件迁移 extensions/chart/impl/bindings.cpp（扩展自有解析）
+ProgressRingProps parseProgressRingProps(PropsExtractor &ex);
+SpinBoxProps parseSpinBoxProps(PropsExtractor &ex);
+#endif // KWIK_BRIDGE_PROPS_PARSER_H

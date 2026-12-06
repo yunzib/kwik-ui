@@ -28,8 +28,10 @@ import kwik.core.log;
 
 // ────────────────────────────────────────────────────────────────
 // TimeoutAwaitable — 在 Channel 类之前定义，供 timeout() 返回
+// （cxx26 糖 = Channel::setTimeout；cxx17 经典构建无协程设施）
 // ────────────────────────────────────────────────────────────────
 
+#if __cplusplus >= 202002L
 /** @brief 超时 awaitable */
 export struct TimeoutAwaitable {
     std::uint32_t ms_;
@@ -43,6 +45,7 @@ export struct TimeoutAwaitable {
 
     void await_resume() const noexcept {}
 };
+#endif    // __cplusplus >= 202002L（awaitable 糖）
 
 // ────────────────────────────────────────────────────────────────
 // Channel 类
@@ -78,7 +81,9 @@ public:
 
     // ────────────────────────────────────────────────────────────
     // CoroTask — 协程 handler 返回类型（自动 respond + 自动析构）
+    // （cxx26 糖；cxx17 异步 handler 走 Responder 回调版 handle 重载）
     // ────────────────────────────────────────────────────────────
+#if __cplusplus >= 202002L
     /**
      * @brief 协程 handler 返回类型
      *
@@ -141,6 +146,7 @@ public:
             return h;
         }
     };
+#endif    // __cplusplus >= 202002L（CoroTask 糖）
 
     // ═══════════════════════════════════════════════════════════
     // C++ → JS 通知（跨线程安全）
@@ -162,10 +168,11 @@ public:
     /** @brief 同步 handler */
     static void handle(const std::string &topic, std::function<Data(const Data &)> handler);
 
-    /** @brief 异步 handler（Responder 回调） */
+    /** @brief 异步 handler（Responder 回调）——双模式异步 handler 唯一门面 */
     static void handle(const std::string &topic, std::function<void(const Data &, Responder)> handler);
 
-    /** @brief 协程 handler（返回 CoroTask，自动 respond） */
+#if __cplusplus >= 202002L
+    /** @brief 协程 handler（返回 CoroTask，自动 respond）——糖 = Responder 回调版 */
     template <typename F>
         requires std::same_as<std::invoke_result_t<F, const Data &>, CoroTask>
     static void handle(const std::string &topic, F &&handler) {
@@ -175,6 +182,7 @@ public:
             handle.promise().setResponder(std::move(respond));
         };
     }
+#endif    // __cplusplus >= 202002L（CoroTask 糖）
 
     // ═══════════════════════════════════════════════════════════
     // 定时器
@@ -191,14 +199,15 @@ public:
      */
     static std::int64_t nextTimerDelayMs();
 
+#if __cplusplus >= 202002L
     // ═══════════════════════════════════════════════════════════
-    // 超时 awaitable
+    // 超时 awaitable（糖 = setTimeout）
     // ═══════════════════════════════════════════════════════════
 
     static TimeoutAwaitable timeout(std::uint32_t ms);
 
     // ═══════════════════════════════════════════════════════════
-    // 协程调度（转发到 Scheduler）
+    // 协程调度（转发到 Scheduler；糖 = postWorker / postMain）
     // ═══════════════════════════════════════════════════════════
 
     /** @brief 切换到 worker 线程（协程 awaitable） */
@@ -206,6 +215,7 @@ public:
 
     /** @brief 切回主线程（协程 awaitable） */
     static MainThreadAwaitable main_thread() { return Scheduler::main_thread(); }
+#endif    // __cplusplus >= 202002L（awaitable 糖）
 
     // ═══════════════════════════════════════════════════════════
     // 框架 API（供 Application 和 bindings.cpp 调用）

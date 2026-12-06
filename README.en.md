@@ -11,6 +11,7 @@
 
 # 1. Project Description
 - A declarative cross-platform UI framework built on C++26 Modules, QuickJS, and Vulkan. Vulkan provides GPU hardware-accelerated rendering while QuickJS drives a JS-declared component tree, delivering a high-performance, low-latency native UI experience. A low-overhead C++ core combined with flexible JS logic — suited for embedded Linux and cross-platform application development.
+- **Dual build in one repo**: one source, two deliverables — the cxx26 mainline (GCC16 modules + P2996 reflection) and a cxx17 compatibility line (`packages_gen17/` committed snapshot of classic headers/TUs, zero modules / zero transpilation / zero Python at the consumer side, for C++17 toolchains and Android NDK). See [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md) (Chinese).
 - Both Debug and Release modes are supported, selected via the `enableHotReload` configuration:
     - Debug: hot reload of UI files with live preview
     - Release: UI files are compiled to bytecode and embedded in the executable — a single-executable distribution with no runtime file parsing, performance on par with native C++.
@@ -241,21 +242,58 @@ Channel::handle("process_file", [](const Channel::Data &d) -> Channel::CoroTask 
 | Vulkan SDK | 1.3 (optional; a stub target is created if not found) |
 
 ## 4.2 Building the Project
-Toolchain paths are pinned in `CMakePresets.json` (gcc primary / clang compat; Debug/Release switched via the `KWIK_BUILD_TYPE` cache variable):
+Toolchain paths are pinned in `CMakePresets.json` (single-config generator: the build
+flavor is fixed at configure time into the build tree cache — `cmake --build` takes
+no `--config`; separate trees per flavor don't collide):
 ```
-cmake --preset gcc
-cmake --build build --config Debug --target all
+cmake --preset gcc                  # configure Debug tree (KWIK_BUILD_TYPE defaults to Debug)
+cmake --build build -j              # build Debug
+cmake --preset gcc-release          # configure Release tree
+cmake --build build-release -j      # build Release
 ```
+`KWIK_BUILD_TYPE` is the entry point for the build flavor (Debug / Release /
+MinSizeRel; `CMAKE_BUILD_TYPE` is FORCE-bound to it).
+
+**cxx17 compatibility build** (same flavor semantics, separate tree):
+```
+cmake -B build-cxx17 -G Ninja -DKWIK_BUILD_STD=cxx17   # consumes the packages_gen17/ snapshot
+cmake --build build-cxx17 -j
+ctest --test-dir build-cxx17                            # 5/5 (same gate as cxx26)
+```
+Configure-time snapshot freshness check runs by default (drift → FATAL with a hint
+to run `python scripts/kwik_sync17.py`); consumer projects may set
+`KWIK_CXX17_VERIFY=OFF`. After changing `packages/`, resync the snapshot:
+`python scripts/kwik_sync17.py`.
 ## 4.3 Installing the SDK
 ```
-cmake --install build --prefix build/install
+cmake --install build               # → build/install (Debug SDK)
+cmake --install build-release       # → build-release/install (Release SDK)
 ```
-## 4.4 Creating a New Project
+## 4.4 Creating a New Project (two integration paths)
+**Path A · cxx17 classic integration** (C++17 toolchains / NDK — template `examples\external17\`):
+```cmake
+set(KWIK_BUILD_STD cxx17 CACHE STRING "" FORCE)      # lock the snapshot branch
+set(KWIK_CXX17_VERIFY OFF CACHE BOOL "" FORCE)       # snapshot is the deliverable (no Python)
+set(KWIK_CXX17_TESTS OFF CACHE BOOL "" FORCE)        # skip in-repo test targets
+add_subdirectory(<path to kwik-ui repo> kwik-ui-build)
+target_link_libraries(my-app PRIVATE kwik)           # aggregate target (chart/gauge included)
+```
+Application code uses `#include "kwik/**.h"` (classic snapshot chain); async work
+uses the callback core (`Scheduler::postWorker/postMain`, Channel callback handlers).
 
+**Path B · cxx26 module integration** (SDK consumption — template `examples\external\`,
+build via `examples\external\build.bat`):
 ```bash
-Reference project: examples\external\
-Build:             examples\external\build.bat
+cmake -B build -G Ninja -DCMAKE_PREFIX_PATH=<kwik-ui repo>/build-release/install \
+      -DCMAKE_BUILD_TYPE=Release
+# In CMakeLists.txt:
+find_package(kwik-ui REQUIRED)
+kwik_js(<target> ENTRY js/main.js)   # Debug=filesystem hot reload / Release=embedded bytecode
 ```
+Reflection flags and link ordering are injected automatically by the package
+config — consumers need no extra setup. API differences between the two paths
+(coroutine sugar ↔ callback migration) are covered in
+[docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md) §五 (Chinese).
 
 ## 4.5 Testing
 
@@ -266,10 +304,13 @@ Build:             examples\external\build.bat
 # Smoke tests (run from the build/test directory): runs each example for N frames,
 # auto-exits, and scans the output for errors
 cd build/test
-python ../../test/tools/smoke.py                    # all 38 examples, 40 frames each by default
+python ../../test/tools/smoke.py                    # all 44 examples, 40 frames each by default
 python ../../test/tools/smoke.py glass layer car    # only the named examples
 python ../../test/tools/smoke.py --frames 400       # longer runs (stress-tests animation paths)
 python ../../test/tools/smoke.py --validation       # enable Vulkan validation layers to catch spec violations
+python ../../test/tools/smoke.py --exclude g3d,docs,video_stream,video_media
+# --exclude: comma-separated exclusion list (use in the cxx17 tree — video/g3d
+# third-party chains are not yet wired into the cxx17 build)
 
 # Manually run a single example (normal window, for visual inspection)
 ./example.exe glass

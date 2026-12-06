@@ -68,6 +68,8 @@ import kwik.bridge.element_spec; // ElementSpec / ElementRegistry — 扩展契�
 
 import std;
 
+#include "kwik/compat.h"    // kwik::print/println（须在 import std 之后）
+
 // P1b：上一轮 reconcile 是否发生结构变化（新建/删除/类型切换节点）。
 // rebuildTree 据此决定 renderFrame 的 structuralChange（GPU 缓存重置 +
 // 全屏重绘）——纯 props 更新轮次不再全屏重绘。
@@ -104,7 +106,7 @@ static void batchRecordBindings(View *view, const JSValueRef &pv) {
         std::string propName;    // "__bind_<name>Key" 中段的属性名
         if (keyName) {
             std::string_view sv(keyName);
-            if (sv.starts_with("__bind_") && sv.ends_with("Key") && sv.size() >= 11) {
+            if (kwik::starts_with(sv, "__bind_") && kwik::ends_with(sv, "Key") && sv.size() >= 11) {
                 propName.assign(sv.substr(7, sv.size() - 10));
             }
             JS_FreeCString(ctx, keyName);
@@ -1298,29 +1300,29 @@ bool ElementParser::lastReconcileStructural() { return s_reconcileStructural; }
 void ElementParser::printTree(const View *view, int depth, const std::string &prefix) {
     if (!view) return;
     const auto &p = view->props;
-    std::print("{}{} [{:.0f}x{:.0f}]", prefix, to_string(view->type()), view->frame.width, view->frame.height);
+    kwik::print("{}{} [{:.0f}x{:.0f}]", prefix, to_string(view->type()), view->frame.width, view->frame.height);
     if (p.background.isVisible())
-        std::print(" bg=#{:02X}{:02X}{:02X} a={}", p.background.r, p.background.g, p.background.b, p.background.a);
-    if (p.borderRadius > 0) std::print(" radius={}", p.borderRadius);
+        kwik::print(" bg=#{:02X}{:02X}{:02X} a={}", p.background.r, p.background.g, p.background.b, p.background.a);
+    if (p.borderRadius > 0) kwik::print(" radius={}", p.borderRadius);
     if (p.borderWidth > 0)
-        std::print(" border={} #{:02X}{:02X}{:02X}", p.borderWidth, p.borderColor.r, p.borderColor.g, p.borderColor.b);
+        kwik::print(" border={} #{:02X}{:02X}{:02X}", p.borderWidth, p.borderColor.r, p.borderColor.g, p.borderColor.b);
     if (p.padding.top > 0 || p.padding.left > 0 || p.padding.bottom > 0 || p.padding.right > 0)
-        std::print(" padding=[{:.0f},{:.0f},{:.0f},{:.0f}]", p.padding.top, p.padding.right, p.padding.bottom,
+        kwik::print(" padding=[{:.0f},{:.0f},{:.0f},{:.0f}]", p.padding.top, p.padding.right, p.padding.bottom,
                    p.padding.left);
     if (p.margin.top > 0 || p.margin.left > 0 || p.margin.bottom > 0 || p.margin.right > 0)
-        std::print(" margin=[{:.0f},{:.0f},{:.0f},{:.0f}]", p.margin.top, p.margin.right, p.margin.bottom,
+        kwik::print(" margin=[{:.0f},{:.0f},{:.0f},{:.0f}]", p.margin.top, p.margin.right, p.margin.bottom,
                    p.margin.left);
     if (const auto *t = dynamic_cast<const Text *>(view)) {
         const auto &tc = t->textContent();
         if (!tc.text.empty()) {
-            std::print(" text=\"{}\"", tc.text.c_str());
-            std::print(" fontSize={:.0f}", tc.fontSize);
+            kwik::print(" text=\"{}\"", tc.text.c_str());
+            kwik::print(" fontSize={:.0f}", tc.fontSize);
             if (tc.textColor.isVisible())
-                std::print(" color=#{:02X}{:02X}{:02X}", tc.textColor.r, tc.textColor.g, tc.textColor.b);
+                kwik::print(" color=#{:02X}{:02X}{:02X}", tc.textColor.r, tc.textColor.g, tc.textColor.b);
         }
     }
-    if (p.opacity < 1.0f) std::print(" opacity={:.2f}", p.opacity);
-    std::println();
+    if (p.opacity < 1.0f) kwik::print(" opacity={:.2f}", p.opacity);
+    kwik::println();
     for (std::size_t i = 0; i < view->children.size(); ++i) {
         bool last = (i == view->children.size() - 1);
         std::string childPrefix = prefix;

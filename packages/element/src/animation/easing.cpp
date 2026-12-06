@@ -5,6 +5,8 @@ import kwik.core.log;
 
 import std;
 
+#include "kwik/compat.h"    // kwik::starts_with（须在 import std 之后）
+
 EasingConfig parseEasing(const std::string &desc) {
     EasingConfig cfg;
     if (desc == "linear")
@@ -17,7 +19,7 @@ EasingConfig parseEasing(const std::string &desc) {
         cfg.type = EasingConfig::EaseOut;
     else if (desc == "easeInOut")
         cfg.type = EasingConfig::EaseInOut;
-    else if (desc.starts_with("spring(")) {
+    else if (kwik::starts_with(desc, "spring(")) {
         cfg.type = EasingConfig::Spring;
         // "spring(100,10)" → stiffness=100, damping=10
         auto start = desc.find('(') + 1;

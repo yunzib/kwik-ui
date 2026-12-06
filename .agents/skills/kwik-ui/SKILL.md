@@ -21,6 +21,9 @@ compatibility: opencode
 - 基于 C++26 模块 + QuickJS + Vulkan 的声明式 UI 框架。
 - JS 描述组件树 → 解析为 C++ View 树 → 布局 → 录制绘制命令 → GPU 渲染。
 - 内置组件 + 可插拔扩展组件（packages/ext/，Video/G3D）双轨。
+- **同仓双构建**：cxx26 主线（packages/ 模块源 = 唯一事实源）+ cxx17 兼容
+  线（packages_gen17/ 入仓转译快照，经典头/TU）——详见下方"双构建与
+  快照纪律"。
 
 ## 代码原则
 - 简单: 只实现核心功能，保持代码简洁易懂
@@ -129,13 +132,41 @@ compatibility: opencode
   渲染线程并发共用 VkQueue（UB）；descPool 第 257 张图 reset 悬空全部纹理
   descSet；TextCache 跨线程 uploads_ 竞争。详见 docs/当前优化任务清单.md §九/§十二。
 
+## 双构建与快照纪律（0.4.0 起）
+
+- **packages/ 是唯一事实源**；`packages_gen17/` 是入仓转译快照（cxx17 兼容
+  交付物），**禁手改**。改 packages/ 后：`python scripts/kwik_sync17.py`
+  （镜像式同步，源删则快照删）。
+- **转译规则表驱动**（kwik_transpile.py 的 `RULES`，规则 ①-⑨）：补规则 =
+  表加一项（独立函数：匹配→处置）+ `kwik_transpile_selftest.py` 加样本
+  （期望手写，防自动重生成掩盖错误）。改规则后最小验证 = selftest（秒级）
+  + `kwik_sync17.py --check`（零漂移硬判据）。
+- **接口头 ODR 投影（规则 ⑨）**：接口单元的顶层函数定义转译头时 export→
+  `inline`、模块私有→`static`（模板/constexpr 跳过；类内缩进/块内缩进
+  不命中）。**实现型大函数别放接口单元**——走 impl 单元（log.cppm/log.cpp
+  模式：接口声明 + `src/x.cpp` 定义），避免每 TU 内联副本膨胀。
+- **仓内构建脚本定位仓内资源一律 `PROJECT_SOURCE_DIR`**（勿
+  CMAKE_SOURCE_DIR——add_subdirectory 嵌入消费时后者指向外部工程）。
+- **消费侧逃生门**：`KWIK_CXX17_VERIFY`（快照新鲜度校验，独立消费 OFF）/
+  `KWIK_CXX17_TESTS`（仓内测试 target，消费侧 OFF）。
+- **deferred ext 边界**：video(FFmpeg)/g3d(fastgltf C++23) 三方链未入
+  cxx17 构建；chart/gauge 纯第一方已双模式。cxx17 smoke 白名单排除 4 demo。
+- 一键门禁 `python scripts/kwik_gate17.py`（快照新鲜度/双 std build+ctest/
+  双 smoke offscreen/install diff——HEAD 基线 worktree 校验 cxx26 SDK 面
+  零破坏）；集成与 API 差异表见 docs/双模式构建与集成指南.md。
+
 ## 验证门禁（提交前必跑，见 docs/当前优化任务清单.md §七）
 
 1. `cmake --build build -j`——零新增警告
 2. `ctest --test-dir build`——秒级纯逻辑单测
 3. `cd build/test && python ../../test/tools/smoke.py`——44 示例自动退出 +
    错误扫描；再跑 `--validation`（Vulkan 验证层）——两模式均须 44/44
-4. 视觉相关改动：`cd build/test && ./example.exe <demo>` 目视复验
+4. **改过 packages/ 或 scripts/kwik_transpile.py 时加跑**：
+   `python scripts/kwik_transpile_selftest.py`（12 样本）+
+   `python scripts/kwik_sync17.py`（快照同步）+
+   `cmake --build build-cxx17 -j && ctest --test-dir build-cxx17`（cxx17
+   门禁 5/5；smoke 用 `--exclude g3d,docs,video_stream,video_media`）
+5. 视觉相关改动：`cd build/test && ./example.exe <demo>` 目视复验
    （glass/car/animation 等，JS 示例在 test/ui/*.js）
 - 文档纪律：完成任务勾选 docs/当前优化任务清单.md 对应项（含完成日期与
   定案理由），docs/CHANGELOG.md 顶部加条目。CHANGELOG 只写做了什么：
@@ -172,14 +203,23 @@ compatibility: opencode
 - G2D 内置桥: packages/element/g2d.cppm + packages/element/src/g2d.cpp（元素）,
              packages/bridge/g2d.cppm + packages/bridge/src/g2d.cpp（registerG2DElement）
 - CMake:      packages/*/CMakeLists.txt（目录即 target：内置与扩展同构，扩展在 packages/ext/）
+             cmake/KwikCxx17.cmake（快照分支入口+新鲜度门）+
+             cmake/KwikCxx17Packages.cmake（cxx17 全包 target，命名与主线同构）
 - SDK 消费:   安装树默认落构建树（build/install、build-release/install）；
              编译档入口 KWIK_BUILD_TYPE（preset：gcc=Debug 树 / gcc-release=
              Release 树），单配置生成器 --build 不带 --config；外部工程
              find_package(kwik-ui) + kwik_js() 即用——-freflection/stdc++exp
              注入与链接保序由包配置自动完成（入库样板 examples/external；
              examples/serial-assistant 为本地验证工程，gitignore 不入库）
+             cxx17 源级集成：KWIK_BUILD_STD=cxx17 + add_subdirectory
+             （入库样板 examples/external17；指南 docs/双模式构建与集成指南.md）
+- 转译器:     scripts/kwik_transpile.py（规则表 RULES ①-⑨）+
+             scripts/kwik_transpile_selftest.py（12 样本守护网）+
+             scripts/kwik_sync17.py（快照镜像同步/--check）+
+             scripts/kwik_props_codegen.py（反射四表）+
+             scripts/kwik_gate17.py（双 std 一键门禁+install diff）
 - 测试入口:   test/example.cpp（registerVideoElement/registerG3DElement + resolveDemo）
-- 独立示例:   examples/external
+- 独立示例:   examples/external（cxx26 SDK 消费）；examples/external17（cxx17 快照集成）
 - 数据源:     packages/element/table_data_source.cppm（抽象）+ packages/bridge/src/js_table_data_source.cpp
 - 平台窗口:   packages/platform/window_*.cppm（win32 / wayland / drm / fbdev / android）+ window_factory
 - 渲染后端:   packages/render/backend.cppm（抽象）+ backend_factory.cppm（选择工厂）

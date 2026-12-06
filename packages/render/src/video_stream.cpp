@@ -30,6 +30,9 @@ module kwik.render.video_stream;
 
 import std;
 
+// kwik::span 随接口单元（video_stream.cppm）的文本 include 已挂进本模块，
+// 此处不得重复 include
+
 // ═══════════════════════════════════════════════════════════════════
 // MemoryBlock — 64KiB 对齐、整块独占（零拷贝导入单元）
 // ═══════════════════════════════════════════════════════════════════
@@ -85,7 +88,7 @@ FrameWriter &FrameWriter::operator=(FrameWriter &&o) noexcept {
     }
     return *this;
 }
-std::span<const PlaneView> FrameWriter::planes() const {
+kwik::span<const PlaneView> FrameWriter::planes() const {
     if (!stream_) return {};
     return stream_->planesFor(idx_);
 }
@@ -115,7 +118,7 @@ PinGuard &PinGuard::operator=(PinGuard &&o) noexcept {
     }
     return *this;
 }
-std::span<const PlaneView> PinGuard::planes() const {
+kwik::span<const PlaneView> PinGuard::planes() const {
     if (!stream_) return {};
     return stream_->planesFor(idx_);
 }
@@ -146,8 +149,8 @@ VideoStream::~VideoStream() {
 
 // 槽视图/描述/块读取：Writing（生产者独占）或被固定（pins>0 期间不被复用）时
 // 字段稳定，调用方均处于这两态之一，故无需加锁
-std::span<const PlaneView> VideoStream::planesFor(std::size_t idx) const {
-    return std::span<const PlaneView>(slots_[idx].views.data(), FrameLayout::forDesc(slots_[idx].desc).planeCount);
+kwik::span<const PlaneView> VideoStream::planesFor(std::size_t idx) const {
+    return kwik::span<const PlaneView>(slots_[idx].views.data(), FrameLayout::forDesc(slots_[idx].desc).planeCount);
 }
 const FrameDesc &VideoStream::descFor(std::size_t idx) const { return slots_[idx].desc; }
 const std::shared_ptr<MemoryBlock> &VideoStream::blockFor(std::size_t idx) const { return slots_[idx].block; }
@@ -205,7 +208,7 @@ FrameWriter VideoStream::acquire(const FrameDesc &d) {
     return FrameWriter{this, (std::size_t)target};
 }
 
-void VideoStream::push(const FrameDesc &d, std::span<const PlaneView> src) {
+void VideoStream::push(const FrameDesc &d, kwik::span<const PlaneView> src) {
     auto w = acquire(d);
     if (!w) return;
     auto dst = w.planes();

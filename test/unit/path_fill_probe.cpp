@@ -5,6 +5,8 @@
 //   3. edgeMask：轮廓边置位、剖分对角线（非相邻顶点边）清零
 // 全 PASS 退出码 0。
 import std;
+
+#include "kwik/compat.h"    // kwik::print 家族（须在 import std 之后）
 import kwik.core.path;
 
 

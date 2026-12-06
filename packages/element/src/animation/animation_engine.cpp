@@ -11,6 +11,8 @@ import kwik.element.view;
 
 import std;
 
+#include "kwik/compat.h"    // kwik::erase_if（须在 import std 之后）
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 内部工具
 // ═══════════════════════════════════════════════════════════════════════════
@@ -349,7 +351,7 @@ void AnimationEngine::update(double realtimeSec, void* root) {
     // 需要推迟清除，因为 tick 中可能触发 onComplete 回调，
     // 回调中可能启动新动画 → 叠代器失效风险。
     // 清理逻辑移到末尾执行。
-    std::erase_if(animations_, [this](auto &a) {
+    kwik::erase_if(animations_, [this](auto &a) {
         if (a->state == ActiveAnimation::Finished) {
             // 从组中移除
             auto it = animToGroup_.find(a->id);

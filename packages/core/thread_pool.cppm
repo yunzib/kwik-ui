@@ -74,12 +74,14 @@ private:
     bool stop_;
 };
 
+#if __cplusplus >= 202002L
 /**
  * @struct ThreadPoolAwaitable
- * @brief 协程 awaitable — 切换到 worker 线程
+ * @brief 协程 awaitable — 切换到 worker 线程（cxx26 糖 = ThreadPool::enqueue）
  *
  * 用法: co_await ThreadPoolAwaitable(pool);
  * 协程挂起后由线程池中的 worker 线程恢复执行。
+ * cxx17 经典构建无协程设施——等价路径为 Scheduler::postWorker（enqueue）。
  */
 export struct ThreadPoolAwaitable {
     ThreadPool& pool_;
@@ -94,3 +96,4 @@ export struct ThreadPoolAwaitable {
 
     void await_resume() const noexcept {}
 };
+#endif    // __cplusplus >= 202002L（awaitable 糖）

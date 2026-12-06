@@ -1,0 +1,180 @@
+# ============================================================================
+# cmake/KwikCxx17Packages.cmake — cxx17 全包构建（消费 packages_gen17 快照）
+#
+# 与 cxx26 主线（packages/）同构的包组织，target 命名与主线一致
+# （kwik_utils/kwik_core/.../kwik_app + kwik_ext_chart/kwik_ext_gauge）：
+#   - shaders.cmake 等按 target 名挂接的既有脚本原样复用，零改动
+#   - 例程/单测的链接表与 test/CMakeLists.txt 镜像，双模式门禁口径统一
+#
+# 差异（有意为之）：
+#   - 源 = packages_gen17/kwik/**.gen.cpp（快照 TU），接口头为 PRIVATE 依赖
+#     经 include 路径（快照树 + include/）传递，无 FILE_SET/模块面
+#   - platform 仅编当前后端的窗口实现（快照树含全部平台实现，按后端过滤）
+#   - ext 首版只编 chart/gauge（纯第一方依赖）；video/g3d 的三方
+#     （FFmpeg 预置链 / fastgltf C++23 门槛）按需接入，见文件尾注释
+# ============================================================================
+
+# ── 平台后端（与 packages/platform 同口径）──────────────────
+if(NOT KWIK_PLATFORM_BACKEND)
+    if(WIN32)
+        set(KWIK_PLATFORM_BACKEND win32)
+    else()
+        set(KWIK_PLATFORM_BACKEND wayland)
+    endif()
+endif()
+
+# ── 分层库（源 = 快照 TU；链接表镜像各包 CMakeLists）────────
+file(GLOB_RECURSE G17_UTILS_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/utils/*.gen.cpp")
+file(GLOB_RECURSE G17_TERNMATH_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/ternmath/*.gen.cpp")
+file(GLOB_RECURSE G17_CORE_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/core/*.gen.cpp")
+file(GLOB_RECURSE G17_EVENT_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/event/*.gen.cpp")
+file(GLOB_RECURSE G17_PLATFORM_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/platform/*.gen.cpp")
+file(GLOB_RECURSE G17_RENDER_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/render/*.gen.cpp")
+file(GLOB_RECURSE G17_ENGINE_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/engine/*.gen.cpp")
+file(GLOB_RECURSE G17_ELEMENT_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/element/*.gen.cpp")
+file(GLOB_RECURSE G17_BRIDGE_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/bridge/*.gen.cpp")
+file(GLOB_RECURSE G17_APP_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/app/*.gen.cpp")
+
+# platform：仅当前后端的窗口实现进构建（快照树含全部平台实现）
+set(_G17_PLATFORM_WINDOW "window_${KWIK_PLATFORM_BACKEND}.gen.cpp")
+list(FILTER G17_PLATFORM_SOURCES EXCLUDE REGEX "src/window_[a-z0-9_]+\\.gen\\.cpp$")
+list(LENGTH _G17_PLATFORM_WINDOW _g17_pw_len)
+if(_g17_pw_len GREATER 0)
+    file(GLOB _G17_PLATFORM_WINDOW_SRC "${KWIK_GEN17}/kwik/platform/src/${_G17_PLATFORM_WINDOW}")
+    list(APPEND G17_PLATFORM_SOURCES ${_G17_PLATFORM_WINDOW_SRC})
+endif()
+
+foreach(_pkg utils core event platform render engine element bridge app)
+    string(TOUPPER "${_pkg}" _PKG_UP)
+    set(_srcs G17_${_PKG_UP}_SOURCES)
+    add_library(kwik_${_pkg} STATIC ${${_srcs}})
+    target_include_directories(kwik_${_pkg} PUBLIC
+        "${KWIK_GEN17}"
+        "${PROJECT_SOURCE_DIR}/include"
+    )
+    target_compile_features(kwik_${_pkg} PUBLIC cxx_std_17)
+endforeach()
+
+# TernMath：cxx26 包 target 名即 TernMath（非 kwik_ 前缀），镜像保持一致
+add_library(TernMath STATIC ${G17_TERNMATH_SOURCES})
+target_include_directories(TernMath PUBLIC "${KWIK_GEN17}" "${PROJECT_SOURCE_DIR}/include")
+target_compile_features(TernMath PUBLIC cxx_std_17)
+
+# ── 快照 TU 的三方 include 面（INTERFACE 统一下发）──────────
+# cxx26 消费方经 BMI 拿声明、不需三方头；经典 TU 是真实文本 include 链
+# （button.gen.cpp → text_face.h → ft2build.h 等），各分层库直链三方头路径。
+# 头路径与 Dependencies vendored 布局一致；vendored 库本体仍按各包
+# target_link_libraries 链接（此处只管编译期 include）。
+add_library(kwik17_gen_deps INTERFACE)
+find_package(Vulkan)
+target_include_directories(kwik17_gen_deps INTERFACE
+    "${PROJECT_SOURCE_DIR}/third_party/freetype/include"
+    "${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src"
+    "${PROJECT_SOURCE_DIR}/third_party/stb"
+    "${PROJECT_SOURCE_DIR}/third_party/quickjs"
+    "${PROJECT_SOURCE_DIR}/third_party/nanosvg/src"
+    "${PROJECT_SOURCE_DIR}/packages/element/src"      # svg_decoder.h（包私有头）
+    "${PROJECT_SOURCE_DIR}/packages/ext/g3d/impl"     # g3d_gltf.h（包私有头）
+    ${Vulkan_INCLUDE_DIRS}
+)
+foreach(_pkg utils core event platform render engine element bridge app)
+    target_link_libraries(kwik_${_pkg} PRIVATE kwik17_gen_deps)
+endforeach()
+
+# ── 经典 TU 回补（无 module 声明，转译器正确跳过；cxx26 本就以经典 TU
+#    直编，cxx17 同样原样入目标）──────────────────────────────
+target_sources(kwik_utils PRIVATE
+    "${PROJECT_SOURCE_DIR}/packages/utils/src/c_printf_bridge.cpp")    # kwik_snprintf
+target_sources(kwik_element PRIVATE
+    "${PROJECT_SOURCE_DIR}/packages/element/src/stb_image_impl.cpp"    # stb_image 实现
+    "${PROJECT_SOURCE_DIR}/packages/element/src/svg_decoder.cpp")      # svgLoadFromMemory
+
+target_link_libraries(kwik_core       PUBLIC TernMath kwik_utils)
+target_link_libraries(kwik_event      PUBLIC kwik_core)
+target_link_libraries(kwik_platform   PRIVATE kwik_event kwik_utils kwik_core)
+target_link_libraries(kwik_engine     PRIVATE kwik_core qjs qjs-libc)
+target_link_libraries(kwik_element    PRIVATE kwik_core kwik_render TernMath kwik_stb nanosvg nanosvgrast)
+target_link_libraries(kwik_bridge     PRIVATE kwik_core kwik_element kwik_engine qjs)
+
+if(KWIK_PLATFORM_BACKEND STREQUAL "win32")
+    target_link_libraries(kwik_platform PRIVATE user32 gdi32)
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+    pkg_check_modules(LIBDECOR REQUIRED IMPORTED_TARGET libdecor-0)
+    target_link_libraries(kwik_platform PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::LIBDECOR)
+endif()
+
+# ── render：后端链接 + 着色器生成（shaders.cmake 按 kwik_render 挂接）──
+find_package(Vulkan REQUIRED)
+target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz Vulkan::Vulkan)
+target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_VULKAN)
+include("${PROJECT_SOURCE_DIR}/packages/render/shaders.cmake")
+
+# ── app / 聚合 ──────────────────────────────────────────────
+target_link_libraries(kwik_app PRIVATE
+    kwik_utils kwik_core kwik_platform kwik_engine kwik_element kwik_render kwik_bridge kwik_event)
+
+add_library(kwik INTERFACE)
+target_link_libraries(kwik INTERFACE
+    kwik_utils kwik_core TernMath kwik_platform kwik_engine kwik_element kwik_render
+    kwik_bridge kwik_event kwik_app kwik17_gen_deps)
+
+# ── 扩展（chart/gauge：纯第一方依赖；video/g3d 见文件头注释）──
+file(GLOB_RECURSE G17_CHART_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/ext/chart/*.gen.cpp")
+add_library(kwik_ext_chart STATIC ${G17_CHART_SOURCES})
+target_include_directories(kwik_ext_chart PUBLIC "${KWIK_GEN17}" "${PROJECT_SOURCE_DIR}/include")
+target_compile_features(kwik_ext_chart PUBLIC cxx_std_17)
+target_link_libraries(kwik_ext_chart PRIVATE
+    kwik_core kwik_element kwik_render kwik_bridge kwik_engine kwik_utils qjs kwik17_gen_deps)
+target_link_libraries(kwik INTERFACE kwik_ext_chart)
+
+file(GLOB_RECURSE G17_GAUGE_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/ext/gauge/*.gen.cpp")
+add_library(kwik_ext_gauge STATIC ${G17_GAUGE_SOURCES})
+target_include_directories(kwik_ext_gauge PUBLIC "${KWIK_GEN17}" "${PROJECT_SOURCE_DIR}/include")
+target_compile_features(kwik_ext_gauge PUBLIC cxx_std_17)
+target_link_libraries(kwik_ext_gauge PRIVATE
+    kwik_core kwik_element kwik_render kwik_bridge kwik_engine kwik_utils qjs kwik17_gen_deps)
+target_link_libraries(kwik INTERFACE kwik_ext_gauge)
+
+# ── 例程 + 单测（源 = 快照 test/ 镜像——transpiler Pass 3 的消费源转译；
+#    链接表镜像 test/CMakeLists.txt；ctest 双模式口径）──
+# add_subdirectory 独立消费侧可置 KWIK_CXX17_TESTS=OFF 跳过（仓内门禁
+# 默认 ON，ctest 双模式口径不变）
+option(KWIK_CXX17_TESTS "附建 example + 单测 target（仓内门禁用）" ON)
+if(NOT KWIK_CXX17_TESTS)
+    return()
+endif()
+enable_testing()
+
+add_executable(example "${KWIK_GEN17}/test/example.cpp")
+target_link_libraries(example PRIVATE kwik kwik17_gen_deps)
+target_compile_definitions(example PRIVATE KWIK_HAVE_CHART KWIK_HAVE_GAUGE)
+# 与主线同构：example 输出到 <build>/test/——demo JS 的 ../../test/ui/
+# 相对路径以 <build>/test 为 cwd 解析（build/test → 仓库根 test/ui）
+set_target_properties(example PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
+
+add_executable(kwik_unit_tests "${KWIK_GEN17}/test/unit/core_tests.cpp")
+target_link_libraries(kwik_unit_tests PRIVATE kwik_element kwik_core kwik_event kwik17_gen_deps)
+add_test(NAME core_tests COMMAND kwik_unit_tests)
+
+add_executable(path_fill_probe "${KWIK_GEN17}/test/unit/path_fill_probe.cpp")
+target_link_libraries(path_fill_probe PRIVATE kwik_core kwik17_gen_deps)
+add_test(NAME path_fill_probe COMMAND path_fill_probe)
+
+add_executable(sector_fill_probe "${KWIK_GEN17}/test/unit/sector_fill_probe.cpp")
+target_link_libraries(sector_fill_probe PRIVATE kwik_core kwik17_gen_deps)
+add_test(NAME sector_fill_probe COMMAND sector_fill_probe)
+
+add_executable(chart_hit_probe "${KWIK_GEN17}/test/unit/chart_hit_probe.cpp")
+target_link_libraries(chart_hit_probe PRIVATE kwik_ext_chart kwik_element kwik_core kwik_event kwik_render kwik17_gen_deps)
+add_test(NAME chart_hit_probe COMMAND chart_hit_probe)
+
+add_executable(kwik_js_tests "${KWIK_GEN17}/test/unit/js_tests.cpp")
+target_link_libraries(kwik_js_tests PRIVATE
+    kwik_bridge kwik_engine kwik_element kwik_core kwik_event
+    kwik_ext_chart kwik_render kwik_ext_gauge
+    qjs qjs-libc kwik17_gen_deps)
+target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_CHART KWIK_TEST_GAUGE)
+add_test(NAME js_tests COMMAND kwik_js_tests WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")

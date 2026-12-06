@@ -1,0 +1,803 @@
+#ifndef KWIK_EVENT_EVENT_H
+#define KWIK_EVENT_EVENT_H
+// ============================================================================
+// 模块: kwik.event
+// 用途: 统一事件系统
+//
+// 职责范围:
+//   RawEvent      — 平台无关原始事件 (由平台适配器产出)
+//   DispatchEvent — 处理后待分发事件 (含完整 Type 枚举)
+//   EventTarget   — 事件目标纯虚接口 (View 继承实现, 解耦 kwik.element)
+//   EventRouter   — 唯一入口 (DPI 缩放 → 子系统路由 → 分发)
+//     ├─ PointerTracker   — 多键/多指状态追踪
+//     ├─ GestureRecognizer — Tap/LongPress/Pan/Pinch/Rotate 识别
+//     ├─ KeyboardHandler   — KeyDown→KeyAction + TextInput→CharInput
+//     ├─ FocusManager      — 焦点管理 (从 Application 移入)
+//     └─ EventDispatcher   — 三阶段分发 (preset → target → bubble)
+//
+// 依赖: 零 (不 import kwik.element.view, kwik.platform.window)
+//       仅依赖标准库和 kwik.core.types (Point 等基础类型)
+//       以及 kwik.core.input_session (TextInputTraits——publishedTraits 签名)
+// ============================================================================
+
+#include "kwik/core/types.h"
+#include "kwik/core/input_session.h"
+
+#include "kwik/std_umbrella.h"
+
+// ============================================================================
+// RawEvent — 平台无关原始事件
+// ============================================================================
+/**
+ * @brief 平台无关原始事件
+ *
+ * 由平台适配器 (window_win32.cpp / window_android.cpp 等) 产出,
+ * 坐标使用物理像素。EventRouter::feedRawEvent() 负责 DPI 缩放。
+ */
+struct RawEvent {
+    // ── 输入设备类型 ──
+    enum class Device : std::uint8_t {
+        Mouse,
+        Touch,
+        Pen,
+        Keyboard,
+        Window,
+    };
+
+    // ── 动作类型 ──
+    enum class Action : std::uint8_t {
+        // Pointer 动作 (Mouse/Touch/Pen)
+        Down,
+        Move,
+        Up,
+        Cancel,
+        ContextMenu,    // 右键上下文菜单 (平台 WM_CONTEXTMENU 合成)
+        // 滚轮 / 触控板
+        Scroll,
+        // 键盘动作
+        KeyDown,
+        KeyUp,
+        TextInput,
+        // 窗口动作
+        WindowClose,
+        WindowResize,
+        WindowPaint,
+        WindowFocusIn,
+        WindowFocusOut,
+        WindowStateChanged,    // 最大化/还原/最小化翻转（windowState 载荷）
+    };
+
+    Device device = Device::Mouse;
+    Action action = Action::Down;
+
+    // ── Pointer 字段 ──
+    std::int32_t pointerId = 0;    // 0=鼠标, 1+=触摸/笔
+    float x = 0.0f;           // 物理像素 X
+    float y = 0.0f;           // 物理像素 Y
+    float pressure = 0.0f;    // 触摸压力 [0, 1]
+    float scrollX = 0.0f;     // 水平滚轮偏移
+    float scrollY = 0.0f;     // 垂直滚轮偏移
+    std::uint8_t button = 0;       // 鼠标按钮: 0 无, 1 左, 2 右, 3 中 (与平台 MouseButton 枚举同序)
+
+    // ── 键盘字段 ──
+    std::uint32_t keyCode = 0;      // 虚拟键码 (平台无关, 由适配器映射)
+    std::uint32_t charCode = 0;     // Unicode 码点 (TextInput)
+    std::uint32_t modifiers = 0;    // 修饰键: bit0=Ctrl, bit1=Shift, bit2=Alt, bit3=Meta
+
+    // ── 窗口字段 ──
+    int width = 0;     // 窗口新宽度 (WindowResize)
+    int height = 0;    // 窗口新高度 (WindowResize)
+    std::uint8_t windowState = 0;    // 0=普通 1=最大化 2=最小化 (WindowStateChanged)
+
+    // ── 元数据 ──
+    std::uint64_t timestamp = 0;    // 毫秒时间戳 (EventRouter 自动填充)
+};
+
+// ============================================================================
+// DispatchEvent — 处理后待分发事件
+// ============================================================================
+/**
+ * @brief 处理后待分发事件
+ *
+ * 由 EventRouter 内部各子处理器产出后统一分发。
+ * 包含完整的事件类型枚举、全局坐标 (逻辑像素) 和类型安全负载。
+ */
+struct DispatchEvent {
+    // ── 事件类型枚举 ──
+    enum class Type : std::uint8_t {
+        // Gesture (手势识别)
+        Tap,
+        LongPress,
+        DoubleTap,
+        HoverEnter,
+        HoverMove,
+        HoverLeave,
+        PanBegin,
+        PanMove,
+        PanEnd,
+        PinchBegin,
+        PinchMove,
+        PinchEnd,
+        RotateBegin,
+        RotateMove,
+        RotateEnd,
+
+        // Pointer (原始透传)
+        PointerDown,
+        PointerMove,
+        PointerUp,
+        PointerCancel,
+        Scroll,
+
+        // 右键上下文菜单
+        ContextMenu,
+
+        // Keyboard (键盘)
+        KeyAction,
+        CharInput,
+
+        // Focus (焦点)
+        FocusGained,
+        FocusLost,
+
+        // Lifecycle (窗口生命周期)
+        WindowClose,
+        WindowResize,
+        WindowPaint,
+        WindowStateChanged,    // 最大化/还原/最小化（载荷 windowState）
+    };
+
+    Type type = Type::Tap;
+
+    // ── 来源标识 ──
+    std::int32_t pointerId = 0;     // 关联的 Pointer (Pointer/Gesture 事件)
+    std::uint8_t button = 0;        // 鼠标按钮: 0 无, 1 左, 2 右, 3 中 (与平台 MouseButton 枚举同序)
+    std::uint64_t timestamp = 0;    // 毫秒
+
+    // ── 位置 (逻辑像素, 已 DPI 缩放) ──
+    float globalX = 0.0f;
+    float globalY = 0.0f;
+
+    // ── 预设目标 (仅 HoverEnter/HoverLeave 使用) ──
+    // 非空时 EventDispatcher 跳过 hitTest, 直接分发给此目标
+    class EventTarget *presetTarget = nullptr;
+
+    // ── 事件负载 ──
+    // 键盘
+    std::uint32_t keyCode = 0;      // KeyAction 的虚拟键码
+    std::uint32_t charCode = 0;     // CharInput 的 Unicode 码点
+    std::uint32_t modifiers = 0;    // 修饰键位掩码
+
+    // 滚轮
+    float scrollX = 0.0f;
+    float scrollY = 0.0f;
+
+    // pan 族（PanBegin/PanMove/PanEnd）专用——相对按下点的累计位移
+    // （SwiftUI translation 口径：Begin=0，Move/End=当前点−按下点）；其余事件恒 0
+    float panDx = 0.0f;
+    float panDy = 0.0f;
+
+    // 窗口
+    int resizeWidth = 0;
+    int resizeHeight = 0;
+    std::uint8_t windowState = 0;    // 0=普通 1=最大化 2=最小化（WindowStateChanged 载荷）
+
+    // ── 传播控制 (JS 侧可修改) ──
+    mutable bool propagationStopped = false;
+    mutable bool defaultPrevented = false;
+};
+
+// ============================================================================
+// EventTarget — 事件目标纯虚接口
+// ============================================================================
+/**
+ * @brief 事件目标纯虚接口
+ *
+ * View 继承此接口实现事件接收。
+ * kwik.event 模块不包含任何实现代码, 真正零依赖。
+ */
+// L4 悬空生产者统一校验：存活登记表（构造登记/析构注销）
+// FocusManager::focused_ / PointerState::pressTarget / lastHoverTarget_
+// 均为裸 EventTarget*，目标销毁（如 LazyList 出窗行）后悬空——分发前
+// isAlive 统一校验，替代逐生产者判空
+class TargetLiveness {
+public:
+    static TargetLiveness &instance() {
+        static TargetLiveness l;
+        return l;
+    }
+    void add(const void *t) { alive_.insert(t); }
+    void remove(const void *t) { alive_.erase(t); }
+    bool isAlive(const void *t) const { return t != nullptr && alive_.count(t) > 0; }
+
+private:
+    std::unordered_set<const void *> alive_;    // UI 单线程，无锁
+};
+
+class EventTarget {
+public:
+    EventTarget() { TargetLiveness::instance().add(this); }    // L4：构造登记
+    virtual ~EventTarget() { TargetLiveness::instance().remove(this); }    // L4：析构注销
+
+    /**
+     * @brief 接收并处理分发事件
+     * @param event 待处理事件
+     * @return true 表示已消费, 停止传播
+     */
+    virtual bool onEvent(const DispatchEvent &event) = 0;
+
+    /**
+     * @brief 获取父目标 (用于事件冒泡)
+     */
+    virtual EventTarget *parent() const = 0;
+
+    /**
+     * @brief 命中测试
+     * @param point 逻辑像素坐标
+     * @return 最深层命中的 EventTarget, nullptr 表示未命中
+     */
+    virtual EventTarget *hitTest(Point point) = 0;
+
+    /**
+     * @brief 是否可聚焦 (Input/TextArea 等)
+     */
+    virtual bool acceptsFocus() const { return false; }
+
+    /**
+     * @brief 是否消费 ESC 键（H6 显式查询：浮层/弹出组件开合态返回 true）
+     *
+     * 优先级高于聚焦控件——router 对 ESC 先查询本接口（顶层优先），
+     * 命中则整体派发至该目标；未命中才走聚焦控件/丢弃
+     */
+    virtual bool acceptsEscape() const { return false; }
+
+    /**
+     * @brief 后代悬停离开拦截（HoverLeave 尾链 relay，默认 false 零影响）
+     *
+     * HoverEnter/Leave 只 presetTarget 直投最深命中、不冒泡（阶段① 白名单
+     * 只有 Tap/LongPress/Pan 族）——容器以 HoverMove 进/出带转换合成 hover
+     * 生命周期时，指针不经其子树逸出（折叠态出带/压键拖出）的残态，唯一
+     * 可靠来源是 presetTarget 尾链：声明 true 的容器在后代 HoverLeave 未被
+     * 消费时逐级收口（每级显式声明才参与，其余组件行为零变化）
+     */
+    virtual bool catchesDescendantHoverLeave() const { return false; }
+
+    /**
+     * @brief ESC 显式查询：返回本子树中最顶层的 ESC 消费者（无子树概念
+     * 的实现仅自查自身；View/LayerStack 覆写为顶层优先递归）
+     */
+    virtual EventTarget *findEscapeConsumer() { return acceptsEscape() ? this : nullptr; }
+
+    /**
+     * @brief 焦序收集（Tab 遍历）：本节点可聚焦则附加到 out
+     *
+     * 默认仅自查（无子级概念的实现）；View 覆写为顺 z 序先序递归子级。
+     * 契约落在事件层使 FocusManager::cycleFocus 无需反向依赖元素层——
+     * 子树遍历知识归属元素层（children 布局），模块依赖保持单向。
+     */
+    virtual void collectFocusables(std::vector<EventTarget *> &out) {
+        if (acceptsFocus()) out.push_back(this);
+    }
+
+    virtual bool isLayerNode() const { return false; }
+
+    /**
+     * @brief 输入特征快照（会话中介数据源，TextInputSession 发布面）
+     *
+     * 可编辑组件（Input/TextArea/…）返回自身输入约束快照——Keyboard 只
+     * 订阅快照而不依赖编辑器类型：新增编辑组件覆写即自动获得键盘支持，
+     * 键盘零改动。非编辑器/抽象目标返回 nullopt（负向值即"无聚焦编辑器"）。
+     */
+    virtual std::optional<TextInputTraits> publishedTraits() const { return std::nullopt; }
+
+    /**
+     * @brief 是否可滚动 (ListLayout 等)
+     */
+    virtual bool scrollable() const { return false; }
+
+    /**
+     * @brief 本节点作为滚动容器时对子孙坐标域的位移
+     *
+     * 事件 globalX/Y 是「滚动后的视口域」，而组件 frame/排版行带是「未滚动
+     * 域」：叶子组件把全局坐标映射到本地几何（hitOffset/光标/选词）时，沿
+     * 祖先链累加各滚动容器的本接口值即得未滚动域坐标。滚动=0 恒 {0,0}，
+     * 映射结果零变化（Text::hitOffset / Input / TextArea 消费同一约定）。
+     */
+    virtual Point scrollCompensation() const { return {0.0f, 0.0f}; }
+
+    /**
+     * @brief 深层后代消费 Tap 后的状态同步通知（非冒泡）
+     * @param descendant 消费 Tap 的后代目标
+     *
+     * 分发器在最深目标消费 Tap 后沿祖先链逐层调用（默认空实现）。
+     * 与冒泡的区别：后代已声明消费（祖先不应再触发自身 Tap 处理），
+     * 仅用于祖先容器的状态同步旁路——RadioGroup 覆写以在子项
+     * RadioButton 消费 Tap 后同步组选中值（此前依赖子项 Tap 冒泡，
+     * 消费语义收紧后改由此钩子接续）。
+     */
+    virtual void onDescendantTapConsumed(EventTarget *descendant) { (void)descendant; }
+
+    /**
+     * @brief 应用滚动
+     * @param dx 水平偏移量
+     * @param dy 垂直偏移量
+     * @return 是否完整消费（位移未被边界 clamp 打折）——false 时事件链
+     *         沿可滚祖先继续（嵌套滚动到边界的传递语义）
+     */
+    virtual bool applyScroll(float dx, float dy) { return false; }
+};
+
+/**
+ * @brief 自 target 上溯累加滚动容器的域补偿（事件 global 域 → 未滚动 frame 域）
+ *
+ * 叶子组件映射字节/光标前调用；非滚动祖先贡献 0，嵌套滚动容器逐层累加。
+ */
+inline Point scrollCompensationOf(const EventTarget &target) {
+    Point c{0.0f, 0.0f};
+    for (EventTarget *p = target.parent(); p; p = p->parent()) {
+        Point s = p->scrollCompensation();
+        c.x += s.x;
+        c.y += s.y;
+    }
+    return c;
+}
+
+// ============================================================================
+// 工具函数
+// ============================================================================
+/**
+ * @brief DispatchEvent::Type → View 层整数码
+ *
+ * 保持与现有 ViewEventHandlers::dispatch() 的兼容。
+ */
+int dispatchEventTypeToCode(DispatchEvent::Type t);
+
+/**
+ * @brief 全局坐标 → EventTarget 父框局部坐标
+ */
+float localX(const EventTarget *target, float globalX);
+float localY(const EventTarget *target, float globalY);
+
+// ============================================================================
+// PointerTracker — 多键/多指状态追踪
+// ============================================================================
+/**
+ * @brief 多键/多指状态追踪器
+ *
+ * 追踪所有活跃的 Pointer (鼠标按钮 / 触摸点 / 笔触) 的状态。
+ * 支持任意数量并发指针, 每个指针由 pointerId 唯一标识。
+ */
+class PointerTracker {
+public:
+    /**
+     * @brief 单指针状态
+     */
+    struct PointerState {
+        float downX = 0.0f;    // 按下时位置 (逻辑像素)
+        float downY = 0.0f;
+        std::uint64_t downTime = 0;    // 按下时时间戳
+        float lastX = 0.0f;       // 最新位置 (逻辑像素)
+        float lastY = 0.0f;
+        float pressure = 0.0f;                 // 最新压力
+        bool active = false;                   // 是否仍按下
+        std::uint8_t button = 0;                    // 按下时按键 (点击类手势仅 0 无/1 左触发)
+        EventTarget *pressTarget = nullptr;    // 按下时命中的目标
+    };
+
+    /**
+     * @brief 根据原始事件更新指针状态
+     * @param raw 平台原始事件
+     */
+    void update(const RawEvent &raw);
+
+    /**
+     * @brief 获取指定指针的状态
+     */
+    const PointerState *get(std::int32_t pointerId) const;
+
+    /**
+     * @brief 清空所有状态
+     */
+    void reset();
+
+    /**
+     * @brief 遍历所有活跃指针
+     */
+    const std::unordered_map<std::int32_t, PointerState> &pointers() const { return pointers_; }
+
+private:
+    std::unordered_map<std::int32_t, PointerState> pointers_;
+};
+
+// ============================================================================
+// GestureRecognizer — 手势识别器
+// ============================================================================
+/**
+ * @brief 手势识别器
+ *
+ * 消费 PointerTracker 的状态, 识别语义手势:
+ *   - Tap:        按下载抬起, 距离<10px, 时间<500ms
+ *   - LongPress:  按下静止 >600ms (独立轮询)
+ *   - DoubleTap:  短时间内两次 Tap (预留)
+ *   - Pan:        按下后拖动 >5px
+ *   - Pinch:      双指缩放 (预留)
+ *   - Rotate:     双指旋转 (预留)
+ *   - Hover:      无按键移动时追踪 Enter/Leave/Move
+ */
+class GestureRecognizer {
+public:
+    /**
+     * @brief 处理原始事件, 识别手势
+     * @param root    View 树根 (用于 hover hitTest)
+     * @param tracker PointerTracker 引用
+     * @param raw     本次原始事件
+     * @param out     输出事件列表
+     */
+    void process(EventTarget *root, PointerTracker &tracker, const RawEvent &raw, std::vector<DispatchEvent> &out);
+
+    /**
+     * @brief 长按轮询 (每帧在主循环调用)
+     * @param root    View 树根
+     * @param tracker PointerTracker 引用
+     * @param out     输出事件列表
+     */
+    void poll(EventTarget *root, PointerTracker &tracker, std::vector<DispatchEvent> &out);
+
+    /**
+     * @brief 距下一次长按到期的毫秒数（主循环 idle 阻塞用）
+     * @return 0=已到期；-1=无候选指针（无按下/已移动超阈值/非点击键）
+     */
+    std::int64_t nextDelayMs(const PointerTracker &tracker) const;
+
+    /**
+     * @brief 清空 hover 状态
+     */
+    void reset() { lastHoverTarget_ = nullptr;  panStarted_.clear();}
+
+    /**
+     * @brief 仅剪除已销毁的 hover 缓存（树重建路径专用）
+     *
+     * reconcile 重建后 lastHoverTarget_ 可能指向未复用而析构的节点。此处按
+     * 活性剪除：存活目标保留（多数节点被复用，避免重建后重复 HoverEnter），
+     * 悬空者清空由下一次 Move 重新命中。pan 标志与拖拽无关，一律不动。
+     */
+    void pruneDeadHoverTarget() {
+        if (lastHoverTarget_ && !TargetLiveness::instance().isAlive(lastHoverTarget_)) { lastHoverTarget_ = nullptr; }
+    }
+
+private:
+    EventTarget *lastHoverTarget_ = nullptr;
+    std::unordered_map<std::int32_t, bool> panStarted_;
+
+    static constexpr float kTapDistance = 10.0f;
+    static constexpr std::uint32_t kTapTimeout = 500;
+    static constexpr std::uint32_t kLongPressDelay = 600;
+    static constexpr float kPanThreshold = 5.0f;
+};
+
+// ============================================================================
+// KeyboardHandler — 键盘事件处理器
+// ============================================================================
+/**
+ * @brief 键盘事件处理器
+ *
+ * 将 RawEvent::KeyDown → DispatchEvent::KeyAction{keyCode, modifiers}
+ *    RawEvent::TextInput → DispatchEvent::CharInput{charCode}
+ *
+ * 键盘事件不再 bypass 事件管线, 通过标准冒泡路径分发。
+ */
+class KeyboardHandler {
+public:
+    /**
+     * @brief 处理键盘原始事件
+     * @param raw 平台原始事件
+     * @param out 输出事件列表
+     */
+    void process(const RawEvent &raw, std::vector<DispatchEvent> &out);
+
+    /** @brief 清空内部状态（树重建后调用），当前仅代理对重组寄存器 */
+    void reset() { pendingHighSurrogate_ = 0; }
+
+private:
+    // 代理对重组寄存器: 平台每条 WM_CHAR 只携带一个 UTF-16 码元，增补平面
+    // 字符（emoji）被拆成高/低代理两条事件送入；高代理先寄存，低代理到达
+    // 时合并为完整码点一次下发（EventRouter 每树一份，多窗状态互不串扰）
+    std::uint32_t pendingHighSurrogate_ = 0;
+};
+
+// ============================================================================
+// FocusManager — 焦点管理器
+// ============================================================================
+/**
+ * @brief 焦点变化钩子（实例级）：聚焦新目标 / 失焦 nullptr 时触发
+ *
+ * 每棵树一个 hook（FocusManager 每树一份；KwikRuntime init 装配到本树
+ * 输入会话发布）——旧进程级全局 hook 的多树串扰问题就此消除。
+ */
+using FocusChangeHook = std::function<void(EventTarget *focused)>;
+
+/**
+ * @brief 焦点管理器
+ *
+ * 从 Application 中提取的独立焦点管理组件:
+ *   - 监听 PointerDown / Tap, 通过 hitTest 更新焦点
+ *   - 注入 FocusGained / FocusLost 事件
+ *   - 树重建时自动清空
+ */
+class FocusManager {
+public:
+    FocusManager() { lastConstructed_ = this; }    // 程序化聚焦入口定位：最后构造者持有输入（多树"活跃树"口径，与窗口事件路由各树自理同型）
+
+    void setRootTarget(EventTarget *root) { root_ = root; }
+
+    /**
+     * @brief 在事件分发前扫描, 注入焦点变更事件
+     * @param events 已产出的事件列表 (读+写)
+     */
+    void process(std::vector<DispatchEvent> &events);
+
+    /**
+     * @brief 当前聚焦目标
+     * @return 聚焦目标；已销毁（L4 悬空）视同无焦点返回 nullptr
+     */
+    EventTarget *focused() const {
+        return TargetLiveness::instance().isAlive(focused_) ? focused_ : nullptr;
+    }
+
+    /**
+     * @brief 强制聚焦指定目标
+     */
+    void focus(EventTarget *target);
+
+    /**
+     * @brief 强制失焦
+     */
+    void blur();
+
+    /**
+     * @brief 清空状态 (树重建后调用)
+     */
+    void reset() { focused_ = nullptr; }
+
+    /** @brief 焦点变化钩子挂点（实例级；快照发布/OSK 失焦收键盘由装配方决定） */
+    void setFocusChangeHook(FocusChangeHook hook) { focusHook_ = std::move(hook); }
+
+    /**
+     * @brief 跨树展开恢复焦点：目标仍存活才接纳（L4 活性闸）
+     *
+     * State 驱动的整树 reconcile 复用既有节点（增量写回原位更新），
+     * 聚焦元素大概率同址存活——展开侧捕获旧焦点并在 reset 后按活性
+     * 恢复，键入驱动的连续重渲染不再打断输入焦点。指针已被销毁/地址
+     * 已换新者不接纳（标签元素误聚焦亦无实害）。
+     */
+    void restoreFocus(EventTarget *target) {
+        if (target && focused_ != target && TargetLiveness::instance().isAlive(target)) focused_ = target;
+    }
+
+    // ── 程序化聚焦面（focus()/blur() JS 导出 + Tab 遍历的共用通路）──
+    /**
+     * @brief 全局焦点管理器定位
+     *
+     * 程序化聚焦不经原始事件注入，需要从桥梁侧（bindings 等无 router
+     * 上下文的位置）触达目标树的管理器。按"最后构造者持有输入"定位——
+     * 活跃树口径与窗口事件路由各树自理同型；UI 单线程，桥梁调用必发生
+     * 于活跃运行时的脚本执行期内。
+     */
+    static FocusManager &current() { return *lastConstructed_; }
+
+    /**
+     * @brief 程序化聚焦：同步状态源并直派 FocusLost/FocusGained
+     *
+     * 聚焦状态源是本管理器的 focused_（事件层的 KeyAction/焦点钩子都以
+     * 它为门），组件内部的聚焦布尔只查不改——绕过状态源的组件内部
+     * focus() 无法触发 onFocus 槽，也不能恢复键盘路由。直派即即刻生效
+     * （不经事件队列；调用点不处于事件向量遍历中，无扩容悬空风险）。
+     */
+    void applyFocus(EventTarget *target);
+
+    /**
+     * @brief 程序化失焦：直派 FocusLost（焦点钩子同链触发，OSK 自动收）
+     */
+    void applyBlur();
+
+    /**
+     * @brief Tab 遍历：对 root 子树的可聚焦序做一步循环前/后移
+     *
+     * 焦序 = DFS 先序收集 root 子树中 acceptsFocus() 的节点（普通容器
+     * 默认不参与——acceptsFocus 由表单控件族重写）。无焦点/焦点不在
+     * 本子树 → 前移取首个、后移取末个；头尾相邻处环绕（DOM 风格）。
+     * Shift+Tab 后移（meta/backward 语义由调用方按修饰键位传入）。
+     */
+    void cycleFocus(EventTarget *root, bool backward);
+
+private:
+    EventTarget *focused_ = nullptr;
+    EventTarget *root_ = nullptr;
+    FocusChangeHook focusHook_;    // 焦点变化钩子（实例级；process/applyFocus/applyBlur 三路同链触发）
+    static FocusManager *lastConstructed_;    // current() 定位锚（最后构造者胜出）
+};
+
+// ============================================================================
+// EventDispatcher — 三阶段事件分发器
+// ============================================================================
+/**
+ * @brief 事件分发器
+ *
+ * 三阶段分发模型:
+ *   ① 预设目标 (Hover/Pan 等 presetTarget 事件): 直接分发给 presetTarget;
+ *      Tap/LongPress/Pan 族未被目标消费时沿祖先链冒泡 (JS 容器级 onPan 的
+ *      前提), 其余 presetTarget 事件消费即止不冒泡
+ *   ② Scroll: hitTest → fireOnTarget（目标 onEvent 消费即止——浮层菜单/
+ *      时间滚轮等自持滚动的浮层不再滚动祖先页面）→ 未消费走 parent
+ *      scrollable → applyScroll 滚动链（到边界传递给外层）
+ *   ③ 常规事件: hitTest → 目标阶段 → parent() 冒泡至根
+ *
+ * 不再依赖 dynamic_cast<ListLayout>, 改用 EventTarget::scrollable()。
+ */
+class EventDispatcher {
+public:
+    /**
+     * @brief 分发事件
+     * @param root  EventTarget 树根
+     * @param event 待分发事件
+     * @return true 表示事件已被消费
+     */
+    bool dispatch(EventTarget *root, const DispatchEvent &event);
+
+private:
+    /**
+     * @brief 对单个目标触发事件
+     */
+    bool fireOnTarget(EventTarget *target, const DispatchEvent &event);
+
+    /**
+     * @brief 全局坐标 → 目标局部坐标
+     */
+    static float toLocalX(const EventTarget *target, float globalX);
+    static float toLocalY(const EventTarget *target, float globalY);
+
+    /**
+     * @brief 转换局部坐标后构造副本事件
+     */
+    static DispatchEvent toLocalEvent(const EventTarget *target, const DispatchEvent &global);
+};
+
+// ============================================================================
+// EventRouter — 统一事件入口
+// ============================================================================
+/**
+ * @brief 统一事件入口
+ *
+ * 职责: DPI 缩放 → 子系统路由 (PointerTracker / GestureRecognizer /
+ *       KeyboardHandler) → FocusManager → EventDispatcher
+ *
+ * 使用方式:
+ *   EventRouter router;
+ *   router.setRootTarget(tree.get());
+ *   router.setDpiScale(window.GetDpiScale());
+ *
+ *   window.SetEventCallback([&](const RawEvent &raw) {
+ *       router.feedRawEvent(raw);
+ *   });
+ *
+ *   while (running) {
+ *       window.PollEvents();
+ *       router.poll();
+ *       // ...
+ *   }
+ */
+class EventRouter {
+public:
+    EventRouter() = default;
+
+    // ── 配置 ──
+    /** 内容变换：逻辑坐标 = (物理坐标 − 偏移) ÷ 缩放 */
+    void setContentTransform(float scale, float offsetX, float offsetY) {
+        scale_ = scale;
+        offsetX_ = offsetX;
+        offsetY_ = offsetY;
+    }
+    void setRootTarget(EventTarget *root) {
+        rootTarget_ = root;
+        gestureRecognizer_.reset();
+        focusManager_.setRootTarget(root);
+    }
+
+    // ── 唯一入口 ──
+    /**
+     * @brief 消费平台原始事件
+     *
+     * 内部流程:
+     *   ① 对 Pointer 事件做 DPI 缩放
+     *   ② 按 Device 路由到对应子系统
+     *   ③ FocusManager 注入焦点变更
+     *   ④ EventDispatcher 分发给 EventTarget 树
+     */
+    void feedRawEvent(const RawEvent &raw);
+
+    /**
+     * @brief 窗口尺寸变更专投——以根为预设目标直投
+     *
+     * 窗口事件非坐标事件：走 feedRawEvent 常规路径会按 (globalX, globalY)
+     * hitTest 误投 (0,0) 处元素；本入口预置根后由 dispatcher 阶段①直投根
+     * （无 hitTest、无冒泡），载荷走 DispatchEvent::resizeWidth/Height
+     */
+    void feedWindowResize(int width, int height);
+
+    /**
+     * @brief 每帧轮询 (长按检测)
+     */
+    void poll();
+
+    /**
+     * @brief 距下一次内部时间事件（长按）的毫秒数
+     * @return 0=已到期需立即 poll；-1=无定时事件（主循环可无限阻塞）
+     */
+    std::int64_t nextDelayMs() const;
+
+    /**
+     * @brief 清空所有内部状态 (树重建后调用)
+     */
+    void reset();
+
+    /**
+     * @brief 树重建软复位——保留进行中的指针手势
+     *
+     * State 变更触发的 reconcile 重建树每帧都可能发生。若此时整表 reset，
+     * PointerTracker 与 pan 标志被清空：拖拽类控件（Slider/Pan 驱动控件）
+     * 的按下状态与 pressTarget 丢失，后续 Move 既不产生 Pan 也不再冒泡，
+     * 表现为"按下能改值、拖动只动一下"。本入口只清与树身份绑定的缓存
+     * （悬空 hover 缓存 / 键盘半代理 / 焦点，焦点由调用方按活性恢复），
+     * 指针按压状态与 pan 进度原样保留——悬空 pressTarget 由分发期
+     * TargetLiveness 闸门兜底丢弃。
+     *
+     * @param root 新树根（LayerStack 复合根；为空时沿用原根）
+     */
+    void resetForTreeRebuild(EventTarget *root);
+
+    /**
+     * @brief 取走最近键入时间戳（纳秒，steady_clock 时基；取走即清）
+     *
+     * 键入→首帧延迟打点源：feedRawEvent 在 Keyboard KeyDown/TextInput
+     * 到达时记录到达时刻；渲染提交方（KwikRuntime::renderFrame）取走
+     * 计算延迟。非键入帧取走返回 0。无有效戳即无键入在途。
+     */
+    std::int64_t consumeInputStampNs();
+
+    // ── 子模块访问 ──
+    FocusManager &focusManager() { return focusManager_; }
+
+private:
+    float scale_ = 1.0f;
+    float offsetX_ = 0.0f;
+    float offsetY_ = 0.0f;
+    EventTarget *rootTarget_ = nullptr;
+
+    std::atomic<std::int64_t> inputStampNs_{0};    // 最近键入到达时刻（ns；0=无）
+
+    PointerTracker pointerTracker_;
+    GestureRecognizer gestureRecognizer_;
+    KeyboardHandler keyboardHandler_;
+    FocusManager focusManager_;
+    EventDispatcher dispatcher_;
+};
+
+// ============================================================================
+// 占位: PlatformAdapter 抽象基类 (可选扩展)
+// ============================================================================
+// 如果后续需要统一平台适配器注册, 可在此增加:
+// export class PlatformAdapter {
+// public:
+//     virtual ~PlatformAdapter() = default;
+//     virtual void setEventCallback(std::function<void(const RawEvent&)>) = 0;
+//     virtual void pollEvents() = 0;
+// };
+
+// ============================================================================
+// 虚拟键盘注入 / 焦点变化钩子 —— 已改实例化（会话中介批次收编）：
+//   - OSK 注入：Keyboard 经树服务槽 kSvcEventRouter 直取本树 EventRouter
+//     合成事件（多树各回各家，全局单份注入器退役）
+//   - 焦点钩子：FocusManager 实例成员（本文件 FocusManager 段），旧全局
+//     存储退役——多树 hook 串扰一并消除
+// ============================================================================
+#endif // KWIK_EVENT_EVENT_H

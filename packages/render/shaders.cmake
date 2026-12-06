@@ -10,7 +10,7 @@ if(NOT SLANGC)
 endif()
 
 # ── 目录 ──────────────────────────────────────────────────────
-set(SHADER_SRC_DIR ${CMAKE_SOURCE_DIR}/shaders)
+set(SHADER_SRC_DIR ${PROJECT_SOURCE_DIR}/shaders)
 set(SHADER_GEN_DIR ${CMAKE_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${SHADER_GEN_DIR})
 

@@ -25,6 +25,11 @@ module kwik.core.path;
 
 import std;
 
+namespace {
+// 圆周率（cxx17 无 <numbers>；值 = kPi）
+constexpr float kPi = 3.14159265358979323846f;
+}    // namespace
+
 // ============================================================================
 // 工具函数
 // ============================================================================
@@ -84,8 +89,8 @@ void Path::bezierCurveTo(float cp1x, float cp1y, float cp2x, float cp2y, float x
 void Path::arc(float cx, float cy, float r, float startAngle, float endAngle, bool ccw) {
     if (r <= 0.0f) return;
     float da = ccw ? startAngle - endAngle : endAngle - startAngle;
-    if (da < 0.0f) da += std::numbers::pi_v<float> * 2.0f;
-    if (da > std::numbers::pi_v<float> * 2.0f) da = std::numbers::pi_v<float> * 2.0f;
+    if (da < 0.0f) da += kPi * 2.0f;
+    if (da > kPi * 2.0f) da = kPi * 2.0f;
     // 密度系数 1.0：弦长 ≈1px（Skia 弧细分同量级），0.5→1.0 消除 AA 边缘波纹；
     // 4 环顶点预算 ~833KB < 1MB，不触发扩容
     int steps = std::max(static_cast<int>(std::ceil(da * r * 1.0f)), 12);
@@ -103,7 +108,7 @@ void Path::arc(float cx, float cy, float r, float startAngle, float endAngle, bo
 void Path::ellipse(float cx, float cy, float rx, float ry, float rotation, float startAngle, float endAngle, bool ccw) {
     if (rx <= 0.0f || ry <= 0.0f) return;
     float da = ccw ? startAngle - endAngle : endAngle - startAngle;
-    if (da < 0.0f) da += std::numbers::pi_v<float> * 2.0f;
+    if (da < 0.0f) da += kPi * 2.0f;
     int steps = std::max(static_cast<int>(std::ceil(da * std::max(rx, ry) * 1.0f)), 12);
     float cosR = std::cos(rotation);
     float sinR = std::sin(rotation);

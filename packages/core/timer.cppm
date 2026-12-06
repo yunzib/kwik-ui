@@ -10,6 +10,8 @@ export module kwik.core.timer;
 
 import std;
 
+#include "kwik/compat.h"    // kwik::erase_if（须在 import std 之后）
+
 export class CoreTimer {
 public:
     using Id = std::uint32_t;
@@ -67,7 +69,7 @@ public:
         }
 
         // ③ 清理 inactive
-        std::erase_if(inst.entries_, [](const Entry &e) { return !e.active; });
+        kwik::erase_if(inst.entries_, [](const Entry &e) { return !e.active; });
     }
 
     /**

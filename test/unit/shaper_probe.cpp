@@ -8,6 +8,8 @@
 // ═══════════════════════════════════════════════════════════════════════════
 import std;
 
+#include "kwik/compat.h"    // kwik::print 家族（须在 import std 之后）
+
 import kwik.core.types;
 import kwik.render.text.font.manager;
 import kwik.render.text.shaper;
@@ -17,7 +19,7 @@ int main() {
     FontManager fm;
     FontId fid = fm.loadFont("resources/fonts/NotoSansSC-Regular.otf");
     if (fid == kInvalidFontId) {
-        std::println("LOAD FONT FAILED");
+        kwik::println("LOAD FONT FAILED");
         return 2;
     }
     TextShaper shaper(fm);
@@ -29,9 +31,9 @@ int main() {
     };
     for (const char *t : samples) {
         auto gs = shaper.shapeText(fid, t, 16.0f, 1.0f);
-        std::println("== \"{}\" -> {} glyphs", t, gs.size());
+        kwik::println("== \"{}\" -> {} glyphs", t, gs.size());
         for (auto &g : gs)
-            std::println("   gid={} cluster={} bytes={} isNewline={} isSpace={} adv={:.2f}",
+            kwik::println("   gid={} cluster={} bytes={} isNewline={} isSpace={} adv={:.2f}",
                          g.glyphIndex, g.cluster, g.numBytes,
                          g.isNewline, g.isSpace, g.advanceX);
     }

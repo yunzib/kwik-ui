@@ -4,6 +4,8 @@
 // 柱矩形与数据点坐标按 renderer 公式重推，全 PASS 退出码 0。
 // F 节真实时钟驱动：入场/morph 各 600ms，探针 sleep 700ms 等完成。
 import std;
+
+#include "kwik/compat.h"    // kwik::print 家族（须在 import std 之后）
 import kwik.ext.chart;
 import kwik.core.types;
 import kwik.core.props;

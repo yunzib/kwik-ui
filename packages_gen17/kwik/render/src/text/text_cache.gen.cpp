@@ -1,0 +1,308 @@
+// GCC16 模块边界守卫：C 标准头直取 mingw-w64 纯 C 版本（include_next），
+// 绕开 libstdc++ 的 C++ 包装头——否则 windows.h→stdlib.h→mm_malloc→xmmintrin
+// 的文本链与 import std 的同名声明产生语言链接冲突
+// 内在函数头同因：mingw intrin.h 将 x86intrin 包进 extern "C"（文本侧 C 链接），
+// 与 std 模块内 C++ 链接的同名声明冲突——预置 guard 使文本路径落空（声明仍由
+// import std 提供，用户代码无感）
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include "kwik/render/text/text_cache.h"
+#include "kwik/render/text/text_font_manager.h"
+#include "kwik/render/text/text_face.h"
+#include "kwik/std_umbrella.h"
+
+// kwik::erase_if 随接口单元（text_cache.cppm）的文本 include 已挂进本模块，
+// 此处不得重复 include
+
+TextCache::TextCache(FontManager &fontManager) : fontManager_(fontManager) {}
+TextCache::~TextCache() = default;
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ensureGlyphs — 字形就绪 + UV 回填
+// ═══════════════════════════════════════════════════════════════════════════
+void TextCache::ensureGlyphs(TextLayoutResult &result) {
+    float atlasSize = static_cast<float>(kAtlasSize);
+
+    for (auto &g : result.glyphs) {
+        if (g.isNewline) continue;
+
+        GlyphKey key{g.fontId, g.glyphIndex, std::round(g.fontSize), 0, g.italic};
+        auto it = glyphCache_.find(key);
+        if (it == glyphCache_.end()) {
+            CachedGlyph entry;
+            rasterizeGlyph(g.fontId, g.glyphIndex, g.fontSize, entry, 0, g.italic);
+            packGlyph(entry);
+            it = glyphCache_.insert({key, std::move(entry)}).first;
+        } else {
+            auto &entry = it->second;
+            // 装不下图集的超大字形：不重栅格化不重打包（整页淘汰风暴源），
+            // 宽高置 0 → 零面积不采样（替代原未打包时的越界垃圾 UV）
+            if (entry.unfittable) {
+                g.width = 0;
+                g.height = 0;
+                continue;
+            }
+            // 陈旧判定按所属页版本：仅该页被淘汰（版本递增）时重打包——
+            // 其他页的条目不受牵连（原全局代际一页淘汰即全缓存重打包抖动）
+            if (!entry.packed || entry.pageGeneration != pages_[entry.pageIndex].generation) {
+                if (entry.info.pixelData.empty()) rasterizeGlyph(g.fontId, g.glyphIndex, g.fontSize, entry, 0, g.italic);
+                packGlyph(entry);
+            } else {
+                // hit 路径同样更新 LRU 时钟：仅打包路径更新时，持续使用的
+                // 活跃热页会被误判最旧整页淘汰（淘汰即缺字重打包抖动放大）
+                pages_[entry.pageIndex].lastFrameUsed = frameCounter_.load(std::memory_order_relaxed);
+            }
+        }
+
+        auto &entry = it->second;
+        // miss 路径新插入的 unfittable 条目（rasterize 后装不下图集）：
+        // 与上方 hit 路径守卫同语义——首帧即零面积，否则此处回填出
+        // uvRight>1 / 数百 px 宽的越界采样矩形
+        if (entry.unfittable) {
+            g.width = 0;
+            g.height = 0;
+            continue;
+        }
+        g.pageIndex = static_cast<std::uint32_t>(entry.pageIndex);
+        float atlasSize_f = static_cast<float>(atlasSize);
+        // 消除 half-texel，UV 直接映射（与 EUI 一致）
+        g.uvLeft = static_cast<float>(entry.atlasX + 1) / atlasSize_f;
+        g.uvTop = static_cast<float>(entry.atlasY + 1) / atlasSize_f;
+        g.uvRight = static_cast<float>(entry.atlasX + entry.packedW - 1) / atlasSize_f;
+        g.uvBottom = static_cast<float>(entry.atlasY + entry.packedH - 1) / atlasSize_f;
+        g.width = static_cast<float>(entry.packedW - 2) / dpiScale_;    // 1:1 物理,清晰
+        g.height = static_cast<float>(entry.packedH - 2) / dpiScale_;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 栅格化 — FreeType LCD 子像素位图 → RGBA
+// ═══════════════════════════════════════════════════════════════════════════
+void TextCache::rasterizeGlyph(FontId font, std::uint32_t glyphIndex, float fontSize, CachedGlyph &entry,
+                               std::uint32_t /*subpixelOffset*/, bool italic) {
+    auto *face = fontManager_.getFace(font);
+    if (!face) return;
+    auto *ftFace = static_cast<FreeTypeTextFace *>(face)->ftFace();
+    if (!ftFace) return;
+
+    // NEAREST + 1∶1 栅格化
+    // FT_Set/Load 查错：失败后 ftFace->glyph 残留上一个字形的陈旧位图
+    // （FreeType 不清空 glyph slot），继续走打包会把旧字形当新字形渲染成
+    // 错字——按空占位收场（与 0×0 合法空位图同款 3×3 透明）
+    auto blankEntry = [&entry]() {
+        entry.packedW = 3;
+        entry.packedH = 3;
+        entry.info.pixelData.assign(9, 0);
+    };
+    if (FT_Set_Pixel_Sizes(ftFace, 0, (FT_UInt)std::round(fontSize * dpiScale_)) != 0) {
+        blankEntry();
+        return;
+    }
+    // 伪斜体：tan(12°)≈0.2126 剪切矩阵（x 随基线下方距离负偏，字形右倾）。
+    // 变换仅作用于本次 Load，用完必须复位——否则后续正体字形继承剪切
+    if (italic) {
+        FT_Matrix shear;
+        shear.xx = 0x10000;                                   // 16.16 定点 1.0
+        shear.xy = static_cast<FT_Fixed>(0.2126 * 65536.0);
+        shear.yx = 0;
+        shear.yy = 0x10000;
+        FT_Set_Transform(ftFace, &shear, nullptr);
+    } else {
+        FT_Set_Transform(ftFace, nullptr, nullptr);
+    }
+    if (FT_Load_Glyph(ftFace, glyphIndex, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) != 0) {
+        FT_Set_Transform(ftFace, nullptr, nullptr);
+        blankEntry();
+        return;
+    }
+    FT_Set_Transform(ftFace, nullptr, nullptr);    // 剪切只管本次 outline→bitmap
+    if (FT_Render_Glyph(ftFace->glyph, FT_RENDER_MODE_NORMAL) != 0) {
+        blankEntry();
+        return;
+    }
+
+    FT_Bitmap *bmp = &ftFace->glyph->bitmap;
+
+    entry.info.advanceX = ftFace->glyph->advance.x / 64.0f;
+    entry.info.width = static_cast<float>(ftFace->glyph->metrics.width) / 64.0f;
+    entry.info.height = static_cast<float>(ftFace->glyph->metrics.height) / 64.0f;
+
+    std::uint32_t pixelW = bmp->width;
+    std::uint32_t rawH = bmp->rows;
+
+    if (pixelW == 0 || rawH == 0) {    // 合法空位图（空格等）——同款空占位
+        blankEntry();
+        return;
+    }
+
+    entry.packedW = pixelW + 2;
+    entry.packedH = rawH + 2;
+    entry.info.pixelData.assign((std::size_t)(pixelW + 2) * (rawH + 2), 0);
+
+    std::uint32_t stride = pixelW + 2;
+    for (unsigned int r = 0; r < rawH; r++) {
+        const std::uint8_t *src = bmp->buffer + (std::size_t)r * bmp->pitch;
+        std::uint8_t *dst = entry.info.pixelData.data() + (std::size_t)(r + 1) * stride + 1;
+        for (unsigned int x = 0; x < pixelW; x++) { dst[x] = src[x]; }
+    }
+
+    // 填充左右 padding 为最近的 content 列值
+    auto getPixel = [&](unsigned int r, unsigned int c) -> std::uint8_t & {
+        return entry.info.pixelData[(std::size_t)r * stride + c];
+    };
+    for (unsigned int r = 1; r <= rawH; r++) {
+        getPixel(r, 0) = getPixel(r, 1);
+        getPixel(r, pixelW + 1) = getPixel(r, pixelW);
+    }
+    // 填充上下 padding 为最近的 content 行值
+    for (unsigned int c = 0; c < pixelW + 2; c++) {
+        getPixel(0, c) = getPixel(1, c);
+        getPixel(rawH + 1, c) = getPixel(rawH, c);
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Skyline 矩形 packing (原 GlyphRenderCache::tryPack)
+// ═══════════════════════════════════════════════════════════════════════════
+
+auto TextCache::tryPack(AtlasPage &page, std::uint32_t w, std::uint32_t h) -> std::optional<PackResult> {
+    int bestX = -1;
+    int bestTop = std::numeric_limits<std::int32_t>::max();
+    int width = static_cast<int>(w);
+    int height = static_cast<int>(h);
+    int pageW = static_cast<int>(page.width);
+
+    for (int x = 0; x <= pageW - width; x++) {
+        int maxTop = 0;
+        for (int j = x; j < x + width; j++) {
+            if (page.skyline[j] > maxTop) maxTop = page.skyline[j];
+        }
+        if (maxTop + height <= static_cast<int>(page.height)) {
+            if (maxTop < bestTop) {
+                bestTop = maxTop;
+                bestX = x;
+            }
+        }
+    }
+
+    if (bestX == -1) return std::nullopt;
+
+    int newTop = bestTop + height;
+    for (int j = bestX; j < bestX + width; j++) { page.skyline[j] = newTop; }
+
+    page.lastFrameUsed = frameCounter_.load(std::memory_order_relaxed);
+    return PackResult{.x = static_cast<std::uint32_t>(bestX), .y = static_cast<std::uint32_t>(bestTop)};
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 字形打包 + 上传队列 (原 GlyphRenderCache::getOrPack)
+// ═══════════════════════════════════════════════════════════════════════════
+void TextCache::packGlyph(CachedGlyph &entry) {
+    if (entry.info.pixelData.empty()) return;
+
+    // 超过单页尺寸的字形永远装不进任何图集页（tryPack 的 x <= pageW-width
+    // 恒无解）——原实现每帧新建页直至打满 16 页、之后每帧 LRU 整页淘汰
+    // （该页全部字形下一帧重栅格化重上传，风暴循环），且失败条目像素
+    // 永驻缓存。短路径：标记 unfittable + 释放像素（度量保留），命中帧
+    // 由 ensureGlyphs 直接跳过
+    if (entry.packedW > kAtlasSize || entry.packedH > kAtlasSize) {
+        entry.unfittable = true;
+        entry.info.pixelData.clear();
+        entry.info.pixelData.shrink_to_fit();
+        return;
+    }
+
+    std::uint32_t padW = entry.packedW;
+    std::uint32_t padH = entry.packedH;
+
+    std::uint32_t foundPage = std::numeric_limits<std::uint32_t>::max();
+    std::optional<PackResult> pr;
+    for (std::uint32_t pi = 0; pi < pageCount_; pi++) {
+        pr = tryPack(pages_[pi], padW, padH);
+        if (pr.has_value()) {
+            foundPage = pi;
+            break;
+        }
+    }
+
+    if (!pr.has_value()) {
+        if (pageCount_ < kMaxPages) {
+            AtlasPage newPage;
+            newPage.skyline.assign(kAtlasSize, 0);
+            newPage.lastFrameUsed = frameCounter_.load(std::memory_order_relaxed);
+            pages_.push_back(std::move(newPage));
+            pageCount_++;
+            pr = tryPack(pages_[pageCount_ - 1], padW, padH);
+            foundPage = pageCount_ - 1;
+        } else {
+            // LRU 整页淘汰：选最久未用页 → 只作废本页（版本递增 + 清本页
+            // 缓存条目），其余页条目版本依旧有效，不触发全缓存重打包
+            std::uint32_t lruPage = 0;
+            std::uint64_t oldest = std::numeric_limits<std::uint64_t>::max();
+            for (std::uint32_t pi = 0; pi < pageCount_; pi++) {
+                if (pages_[pi].lastFrameUsed < oldest) {
+                    oldest = pages_[pi].lastFrameUsed;
+                    lruPage = pi;
+                }
+            }
+            pages_[lruPage].generation++;
+            std::uint32_t lruPageIdx = lruPage;
+            kwik::erase_if(glyphCache_, [lruPageIdx](const auto &pair) {
+                return pair.second.packed && pair.second.pageIndex == lruPageIdx;
+            });
+            pages_[lruPage].skyline.assign(kAtlasSize, 0);
+            pages_[lruPage].lastFrameUsed = frameCounter_.load(std::memory_order_relaxed);
+            pr = tryPack(pages_[lruPage], padW, padH);
+            foundPage = lruPage;
+        }
+    }
+
+    if (!pr.has_value()) return;
+
+    // 写入缓存
+    entry.packedW = padW;
+    entry.packedH = padH;
+    entry.atlasX = pr->x;
+    entry.atlasY = pr->y;
+    entry.pageIndex = foundPage;
+    entry.packed = true;
+    entry.pageGeneration = pages_[foundPage].generation;
+
+    // 加入上传队列（互斥: 本函数在 UI 线程执行, consumeUploads 在渲染线程并发消费）
+    UploadJob job;
+    job.dstX = pr->x;
+    job.dstY = pr->y;
+    job.w = padW;
+    job.h = padH;
+    job.pageIndex = foundPage;
+    job.pixels = std::move(entry.info.pixelData);
+    {
+        std::lock_guard<std::mutex> lock(uploadsMutex_);
+        uploads_.push_back(std::move(job));
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 消费上传队列
+// ═══════════════════════════════════════════════════════════════════════════
+
+auto TextCache::consumeUploads() -> std::vector<UploadJob> {
+    // 帧时钟 relaxed 递增即可（仅作 LRU 时钟，无同步语义）
+    frameCounter_.fetch_add(1, std::memory_order_relaxed);
+    // swap 而非 move 返回: 避免把 uploads_ 置于 moved-from 态后仍被生产端并发 push
+    std::vector<UploadJob> out;
+    {
+        std::lock_guard<std::mutex> lock(uploadsMutex_);
+        out.swap(uploads_);
+    }
+    return out;
+}
+
+void TextCache::requeueUploads(std::vector<UploadJob> &jobs) {
+    if (jobs.empty()) return;
+    std::lock_guard<std::mutex> lock(uploadsMutex_);
+    // 队头插入（insert + move）：重试批先于下一帧新产生的上传消费
+    uploads_.insert(uploads_.begin(), std::make_move_iterator(jobs.begin()),
+                    std::make_move_iterator(jobs.end()));
+    jobs.clear();
+}

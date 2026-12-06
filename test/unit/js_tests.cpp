@@ -55,6 +55,8 @@ import kwik.ext.gauge;              // Gauge 扩展（独立元素注册 / 阻�
 
 import std;
 
+#include "kwik/compat.h"    // kwik::print 家族（须在 import std 之后）
+
 static int g_failed = 0;
 static int g_total = 0;
 
@@ -63,7 +65,7 @@ static int g_total = 0;
         ++g_total;                                                                                                     \
         if (!(cond)) {                                                                                                 \
             ++g_failed;                                                                                                \
-            std::println("FAIL {}:{}  {}", __FILE__, __LINE__, #cond);                                                 \
+            kwik::println("FAIL {}:{}  {}", __FILE__, __LINE__, #cond);                                                 \
         }                                                                                                              \
     } while (0)
 
@@ -262,7 +264,7 @@ static void checkButtonFrames_(const std::vector<View *> &btns, const char *tag)
                     && std::isfinite(f.height) && f.width > 0 && f.height > 0 && f.x >= -0.5f && f.y >= -0.5f
                     && f.x + f.width <= 800.5f && f.y + f.height <= 600.5f;
         if (!sane)
-            std::println("FAIL {} button[{}] frame=({:.1f},{:.1f},{:.1f},{:.1f})", tag, i, f.x, f.y, f.width,
+            kwik::println("FAIL {} button[{}] frame=({:.1f},{:.1f},{:.1f},{:.1f})", tag, i, f.x, f.y, f.width,
                          f.height);
         CHECK(sane);
     }
@@ -302,7 +304,7 @@ static void checkButtonsDrawn_(View *root, const std::vector<View *> &btns, cons
             if (std::abs(cmd->rect.x - f.x) < 2.0f && std::abs(cmd->rect.y - f.y) < 2.0f
                 && std::abs(cmd->rect.width - f.width) < 2.0f && std::abs(cmd->rect.height - f.height) < 2.0f) {
                 if (cmd->radius < 0.5f)
-                    std::println("FAIL {} button[{}] 填充命中但 radius={:.1f}（构造期圆角默认丢失=直角）", tag, i,
+                    kwik::println("FAIL {} button[{}] 填充命中但 radius={:.1f}（构造期圆角默认丢失=直角）", tag, i,
                                  cmd->radius);
                 CHECK(cmd->radius > 0.5f);
                 hit = true;
@@ -310,7 +312,7 @@ static void checkButtonsDrawn_(View *root, const std::vector<View *> &btns, cons
             }
         }
         if (!hit)
-            std::println("FAIL {} button[{}] frame=({:.1f},{:.1f},{:.1f},{:.1f}) 无同形填充命令（主题兜底丢失=消失）", tag,
+            kwik::println("FAIL {} button[{}] frame=({:.1f},{:.1f},{:.1f},{:.1f}) 无同形填充命令（主题兜底丢失=消失）", tag,
                          i, f.x, f.y, f.width, f.height);
         CHECK(hit);
     }
@@ -388,7 +390,7 @@ static void test_textview_state_update_reconcile() {
         if (JS_IsException(ret)) {
             JSValue exc = JS_GetException(c);
             const char *msg = JS_ToCString(c, exc);
-            std::println("EXC {}: {}", name, msg ? msg : "?");
+            kwik::println("EXC {}: {}", name, msg ? msg : "?");
             if (msg) JS_FreeCString(c, msg);
             JS_FreeValue(c, exc);
         }
@@ -504,7 +506,7 @@ static void test_reveal_text_scroll_lock() {
                       "globalThis.__reveal = revealText('log', 2147483647);\n"
                       "export default null;\n"));
     std::string sy = svp2->getProperty("scrollY");
-    std::println("[reveallock] scrollY={} (content should overflow)", sy);
+    kwik::println("[reveallock] scrollY={} (content should overflow)", sy);
     CHECK(std::stof(sy) > 0.5f);
 }
 
@@ -528,7 +530,7 @@ static void test_dropdown_menu_width_autofit() {
     root->addChild(std::move(dd));
     relayoutMirror_(*root, Size{1280, 800});
     Rect r = dp2->menuRect();
-    std::println("[ddlock] menuW={:.1f} menuX={:.1f} triggerW={:.1f}", r.width, r.x, dp2->frame.width);
+    kwik::println("[ddlock] menuW={:.1f} menuX={:.1f} triggerW={:.1f}", r.width, r.x, dp2->frame.width);
     CHECK(r.width > dp2->frame.width + 20.0f);    // 长项把菜单撑宽
     CHECK(r.x >= 0.0f && r.x + r.width <= 1280.0f);    // 不越出视口
 }
@@ -587,7 +589,7 @@ static void test_button_runtime_setprop_strings() {
         }
     };
     walk(dl);
-    std::println("[btnlock] hoverFill=({},{},{}) glyphColor=({},{},{}) glyphs={}", fill.r, fill.g, fill.b,
+    kwik::println("[btnlock] hoverFill=({},{},{}) glyphColor=({},{},{}) glyphs={}", fill.r, fill.g, fill.b,
                  glyphColor.r, glyphColor.g, glyphColor.b, glyphs);
     CHECK(fill.r > 180 && fill.g > 180 && fill.b > 180);    // 白×0.8，旧深蓝残留会红
     CHECK(glyphColor.r == 220 && glyphColor.g == 38 && glyphColor.b == 38);
@@ -699,7 +701,7 @@ static void test_textview_draw_ink_in_box() {
         if (gc->y >= f.y + f.height * 0.5f) ++line2;    // 第二行墨迹存在
         inkTop = std::min(inkTop, gc->y);
     }
-    std::println("[inklock] glyphs={} outOfBox={} line2={} inkTop-frameY={:.2f} frame=({:.1f},{:.1f},{:.1f},{:.1f})",
+    kwik::println("[inklock] glyphs={} outOfBox={} line2={} inkTop-frameY={:.2f} frame=({:.1f},{:.1f},{:.1f},{:.1f})",
                  glyphs.size(), outOfBox, line2, inkTop - f.y, f.x, f.y, f.width, f.height);
     CHECK(outOfBox == 0);    // 修复前：第二行整行墨迹出帧 → 红
     CHECK(line2 > 0);        // 第二段文字必须真画出
@@ -710,7 +712,7 @@ static void test_textview_draw_ink_in_box() {
     // 内容 = 12 个 CJK（36B）+ '\n'（1B）+ 第二段 → 偏移 37 = 第二行首字节
     Rect r0 = tvp2->offsetRect(0);
     Rect r1 = tvp2->offsetRect(37);
-    std::println("[inklock] offsetRect(0)=({:.1f},{:.1f},{:.1f},{:.1f}) offsetRect(37)=({:.1f},{:.1f},{:.1f},{:.1f})",
+    kwik::println("[inklock] offsetRect(0)=({:.1f},{:.1f},{:.1f},{:.1f}) offsetRect(37)=({:.1f},{:.1f},{:.1f},{:.1f})",
                  r0.x, r0.y, r0.width, r0.height, r1.x, r1.y, r1.width, r1.height);
     CHECK(std::abs(r0.y - f.y) < 0.5f);
     CHECK(std::abs(r0.height - 23.0f) < 0.5f);
@@ -746,7 +748,7 @@ static void test_textview_draw_ink_in_box() {
     for (auto *fr : active) {
         if (fr->rect.y >= f.y + 22.5f && fr->rect.y + fr->rect.height <= f.y + 46.5f) inLine2 = true;
     }
-    std::println("[inklock] activeMatRects={} inLine2={}", active.size(), inLine2);
+    kwik::println("[inklock] activeMatRects={} inLine2={}", active.size(), inLine2);
     CHECK(inLine2);
     // 清除 active → 深琥珀矩形消失（避免"清除搜索后残留高亮"）
     tvp2->setActiveMatch(0, 0);
@@ -2297,7 +2299,7 @@ static void test_dump_tree_observability() {
         CHECK(root && root->children.size() == 1);
         // 根挂 userPointer（KwikRuntime 平时替做）→ dumpTree 根获取生效
         g_ctx->setUserPointer(root.get());
-        std::println("── dumpTree 行为锁输出（内容人工目检）──");
+        kwik::println("── dumpTree 行为锁输出（内容人工目检）──");
         // dumpTree 是 kwikui 模块导出（非全局）——经模块文件调用
         CHECK(eval_module("dump_tree_call.mjs",
                           "import { dumpTree } from 'kwikui';\n"
@@ -2352,10 +2354,10 @@ static void test_slider_reflect_parse() {
         // ③ 绑定元数据：value 有键 hasBinding=true；min 无键仅类型标注
         if (auto *e = meta.find("value")) {
             CHECK(e->hasBinding == true);
-        } else { ++g_failed; std::println("FAIL 元数据缺失: value"); ++g_total; }
+        } else { ++g_failed; kwik::println("FAIL 元数据缺失: value"); ++g_total; }
         if (auto *e = meta.find("min")) {
             CHECK(e->hasBinding == false && e->typeHint == PropType::Float);
-        } else { ++g_failed; std::println("FAIL 元数据缺失: min"); ++g_total; }
+        } else { ++g_failed; kwik::println("FAIL 元数据缺失: min"); ++g_total; }
     }
     {    // ④ NaN 拒绝 → 字段保持默认 0（get<float> 有限性拒绝的反射继承）
         JSValue props = JS_NewObject(c);
@@ -2429,7 +2431,7 @@ int main() {
     test_button_runtime_setprop_strings(); // Button 运行期 setProp 字符串路径（底色/hover/文字色）
     test_reload_static_default_no_double_free();    // 置末：reload 销毁共享 ctx
 
-    std::println("[js_tests] total={} failed={}", g_total, g_failed);
+    kwik::println("[js_tests] total={} failed={}", g_total, g_failed);
     g_ctx.reset();
     return g_failed > 0 ? 1 : 0;
 }

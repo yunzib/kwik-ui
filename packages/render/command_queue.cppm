@@ -5,6 +5,52 @@ import kwik.render.command_buffer;
 
 import std;
 
+// ── WaitAtomic — 带等待/唤醒的原子（cxx26 = std::atomic 原样）──
+// cxx17 无 atomic::wait/notify（C++20 设施）：atomic+mutex+cv 组合等价，
+// wait 谓词在锁内复查（missed-wakeup 安全：store 持锁后 notify，等待方
+// 谓词复查必然见到新值）。仅本队列的等待字（releaseIdx_/wakeSeq_）使用；
+// 其余 std::atomic（纯 load/store/fetch）不动。
+#if __cplusplus >= 202002L
+template <typename T>
+using WaitAtomic = std::atomic<T>;
+#else
+template <typename T>
+class WaitAtomic {
+public:
+    WaitAtomic() = default;
+    explicit WaitAtomic(T v) : v_(v) {}
+
+    T load(std::memory_order o = std::memory_order_seq_cst) const { return v_.load(o); }
+    void store(T v, std::memory_order o = std::memory_order_seq_cst) {
+        {
+            std::lock_guard<std::mutex> l(m_);
+            v_.store(v, o);
+        }
+        cv_.notify_all();
+    }
+    T fetch_add(T d, std::memory_order o = std::memory_order_seq_cst) {
+        T old;
+        {
+            std::lock_guard<std::mutex> l(m_);
+            old = v_.fetch_add(d, o);
+        }
+        cv_.notify_all();
+        return old;
+    }
+    void wait(T old, std::memory_order o = std::memory_order_seq_cst) {
+        std::unique_lock<std::mutex> l(m_);
+        cv_.wait(l, [&] { return v_.load(o) != old; });
+    }
+    void notify_one() { cv_.notify_one(); }
+    void notify_all() { cv_.notify_all(); }
+
+private:
+    std::atomic<T> v_{};
+    mutable std::mutex m_;
+    std::condition_variable cv_;
+};
+#endif
+
 /**
  * @brief 帧提交元数据
  *
@@ -87,7 +133,7 @@ private:
 
     std::atomic<std::size_t> writeIdx_{0};   /**< 主线程独占递增 */
     std::atomic<std::size_t> readIdx_{0};    /**< 渲染线程独占递增 */
-    std::atomic<std::size_t> releaseIdx_{0}; /**< 渲染线程独占递增 */
+    WaitAtomic<std::size_t> releaseIdx_{0};  /**< 渲染线程独占递增（等待字：cxx26 atomic / cxx17 CV 组合） */
 
     /**
      * @brief 唤醒序号 — submit() 与 wake() 各自递增并 notify
@@ -98,7 +144,7 @@ private:
      * 等待字；acquire(true) 醒来后重新检查 stopping_/readIdx_，不会把
      * 唤醒误当帧。
      */
-    std::atomic<std::uint64_t> wakeSeq_{0};
+    WaitAtomic<std::uint64_t> wakeSeq_{0};   /**< 唤醒序号（等待字：同 releaseIdx_ 形态） */
 
     std::size_t pendingIdx_ = 0;
     std::atomic<bool> stopping_{false};

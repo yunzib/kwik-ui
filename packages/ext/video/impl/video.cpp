@@ -31,6 +31,8 @@ import kwik.core.timer;             // CoreTimer（StreamPoller 4ms 轮询）
 
 import std;
 
+#include "kwik/compat.h"    // kwik::format（须在 import std 之后）
+
 // ═══════════════════════════════════════════════════════════
 // 播放器工厂钩子 (Meyer's Singleton, 与 lazyListSourceFactory 同构)
 // ═══════════════════════════════════════════════════════════
@@ -119,7 +121,7 @@ struct StreamPoller {
         if (timer == 0) timer = CoreTimer::setInterval(4, [] { StreamPoller::get().tick(); });
     }
     void remove(Video *v) {
-        std::erase(list, v);
+        kwik::erase(list, v);
         if (list.empty() && timer != 0) {
             CoreTimer::clear(timer);
             timer = 0;
@@ -293,13 +295,13 @@ std::string Video::getProperty(const char *name) const {
         }
     }
     // 流读数（两模式通用）：未绑定流一律 0
-    if (n == "fps") return std::format("{:.1f}", stream_ ? stream_->fps() : 0.0f);
+    if (n == "fps") return kwik::format("{:.1f}", stream_ ? stream_->fps() : 0.0f);
     if (n == "droppedFrames") return std::to_string(stream_ ? stream_->droppedFrames() : 0);
     if (n == "frameWidth") return std::to_string(stream_ ? stream_->desc().width : 0);
     if (n == "frameHeight") return std::to_string(stream_ ? stream_->desc().height : 0);
     // 播放读数（文件模式；缓存自事件，UI 线程一致）
-    if (n == "currentTime") return std::format("{:.3f}", player_ ? player_->currentTime() : 0.0);
-    if (n == "duration") return std::format("{:.3f}", duration_);
+    if (n == "currentTime") return kwik::format("{:.3f}", player_ ? player_->currentTime() : 0.0);
+    if (n == "duration") return kwik::format("{:.3f}", duration_);
     if (n == "paused") return paused_ ? "true" : "false";
     if (n == "buffering") return buffering_ ? "true" : "false";
     if (n == "videoWidth") return std::to_string(videoW_);
@@ -361,7 +363,7 @@ void Video::onDraw(Graphics &g) {
 // ═══════════════════════════════════════════════════════════
 std::string_view Video::streamNameOf(std::string_view src) {
     constexpr std::string_view kScheme = "stream://";
-    return src.starts_with(kScheme) ? src.substr(kScheme.size()) : std::string_view{};
+    return kwik::starts_with(src, kScheme) ? src.substr(kScheme.size()) : std::string_view{};
 }
 
 void Video::bindStream(const std::shared_ptr<VideoStream> &target) {

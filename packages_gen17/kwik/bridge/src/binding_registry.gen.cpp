@@ -1,0 +1,240 @@
+
+#include "quickjs.h"
+
+#include "kwik/bridge/binding_registry.h"
+
+#include "kwik/core/types.h"
+#include "kwik/element/view.h"
+#include "kwik/element/typed_prop.h"
+#include "kwik/core/color_parser.h"
+#include "kwik/engine/vm_callbacks.h"
+#include "kwik/core/log.h"
+#include "kwik/element/animation/animation_engine.h"
+#include "kwik/core/prop_meta.h"
+#include "kwik/bridge/props_parser.h"
+#include "kwik/engine/js_value.h"
+
+#include "kwik/std_umbrella.h"
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 全局指针 — 单一实例桥接器
+//
+// 被两个模块读取：
+//   1. element_parser::applyBindings<T> — parse 阶段写入绑定
+//   2. IncrementalCallback — state 变更时查询并执行增量更新
+//
+// 由 Application::init() 在首次 parse 前设置，rebuildTree 前后均保持
+// 指向同一个 &bindingRegistry_。
+// ═══════════════════════════════════════════════════════════════════════════
+static BindingRegistry *s_activeRegistry = nullptr;
+
+// 静态桥接函数，匹配 IncrementalCallback C 函数指针签名 ──
+static bool registryIncrementalCallback(void *statePtr, const char *key, JSContext *ctx, JSValueConst newValue) {
+    return s_activeRegistry ? s_activeRegistry->notify(statePtr, key ? key : "", ctx, newValue) : false;
+}
+
+void setRegisteredRegistry(BindingRegistry *reg) {
+    s_activeRegistry = reg;
+    set_incremental_callback(reg ? registryIncrementalCallback : nullptr);
+}
+
+BindingRegistry *getRegisteredRegistry() {
+    return s_activeRegistry;
+}
+
+// ── 运行期窗口钩（JS 视口查询面的 C++ 侧来源；void* 让桥面与平台层解耦）──
+static void *s_registeredWindow = nullptr;
+
+void setRegisteredWindow(void *window) { s_registeredWindow = window; }
+
+void *getRegisteredWindow() { return s_registeredWindow; }
+
+// ── 运行期帧统计源钩（JS 帧统计出口的 C++ 侧来源；void* 让桥面与渲染层解耦）──
+static void *s_registeredFrameStats = nullptr;
+
+void setRegisteredFrameStats(void *source) { s_registeredFrameStats = source; }
+
+void *getRegisteredFrameStats() { return s_registeredFrameStats; }
+
+// ── 运行期剪贴板服务钩（JS setClipboardText 的 C++ 侧来源；void* 让桥面
+//    与元素层解耦，使用方转型 ClipboardService）──
+static void *s_registeredClipboard = nullptr;
+
+void setRegisteredClipboard(void *svc) { s_registeredClipboard = svc; }
+
+void *getRegisteredClipboard() { return s_registeredClipboard; }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// jsValueToTypedProp — JSValue → TypedProp 按类型转换
+//
+// 类型与 PropType 的对应关系：
+//   PropType::Bool   → bool
+//   PropType::Int    → std::int64_t
+//   PropType::Float  → double
+//   PropType::String → std::string
+//   PropType::Color  → Color（通过 parseColor 解析 "#RRGGBB"）
+//   Unknown 或其他   → std::monostate
+// ═══════════════════════════════════════════════════════════════════════════
+
+TypedProp jsValueToTypedProp(JSContext *ctx, JSValueConst value, PropType type) {
+    switch (type) {
+    case PropType::Bool: return static_cast<bool>(JS_ToBool(ctx, value));
+
+    case PropType::Int: {
+        std::int32_t i = 0;
+        JS_ToInt32(ctx, &i, value);
+        return static_cast<std::int64_t>(i);
+    }
+
+    case PropType::Float: {
+        double d = 0;
+        JS_ToFloat64(ctx, &d, value);
+        // 非有限数值（百分比串态/NaN 残留等）拒绝：与 parse 期有限性纪律
+        // 同源，防 NaN 沿增量写入链污染布局
+        if (!std::isfinite(d)) { return std::monostate{}; }
+        return d;
+    }
+
+    case PropType::String: {
+        const char *s = JS_ToCString(ctx, value);
+        std::string result(s ? s : "");
+        if (s) JS_FreeCString(ctx, s);
+        return result;
+    }
+
+    case PropType::Color: {
+        const char *s = JS_ToCString(ctx, value);
+        Color c = parseColor(s ? s : "");
+        if (s) JS_FreeCString(ctx, s);
+        return c;
+    }
+
+    case PropType::EdgeInsets: {
+        // 字符串形态无边距语义，拒之不由增量落笔；数值/数组[1]/[2]/[4]/对象
+        // 多形态经 parseEdgeInsets 与 parse 期同源解析
+        if (JS_IsString(value)) { return std::monostate{}; }
+        JSValueRef rv(ctx, JS_DupValue(ctx, value));
+        return parseEdgeInsets(rv);
+    }
+
+    default: return std::monostate{};
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// BindingRegistry 成员实现
+// ═══════════════════════════════════════════════════════════════════════════
+
+void BindingRegistry::bind(void *statePtr, const std::string &key, View *view, const std::string &propName) {
+    // E9 查重：reconcile 复用路径每轮重绑，纯 insert 会同键无界增长，
+    // notify 重复 setPropertyTyped/transition N 倍——同 (state,key,view,prop)
+    // 已存在则跳过
+    auto range = bindings_.equal_range(BindingKey{statePtr, key});
+    for (auto it = range.first; it != range.second; ++it) {
+        if (it->second.view == view && it->second.propName == propName) return;
+    }
+    bindings_.insert({{statePtr, key}, {view, propName}});
+}
+
+void BindingRegistry::clear() {
+    bindings_.clear();
+}
+
+void BindingRegistry::unbind(View *view) {
+    for (auto it = bindings_.begin(); it != bindings_.end();) {
+        if (it->second.view == view)
+            it = bindings_.erase(it);
+        else
+            ++it;
+    }
+}
+
+// unbindSubtree — 整子树解绑（稳N1：销毁子树前调用）。
+// 递归清根+全部后代的增量条目与反向绑定，防后代条目悬空被 notify 命中。
+void BindingRegistry::unbindSubtree(View *root) {
+    if (!root) return;
+    unbind(root);            // 本节点增量绑定条目
+    root->clearBinding();    // 反向 State 绑定（持 JS 引用）
+    for (auto &child : root->children) unbindSubtree(child.get());    // children 为 public
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// tryStartTransition — 隐式 transition（State 增量更新的自动补间）
+//
+// 全部条件满足才启动过渡（否则返回 false，走原直写路径）：
+//   1. view 声明了 transitionDuration > 0
+//   2. 属性为已知 PropId 且非布局属性（width/height/padding/margin 直接跳变，v1 排除）
+//   3. 新值为可补间类型（double / Color / EdgeInsets；bool/int64/Transform 视为 flip）
+//   4. view 有非空 id（动画引擎按 viewId 定位 target）
+//
+// from = readPropValue(prop)：动画进行中读到的是插值中间值，过渡被打断时
+// 从当前插值位置平滑续到新目标。启动后值由动画逐帧 applyAnimationFrame
+// 写入（含 markDirty），因此这里不再直写、也不重复 markDirty。
+// ═══════════════════════════════════════════════════════════════════════════
+static bool tryStartTransition(View *view, const std::string &name, const TypedProp &to) {
+    if (view->props.transitionDuration <= 0.0f) return false;
+
+    PropId prop = propIdFromName(name);
+    if (prop == kPropInvalid) return false;
+
+    const PropMeta &meta = getPropMeta(prop);
+    if (meta.flags & PropFlags::Layout) return false;             // 布局属性直接跳变
+    if (!std::holds_alternative<double>(to) &&
+        !std::holds_alternative<Color>(to) &&
+        !std::holds_alternative<EdgeInsets>(to)) return false;    // flip 型直接写
+    if (view->props.id.empty()) return false;                     // 引擎按 id 定位
+
+    View *root = view;
+    while (root->parent()) root = root->parent();                 // 根节点（target_ 解析用）
+
+    AnimationDesc desc;
+    desc.viewId   = view->props.id;
+    desc.prop     = prop;
+    desc.from     = view->readPropValue(prop);   // 当前值（动画中即中间值，打断续插平滑）
+    desc.to       = to;
+    desc.duration = view->props.transitionDuration;
+    desc.easing   = {};                          // 默认 Ease（平滑减速）
+    static_cast<AnimationEngine *>(root->treeService(View::kSvcAnimEngine))->start(desc.viewId, desc, root);
+    return true;
+}
+
+bool BindingRegistry::notify(void *statePtr, const std::string &key, JSContext *ctx, JSValueConst newValue) {
+    BindingKey bk{statePtr, key};
+    auto range = bindings_.equal_range(bk);
+    if (range.first == range.second) return false;
+
+    // dup 新值，避免遍历中多次读取时 refcount 问题
+    JSValue val = JS_DupValue(ctx, newValue);
+
+    // handled 判定收窄（N1）：至少一个绑定真正消费（propMeta 有该属性的
+    // 类型记录并完成写入）才算 handled——仅有残留条目而属性已不可写时
+    // 返回 false，调用方按未处理口径走
+    bool handled = false;
+
+    for (auto it = range.first; it != range.second; ++it) {
+        View *view = it->second.view;
+        const std::string &propName = it->second.propName;
+
+        // 查 TypedPropMap 获得 parse 阶段记录的类型信息
+        PropEntry *entry = view->propMeta.find(propName);
+        if (!entry) continue;
+
+        // 将 JSValue 按原始 C++ 类型转为 TypedProp
+        TypedProp typed = jsValueToTypedProp(ctx, val, entry->typeHint);
+        // 转换不出的形态不落笔亦不视作已处理（防非有限/未识别值沿写入链
+        // 扩散；调用方按未处理口径收场）
+        if (std::holds_alternative<std::monostate>(typed)) { continue; }
+        handled = true;
+
+        // 类型安全写入，不触发 binding_ 写回（避免循环）
+        // 隐式 transition：条件满足则启动自动补间，值由动画逐帧 applyAnimationFrame
+        // 写入（含 markDirty），故过渡时跳过直写与重复 markDirty
+        if (!tryStartTransition(view, propName, typed)) {
+            view->setPropertyTyped(propName.c_str(), typed);
+            view->markDirty();
+        }
+    }
+
+    JS_FreeValue(ctx, val);
+    return handled;
+}

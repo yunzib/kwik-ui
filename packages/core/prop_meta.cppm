@@ -9,6 +9,8 @@ import kwik.core.color_parser;    // parseShadow/parseAlign/parseBorderStyle/par
 
 import std;                        // std::meta 随 std 模块收编；-freflection 已按目录时机注入
 
+#include "kwik/compat.h"    // KWIK_CONSTEVAL（须在 import std 之后——kwik::span 别名引用 std::span）
+
 /**
  * @brief 属性元数据 — 属性知识的唯一居所（反射生成 + 语义手写混合表）
  *
@@ -249,6 +251,8 @@ inline constexpr KeyMeta kPropKeys[] = {
 
 inline constexpr std::size_t kPropRowCount = sizeof(kPropKeys) / sizeof(kPropKeys[0]);
 
+#ifdef __cpp_impl_reflection
+
 /**
  * @brief 语义表行名 → ViewProps 成员反射（consteval；生成行装配用）
  *
@@ -265,6 +269,18 @@ consteval std::meta::info key_member() {
     }
     throw "kPropKeys 行名未命中 ViewProps 成员（side-table 漂移）";
 }
+
+#else
+
+// cxx17 经典构建：生成行 rw 取自代码生成表（scripts/kwik_props_codegen.py
+// 从 kPropKeys × ViewProps 成员提取；漂移拦截移至生成期 + --check 门禁，
+// 行数/行序漂移在此 static_assert 现形）。
+#include "kwik/core/props_tables.gen.h"
+static_assert(std::size(kW17GenReaders) == kPropRowCount &&
+              std::size(kW17GenWriters) == kPropRowCount,
+              "props_tables.gen.h 与 kPropKeys 行数漂移——重跑 kwik_props_codegen.py");
+
+#endif
 
 /**
  * @brief 成员值 → TypedProp（类型分派；覆盖全部生成行成员类型）
@@ -311,12 +327,13 @@ void typed_to_member(M &v, const TypedProp &t) {
 
 /** @brief 单行装配：手写行取函数指针，生成行按成员类型生成 rw */
 template <std::size_t I>
-consteval PropMeta make_meta() {
+KWIK_CONSTEVAL PropMeta make_meta() {
     if constexpr (kPropKeys[I].reader != nullptr) {
         // 手写行：rw 平移自旧手写表，逻辑等价
         return {static_cast<PropId>(I), kPropKeys[I].name.data(), kPropKeys[I].unit,
                 kPropKeys[I].flags, kPropKeys[I].colorType, kPropKeys[I].reader, kPropKeys[I].writer};
     } else {
+#ifdef __cpp_impl_reflection
         // 生成行：成员经 consteval 匹配（漂移断言在此现形），splice 注入访问
         constexpr auto member = key_member<I>();
         return {
@@ -328,14 +345,28 @@ consteval PropMeta make_meta() {
             [](const ViewProps &p) -> TypedProp { return member_to_typed(p.[:member:]); },
             [](ViewProps &p, const TypedProp &v) { typed_to_member(p.[:member:], v); },
         };
+#else
+        // 生成行：rw 取自代码生成表（props_tables.gen.h，行序已 static_assert 对齐）
+        return {
+            static_cast<PropId>(I),
+            kPropKeys[I].name.data(),
+            kPropKeys[I].unit,
+            kPropKeys[I].flags,
+            kPropKeys[I].colorType,
+            kW17GenReaders[I],
+            kW17GenWriters[I],
+        };
+#endif
     }
 }
 
 /** @brief 全表编译期装配（行序 = 属性键值 = 动画引擎位图下标） */
-consteval auto build_prop_table() {
-    return [&]<std::size_t...I>(std::index_sequence<I...>) {
-        return std::array<PropMeta, sizeof...(I)>{make_meta<I>()...};
-    }(std::make_index_sequence<kPropRowCount>{});
+template <std::size_t... I>
+KWIK_CONSTEVAL std::array<PropMeta, sizeof...(I)> build_prop_table_impl(std::index_sequence<I...>) {
+    return std::array<PropMeta, sizeof...(I)>{make_meta<I>()...};
+}
+KWIK_CONSTEVAL auto build_prop_table() {
+    return build_prop_table_impl(std::make_index_sequence<kPropRowCount>{});
 }
 
 inline constexpr std::array<PropMeta, kPropRowCount> kMetas = build_prop_table();
@@ -367,7 +398,7 @@ export const char* propName(PropId id);
  * 供枚举成员直引替代：prop == propKeyOf("textColor")。名字未命中
  * side-table → 编译错（拼写漂移零容忍；运行期查名请用 propIdFromName）。
  */
-export consteval PropId propKeyOf(std::string_view name);
+export KWIK_CONSTEVAL PropId propKeyOf(std::string_view name);
 
 export const PropMeta& getPropMeta(PropId id) {
     if (id >= kPropCount) {
@@ -391,7 +422,7 @@ export const char* propName(PropId id) {
     return kPropKeys[id].name.data();
 }
 
-export consteval PropId propKeyOf(std::string_view name) {
+export KWIK_CONSTEVAL PropId propKeyOf(std::string_view name) {
     for (std::size_t i = 0; i < kPropRowCount; ++i) {
         if (name == kPropKeys[i].name) return static_cast<PropId>(i);
     }

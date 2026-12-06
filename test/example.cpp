@@ -16,6 +16,8 @@
 // 产生第二份 c++config 实例，与 import 的 std 模块收编版声明冲突）
 import std;
 
+#include "kwik/compat.h"    // kwik::print 家族（须在 import std 之后）
+
 import kwik.platform.window;
 #if defined(_WIN32)
 import kwik.platform.win32_window;    // 平台窗口类型按编译平台选择
@@ -24,6 +26,7 @@ import kwik.platform.wayland_window;    // Linux：原生 Wayland（xdg-shell + 
 #endif
 import kwik.app;
 import kwik.engine.channel;
+import kwik.core.scheduler;    // cxx17 回调臂（postWorker/postMain）直用
 import kwik.core.log;
 #ifdef KWIK_HAVE_VIDEO
 import kwik.ext.video; // 视频扩展插件
@@ -67,7 +70,8 @@ public:
             }).detach();
         });
 
-        // ── ④ 异步协程调用 ──
+        // ── ④ 异步协程调用（cxx26 = CoroTask 糖；cxx17 = postWorker/postMain 回调）──
+#if __cplusplus >= 202002L
         Channel::handle("process_file", [](const Channel::Data &d) -> Channel::CoroTask {
             Log::info("[协程] JS → C++ call 'process_file': {}", d.asString());
             Channel::Data dataCopy = d;    // ← 在 co_await 之前复制，协程帧拥有此副本
@@ -77,6 +81,17 @@ public:
             co_await Channel::main_thread();
             co_return Channel::Data(content);
         });
+#else
+        Channel::handle("process_file", [](const Channel::Data &d, auto respond) {
+            Log::info("[回调] JS → C++ call 'process_file': {}", d.asString());
+            Channel::Data dataCopy = d;
+            Scheduler::postWorker([dataCopy, respond] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                std::string content = "Processed: " + std::string(dataCopy.asString());
+                Scheduler::postMain([respond, content] { respond(Channel::Data(content)); });
+            });
+        });
+#endif
 
         // ── ⑤ 传感器模拟 ──
         std::srand(static_cast<unsigned>(std::time(nullptr)));

@@ -17,6 +17,8 @@ export module kwik.render.video_stream;
 
 import std;
 
+#include "kwik/compat.h"    // kwik::span（std::span 的双构建词汇）
+
 export {
 /** @brief 像素格式（批 1 起 RGBA8/BGRA8 直通；批 2 起 YUV 各格式经着色器转色）*/
 enum class PixelFormat : std::uint8_t {
@@ -220,7 +222,7 @@ public:
     explicit operator bool() const { return stream_ != nullptr; }
 
     /** @brief 框架分配的可写平面（仅 Writing 期间有效） */
-    std::span<const PlaneView> planes() const;
+    kwik::span<const PlaneView> planes() const;
 
     /** @brief 发布为最新帧（上一未被固定的 Ready 帧随之作废——最新帧优先） */
     void commit();
@@ -251,7 +253,7 @@ public:
 
     explicit operator bool() const { return stream_ != nullptr; }
     /** @brief 被固定帧的平面（只读） */
-    std::span<const PlaneView> planes() const;
+    kwik::span<const PlaneView> planes() const;
     /** @brief 被固定帧的描述 */
     const FrameDesc &desc() const;
     /** @brief 被固定帧的序号（== pin 时刻的 stream->seq()） */
@@ -298,7 +300,7 @@ public:
      * @param src 源平面视图；src[i].stride 为源行距（可与池 stride 不同），
      *            源/目标行内容字节数取 min(源stride, 目标stride) 逐行拷贝
      */
-    void push(const FrameDesc &d, std::span<const PlaneView> src);
+    void push(const FrameDesc &d, kwik::span<const PlaneView> src);
 
     /** @brief 最新帧序号（commit 递增；UI 线程轮询判变） */
     std::uint64_t seq() const noexcept { return seq_.load(std::memory_order_acquire); }
@@ -346,7 +348,7 @@ private:
     void abortWrite(std::size_t idx);       // 未 commit 的 writer 析构 → 槽归还
     void unpin(std::size_t idx);            // PinGuard 析构落点
     /** @brief 槽 idx 的平面视图（Writing/被固定期间稳定，无需加锁读） */
-    std::span<const PlaneView> planesFor(std::size_t idx) const;
+    kwik::span<const PlaneView> planesFor(std::size_t idx) const;
     /** @brief 槽 idx 的帧描述（同上） */
     const FrameDesc &descFor(std::size_t idx) const;
     /** @brief 槽 idx 的内存块（同上） */

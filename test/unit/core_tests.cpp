@@ -55,6 +55,8 @@ import kwik.render.video_stream;    // VideoStream / FrameLayout（V1 推流帧�
 
 import std;
 
+#include "kwik/compat.h"    // kwik::print 家族（须在 import std 之后）
+
 static int g_failed = 0;
 static int g_total = 0;
 
@@ -63,7 +65,7 @@ static int g_total = 0;
         ++g_total;                                                                                                     \
         if (!(cond)) {                                                                                                 \
             ++g_failed;                                                                                                \
-            std::println("FAIL {}:{}  {}", __FILE__, __LINE__, #cond);                                                 \
+            kwik::println("FAIL {}:{}  {}", __FILE__, __LINE__, #cond);                                                 \
         }                                                                                                              \
     } while (0)
 
@@ -142,7 +144,7 @@ static void test_prop_meta_consistency() {
         for (auto *n : kLayoutNames) inLock = inLock || std::string_view(propName(id)) == n;
         if (isLayout != inLock) {
             ++g_failed;
-            std::println("FAIL 布局标志与行为锁不符: {} expected={} actual={}",
+            kwik::println("FAIL 布局标志与行为锁不符: {} expected={} actual={}",
                          propName(id), inLock, isLayout);
         }
         ++g_total;
@@ -157,12 +159,12 @@ static void test_prop_meta_consistency() {
         CHECK(m.name != nullptr && *m.name != '\0');
         if (propIdFromName(m.name) != id) {
             ++g_failed;
-            std::println("FAIL 正名反查失败: {} -> PropId({})", m.name, static_cast<int>(propIdFromName(m.name)));
+            kwik::println("FAIL 正名反查失败: {} -> PropId({})", m.name, static_cast<int>(propIdFromName(m.name)));
         }
         ++g_total;
         if (id != propKeyOf("shadow") && !m.reader) {
             ++g_failed;
-            std::println("FAIL reader 缺失: {}", m.name);
+            kwik::println("FAIL reader 缺失: {}", m.name);
         }
         ++g_total;
     }
@@ -583,7 +585,7 @@ static void test_text_cache_unfittable_glyph_no_storm() {
     FontId fid = fm.loadFont("../../resources/fonts/NotoSansSC-Regular");
     if (fid == kInvalidFontId) {
         // 非常规工作目录（字体文件找不到）：本锁无法驱动栅格化，显式跳过
-        std::println("[tests] skip unfittable-glyph lock: font not found");
+        kwik::println("[tests] skip unfittable-glyph lock: font not found");
         return;
     }
     TextCache cache(fm);
@@ -928,7 +930,7 @@ static void test_4b_playlist_scroll_to_end() {
             if (cmd->color.r != 50) continue;    // 只看孙级探针背景
             ++leafHits;
             if (std::abs(cmd->t.m12 + list->scrollOffset.y) > 0.5f) {
-                std::println("FAIL step={} leafCmd m12={:.1f} offset={:.1f}（孙级快照未随滚动重编）", step,
+                kwik::println("FAIL step={} leafCmd m12={:.1f} offset={:.1f}（孙级快照未随滚动重编）", step,
                              cmd->t.m12, list->scrollOffset.y);
                 ++g_failed;
             }
@@ -951,12 +953,12 @@ static void test_4b_playlist_scroll_to_end() {
             auto *row = rows[i];
             if (!row->frame.intersects(vis)) continue;    // 视口外不绘制合法
             if (row->draws == 0) {                        // 可视行未被绘制 = 消失（行级）
-                std::println("FAIL step={} offset={} row={} frameY={}", step, list->scrollOffset.y, i,
+                kwik::println("FAIL step={} offset={} row={} frameY={}", step, list->scrollOffset.y, i,
                              row->frame.y);
                 ++g_failed;
             }
             if (leaves[i]->draws == 0) {                  // 可视行孙级未重编 = 挂旧快照（消失根因路径）
-                std::println("FAIL step={} offset={} leafOfRow={} 未随列表重编（干净挂旧快照）", step,
+                kwik::println("FAIL step={} offset={} leafOfRow={} 未随列表重编（干净挂旧快照）", step,
                              list->scrollOffset.y, i);
                 ++g_failed;
             }
@@ -4037,7 +4039,7 @@ static void test_video_stream_realloc_and_push() {
     for (std::uint32_t y = 0; y < 2; ++y)
         for (std::uint32_t i = 0; i < 20; ++i) src[y * 20 + i] = i < 12 ? std::uint8_t(y * 16 + i) : 0xFF;
     const PlaneView sp{src.data(), 20, 3, 2};
-    vs.push({.format = PixelFormat::RGBA8, .width = 3, .height = 2}, std::span<const PlaneView>(&sp, 1));
+    vs.push({.format = PixelFormat::RGBA8, .width = 3, .height = 2}, kwik::span<const PlaneView>(&sp, 1));
     auto pin = vs.pinLatest();
     CHECK(pin && pin.desc().width == 3 && pin.planes()[0].stride == 256);
     bool rowsOk = true;
@@ -4375,6 +4377,6 @@ int main() {
     test_video_texture_plan();                // 批 2：帧 → GPU 采样平面规划（YUV 平面 / 4:2:2 双视图）
     test_video_stream_zero_copy_layer();     // 批 3：内存块 / 跨帧固定扩容 / 块退役续命
     test_video_stream_fps();                 // 批 3：帧率环（注入取时 / 停推归零 / 环滚动）
-    std::println("[tests] total={} failed={}", g_total, g_failed);
+    kwik::println("[tests] total={} failed={}", g_total, g_failed);
     return g_failed > 0 ? 1 : 0;
 }

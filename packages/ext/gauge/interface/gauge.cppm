@@ -41,7 +41,14 @@ export struct GaugeSegment {
 	float value = 0.0f;               ///< 段上界（<= 上一段上界则忽略；>max 按 max 截断）
 	Color color{76, 175, 80, 255};    ///< 段色（默认绿）
 
+#if __cplusplus >= 202002L
 	constexpr bool operator==(const GaugeSegment &) const = default;
+#else
+	// cxx17 无 defaulted 比较：逐成员展开（新增成员须同步；cxx26 自动覆盖）
+	constexpr bool operator==(const GaugeSegment &o) const {
+		return value == o.value && color == o.color;
+	}
+#endif
 };
 
 /**
@@ -110,7 +117,11 @@ export struct GaugeProps {
 	bool animate = true;                     ///< 值变化逐帧趋近（阻尼动画）
 	float damping = 0.22f;                   ///< 阻尼系数 0..1（每帧趋近比例，越大越快）
 
+	// 全等门走 structPropsEqual（gauge.cpp applyGaugeProps，成员级比较）；类内
+	// == 仅为 cxx26 defaulted 保留，cxx17 不展开——无直接使用，误用即编译错
+#if __cplusplus >= 202002L
 	constexpr bool operator==(const GaugeProps &) const = default;
+#endif
 };
 
 // ════════════════════════════════════════════════════════════

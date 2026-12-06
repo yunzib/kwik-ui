@@ -7,6 +7,9 @@ module kwik.core.log;
 
 import std;
 
+// kwik::source_location / kwik::format 家族随接口单元（log.cppm）的文本
+// include 已挂进本模块，此处不得重复 include（同模块重复声明 = 重定义）
+
 // Log 错误计数（函数局部静态，规避跨翻译单元静态初始化顺序问题）
 std::atomic<int> *Log::error_count() {
     static std::atomic<int> inst{0};
@@ -71,9 +74,9 @@ std::string_view get_cached_time() {
         localtime_r(&tt, &tm_buf);
 #endif
         t_cached_time.str =
-            std::format("[{:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}]",
-                        tm_buf.tm_year + 1900, tm_buf.tm_mon + 1,
-                        tm_buf.tm_mday, tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+            kwik::format("[{:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}]",
+                         tm_buf.tm_year + 1900, tm_buf.tm_mon + 1,
+                         tm_buf.tm_mday, tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
     }
     return t_cached_time.str;
 }
@@ -81,7 +84,7 @@ std::string_view get_cached_time() {
 thread_local std::string t_buffer;
 
 void format_log_message(LogLevel level, std::string_view msg,
-                        const std::source_location* loc, bool color_enabled) {
+                        const kwik::source_location* loc, bool color_enabled) {
     t_buffer.clear();
     // 预分配常见日志长度，减少扩容
     t_buffer.reserve(256);
@@ -111,7 +114,7 @@ void format_log_message(LogLevel level, std::string_view msg,
         t_buffer.append("]");
 
         // 行号和函数名：使用 format_to 直接追加，避免临时字符串
-        std::format_to(std::back_inserter(t_buffer), " [{}] [{}] ", loc->line(), loc->function_name());
+        kwik::format_to(std::back_inserter(t_buffer), " [{}] [{}] ", loc->line(), loc->function_name());
     } else {
         t_buffer.append(" ");
     }
@@ -121,8 +124,8 @@ void format_log_message(LogLevel level, std::string_view msg,
 }
 } // anonymous namespace
 
-void Log::log_impl(LogLevel level, std::string_view msg, const std::source_location* loc) {
+void Log::log_impl(LogLevel level, std::string_view msg, const kwik::source_location* loc) {
     format_log_message(level, msg, loc, color_enabled_);
-    // std::println 是线程安全的，无需额外加锁
-    std::println("{}", t_buffer);
+    // println 是线程安全的，无需额外加锁
+    kwik::println("{}", t_buffer);
 }

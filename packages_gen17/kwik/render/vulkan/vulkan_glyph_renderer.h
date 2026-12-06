@@ -1,0 +1,49 @@
+#ifndef KWIK_RENDER_VULKAN_VULKAN_GLYPH_RENDERER_H
+#define KWIK_RENDER_VULKAN_VULKAN_GLYPH_RENDERER_H
+// GCC16 模块边界守卫：C 标准头直取 mingw-w64 纯 C 版本（include_next），
+// 绕开 libstdc++ 的 C++ 包装头——否则 windows.h→stdlib.h→mm_malloc→xmmintrin
+// 的文本链与 import std 的同名声明产生语言链接冲突
+// 内在函数头同因：mingw intrin.h 将 x86intrin 包进 extern "C"（文本侧 C 链接），
+// 与 std 模块内 C++ 链接的同名声明冲突——预置 guard 使文本路径落空（声明仍由
+// import std 提供，用户代码无感）
+#include <vulkan/vulkan.h>
+#include "kwik/std_umbrella.h"
+#include "kwik/core/types.h"
+#include "kwik/render/command.h"
+#include "kwik/render/vulkan/vulkan_context.h"
+#include "kwik/render/vulkan/vulkan_clip_manager.h"
+#include "kwik/render/text/text_types.h"
+
+
+class GlyphRenderer {
+public:
+    GlyphRenderer() = default;
+    ~GlyphRenderer();
+    bool create(VkDevice device, VkPipelineCache cache, VkPhysicalDevice physDevice,
+            VkCommandPool cmdPool, VkQueue queue,
+            VkRenderPass renderPass,
+            VkBuffer vertexBuffer, VkBuffer indexBuffer);
+    void destroy();
+
+    void uploadPendingGlyphs(const DeviceContext &dc);
+    /** @brief 单字形绘制（0.2.10 SDF 裁剪：clip 为空 = 无圆角裁剪；非空时片元
+     *  按物理屏幕空间圆角盒 SDF 乘覆盖系数，取代旧 stencil 裁剪变体） */
+    void drawGlyph(VkCommandBuffer cb, VkExtent2D extent, const DrawGlyphCmd &cmd, float globalAlpha,
+                   const Transform2D &t, const SdfClip *clip = nullptr);
+
+private:
+    VkDevice device_ = VK_NULL_HANDLE;
+    VkBuffer vertexBuffer_ = VK_NULL_HANDLE;
+    VkBuffer indexBuffer_ = VK_NULL_HANDLE;
+    VkPipeline glyphPipeline_ = VK_NULL_HANDLE;
+    VkPipelineLayout glyphPipelineLayout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout glyphDescSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorPool glyphDescPool_ = VK_NULL_HANDLE;
+    VkDescriptorSet glyphDescSet_ = VK_NULL_HANDLE;
+    VkImage glyphAtlasImage_ = VK_NULL_HANDLE;
+    VkDeviceMemory glyphAtlasMemory_ = VK_NULL_HANDLE;
+    VkImageView glyphAtlasView_ = VK_NULL_HANDLE;
+    VkSampler glyphAtlasSampler_ = VK_NULL_HANDLE;
+    VkImageLayout atlasLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;  // ← NEW: 跟踪图集 layout
+};
+#endif // KWIK_RENDER_VULKAN_VULKAN_GLYPH_RENDERER_H

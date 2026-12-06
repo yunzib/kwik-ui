@@ -21,6 +21,9 @@ import kwik.render.text.font.manager;
 import kwik.render.text.face;
 import std;
 
+// kwik::erase_if 随接口单元（text_cache.cppm）的文本 include 已挂进本模块，
+// 此处不得重复 include
+
 TextCache::TextCache(FontManager &fontManager) : fontManager_(fontManager) {}
 TextCache::~TextCache() = default;
 
@@ -254,7 +257,7 @@ void TextCache::packGlyph(CachedGlyph &entry) {
             }
             pages_[lruPage].generation++;
             std::uint32_t lruPageIdx = lruPage;
-            std::erase_if(glyphCache_, [lruPageIdx](const auto &pair) {
+            kwik::erase_if(glyphCache_, [lruPageIdx](const auto &pair) {
                 return pair.second.packed && pair.second.pageIndex == lruPageIdx;
             });
             pages_[lruPage].skyline.assign(kAtlasSize, 0);

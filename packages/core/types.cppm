@@ -12,7 +12,15 @@ export struct Size {
     constexpr Size() = default;
     constexpr Size(float w, float h) : width(w), height(h) {}
 
+#if __cplusplus >= 202002L
     constexpr bool operator==(const Size &other) const = default;
+#else
+    // cxx17 无 defaulted 比较：逐成员展开（新增成员须同步此展开；cxx26
+    // defaulted 自动覆盖全成员，语义恒正确）——各值类型同此口径，不再重复注
+    constexpr bool operator==(const Size &other) const {
+        return width == other.width && height == other.height;
+    }
+#endif
 
     constexpr Size operator+(const Size &other) const { return {width + other.width, height + other.height}; }
 };
@@ -118,7 +126,13 @@ export struct Color {
     static constexpr Color green() { return {0, 255, 0, 255}; }
     static constexpr Color blue() { return {0, 0, 255, 255}; }
 
+#if __cplusplus >= 202002L
     constexpr bool operator==(const Color &other) const = default;
+#else
+    constexpr bool operator==(const Color &other) const {
+        return r == other.r && g == other.g && b == other.b && a == other.a;
+    }
+#endif
     constexpr bool isTransparent() const { return a == 0; }
     constexpr bool isVisible() const { return a > 0; }
 };
@@ -153,7 +167,13 @@ export struct EdgeInsets {
     // 垂直总边距
     constexpr float vertical() const { return top + bottom; }
 
+#if __cplusplus >= 202002L
     constexpr bool operator==(const EdgeInsets &other) const = default;
+#else
+    constexpr bool operator==(const EdgeInsets &other) const {
+        return left == other.left && top == other.top && right == other.right && bottom == other.bottom;
+    }
+#endif
 };
 
 /**
@@ -171,7 +191,14 @@ export struct Shadow {
         offsetX(ox), offsetY(oy), blurRadius(blur), color(col) {}
 
     /// P1a reconcile 精准标脏：props 逐字段比较用（POD 全成员）
+#if __cplusplus >= 202002L
     constexpr bool operator==(const Shadow&) const = default;
+#else
+    constexpr bool operator==(const Shadow &o) const {
+        return offsetX == o.offsetX && offsetY == o.offsetY &&
+               blurRadius == o.blurRadius && spread == o.spread && color == o.color;
+    }
+#endif
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -211,7 +238,14 @@ export struct Gradient {
     Color        color1;              ///< 终点 / 边缘色
 
     /// P1a reconcile 精准标脏：props 逐字段比较用（POD 全成员）
+#if __cplusplus >= 202002L
     constexpr bool operator==(const Gradient&) const = default;
+#else
+    constexpr bool operator==(const Gradient &o) const {
+        return type == o.type && angleDeg == o.angleDeg && x0 == o.x0 && y0 == o.y0 &&
+               x1 == o.x1 && y1 == o.y1 && color0 == o.color0 && color1 == o.color1;
+    }
+#endif
 };
 
 export {
@@ -258,7 +292,14 @@ export struct Transform {
     float translateY = 0;
     float rotate = 0;
     float scale = 1;
+#if __cplusplus >= 202002L
     constexpr bool operator==(const Transform&) const = default;
+#else
+    constexpr bool operator==(const Transform &o) const {
+        return translateX == o.translateX && translateY == o.translateY &&
+               rotate == o.rotate && scale == o.scale;
+    }
+#endif
 };
 
 /**

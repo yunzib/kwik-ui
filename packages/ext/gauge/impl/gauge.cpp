@@ -24,8 +24,17 @@ import kwik.render.text.pipeline;
 import kwik.render.text.types;
 import kwik.core.timer;
 import kwik.element.typed_prop;
+import kwik.core.props_compare;    // applyGaugeProps 全等门（成员级比较，双构建同语义）
 
 import std;
+
+#include "kwik/compat.h"    // kwik::format（须在 import std 之后）
+#if __cplusplus < 202002L
+// PropsMembers<GaugeProps>（cxx17 成员表）：经典 TU 专属——快照头是经典
+// include 链（内含 std 文本头），cxx26 模块 TU 文本 include 会把 std 声明
+// 挂进模块与 import std 冲突，故 cxx26 臂不出现
+#include "kwik/core/props_members_ext.gen.h"
+#endif
 
 namespace {
 
@@ -40,7 +49,7 @@ int autoDecimals(float range) {
 std::string formatNumber(float v, int decimals) {
 	if (!std::isfinite(v)) v = 0.0f;
 	decimals = std::clamp(decimals, 0, 4);
-	return std::format("{:.{}f}", v, decimals);
+	return kwik::format("{:.{}f}", v, decimals);
 }
 
 /** @brief 线性插值颜色（沿弧固定渐变：tip 色按值比例预混，扫入时色标不漂移） */
@@ -191,7 +200,7 @@ ElementType Gauge::type() const {
 // ============================================================================
 void Gauge::applyGaugeProps(const GaugeProps &gp) {
 	gpParsed_ = gp;
-	if (gp == gp_) {
+	if (structPropsEqual(gp, gp_)) {    // 成员级全等（cxx26 splice / cxx17 PropsMembers 同语义）
 		markDirty();
 		return;
 	}

@@ -30,6 +30,8 @@ import kwik.core.types;
 import kwik.render.text.types;
 import kwik.render.text.font.manager;
 
+#include "kwik/compat.h"    // kwik::erase_if（须在 import std 之后）
+
 export class TextCache {
 public:
     explicit TextCache(FontManager &fontManager);
@@ -78,7 +80,7 @@ public:
             for (auto &p : pages_) p.generation++;
             // DPI 变可能让原"装不下图集"的超大字形变得可打包——unfittable
             // 条目不参与页代际失效机制，整条剔除后按新 DPI 重栅格化重判
-            std::erase_if(glyphCache_, [](const auto &pair) { return pair.second.unfittable; });
+            kwik::erase_if(glyphCache_, [](const auto &pair) { return pair.second.unfittable; });
         }
     }
 

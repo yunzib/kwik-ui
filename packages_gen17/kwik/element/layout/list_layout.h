@@ -1,0 +1,89 @@
+#ifndef KWIK_ELEMENT_LAYOUT_LIST_LAYOUT_H
+#define KWIK_ELEMENT_LAYOUT_LIST_LAYOUT_H
+
+#include "kwik/element/view.h"
+#include "kwik/core/props.h"
+#include "kwik/core/props_compare.h"
+#include "kwik/core/types.h"
+#include "kwik/core/constraints.h"
+#include "kwik/render/graphics.h"
+#include "kwik/event/event.h"
+#include "kwik/std_umbrella.h"
+
+/**
+ * @brief ListLayout — 单向滚动列表
+ *
+ * 子项沿指定方向堆叠，超出部分可滚动。
+ * direction: "vertical"（垂直）/ "horizontal"（水平）
+ *
+ * 事件：Scroll 滚轮事件通过 DispatchEvent 统一下发，
+ *       applyScroll(dx, dy) 按 scrollDir 映射到对应轴。
+ */
+class ListLayout : public View {
+public:
+    ListLayout() = default;
+
+    explicit ListLayout(ViewProps p, ContainerProps cp = {}) : View(std::move(p)), container_(std::move(cp)) {
+        if (props.background.r == 0 && props.background.g == 0 && props.background.b == 0) {
+            props.background = Color::transparent();
+        }
+    }
+
+    ElementType type() const override { return ElementType::ListLayout; }
+
+    /// 行子级经 drawForced 烘焙进 onDraw 的 clip/translate 域——子树脏须整体重编（见 View::draw）
+    bool bakesChildrenDraw() const override { return true; }
+
+    // ─── 首尾固定子控件 ───────────────────────────────
+    std::unique_ptr<View> header;
+    std::unique_ptr<View> footer;
+
+    // ─── 滚动状态 ─────────────────────────────────────
+    Point scrollOffset;    // 当前滚动偏移
+    Size contentSize;      // 内容总尺寸
+
+    // ─── EventTarget 接口 ─────────────────────────────
+    bool scrollable() const override { return true; }
+
+    // ─── 滚轮/触摸滚动入口（返回是否完整消费——到边界由祖先链继续） ─────
+    bool applyScroll(float dx, float dy) override;
+
+    // ─── 子孙坐标域补偿：本容器滚动时，叶子组件把 global 换算到未滚动 frame 域用 ─────
+    Point scrollCompensation() const override { return scrollOffset; }
+
+    // ─── scrollX/scrollY 命令式通路（定位/贴底/动画；无此通路 JS 无法滚动） ───
+    bool setPropertyTyped(const char *name, const TypedProp &value) override;
+
+    // ─── 命中测试：子 frame 为内容坐标（onDraw 平移 -scrollOffset），
+    //     命中点先转回内容系——原实现缺失，滚动后点击偏移一个 scrollOffset ───
+    EventTarget *hitTest(Point p) override;
+
+    /**
+     * @brief 增量更新容器属性（reconcile 路径）
+     * @param cp 重新解析的容器属性（direction/gap/flexWrap/justifyContent/...）
+     */
+    void applyContainerProps(const ContainerProps &cp) {
+        // P1a：与现值全等零动作（容器属性低频变，此前无条件覆写靠全树标脏兜底）
+        if (structPropsEqual(cp, container_)) return;
+        container_ = cp;
+        markDirty();
+        requestLayout();
+    }
+
+protected:
+    Size onMeasure(Constraints constraints) override;
+    void onLayout() override;
+    void onDraw(Graphics &g) override;
+    bool onEvent(const DispatchEvent &event) override;
+
+private:
+    ContainerProps container_;
+    Size headerMeasured_;
+    Size footerMeasured_;
+
+    float headerHeight() const { return header ? headerMeasured_.height : 0; }
+    float headerWidth() const { return header ? headerMeasured_.width : 0; }
+    float footerHeight() const { return footer ? footerMeasured_.height : 0; }
+    float footerWidth() const { return footer ? footerMeasured_.width : 0; }
+};
+#endif // KWIK_ELEMENT_LAYOUT_LIST_LAYOUT_H

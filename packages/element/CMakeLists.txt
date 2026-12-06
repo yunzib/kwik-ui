@@ -120,8 +120,8 @@ target_link_libraries(kwik_element
 
 target_include_directories(kwik_element
     PRIVATE
-        ${CMAKE_SOURCE_DIR}/third_party/nanosvg/src
-        ${CMAKE_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/third_party/nanosvg/src
+        ${PROJECT_SOURCE_DIR}/include
 )
 
 target_compile_definitions(kwik_element PRIVATE KWIK_ELEMENT_MODULE)

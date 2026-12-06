@@ -224,7 +224,7 @@ std::int64_t Channel::nextTimerDelayMs() {
     std::lock_guard lock(ch.timerMutex_);
     // 拷贝队列以跳过已取消的队头；仅在主循环空闲时调用，拷贝成本可忽略
     auto timers = ch.timers_;
-    while (!timers.empty() && ch.cancelledTimers_.contains(timers.top().id)) {
+    while (!timers.empty() && ch.cancelledTimers_.count(timers.top().id) > 0) {
         timers.pop();
     }
     if (timers.empty()) return -1;
@@ -469,8 +469,9 @@ void Channel::jsHandle(JSContext *ctx, const char *topic, JSValue handler) {
     v.push_back(JS_DupValue(ctx, handler));
 }
 
+#if __cplusplus >= 202002L
 // ═══════════════════════════════════════════════════════════════════════════
-// TimeoutAwaitable 实现
+// TimeoutAwaitable 实现（cxx26 糖 = Channel::setTimeout）
 // ═══════════════════════════════════════════════════════════════════════════
 
 void TimeoutAwaitable::await_suspend(std::coroutine_handle<> h) noexcept {
@@ -484,6 +485,7 @@ void TimeoutAwaitable::await_suspend(std::coroutine_handle<> h) noexcept {
 TimeoutAwaitable Channel::timeout(std::uint32_t ms) {
     return TimeoutAwaitable(ms);
 }
+#endif    // __cplusplus >= 202002L（awaitable 糖）
 
 void Channel::shutdown(JSContext *ctx) {
     auto &ch = inst();

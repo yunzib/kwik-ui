@@ -19,8 +19,8 @@
 
 # # 包含其他必要头文件（QuickJS 的已由目标自动传递）
 # target_include_directories(test_view PRIVATE
-#     ${CMAKE_SOURCE_DIR}/include
-#     ${CMAKE_SOURCE_DIR}/third_party/skia/include
+#     ${PROJECT_SOURCE_DIR}/include
+#     ${PROJECT_SOURCE_DIR}/third_party/skia/include
 #     ${Vulkan_INCLUDE_DIRS}
 #     ${OpenGL_INCLUDE_DIRS}
 # )
@@ -53,14 +53,14 @@ if(KWIK_BUILD_EXAMPLES)
     # endif()
 
     # win32 window example
-    # add_executable(win32_window_example ${CMAKE_SOURCE_DIR}/examples/win32_window_example.cpp)
+    # add_executable(win32_window_example ${PROJECT_SOURCE_DIR}/examples/win32_window_example.cpp)
     # target_link_libraries(win32_window_example PRIVATE kwik)
 
-    # add_executable(vk_resize_test ${CMAKE_SOURCE_DIR}/examples/vk_resize_test.cpp)
+    # add_executable(vk_resize_test ${PROJECT_SOURCE_DIR}/examples/vk_resize_test.cpp)
     # target_link_libraries(vk_resize_test PRIVATE kwik)
 
     # example
-    add_executable(example ${CMAKE_SOURCE_DIR}/test/example.cpp)
+    add_executable(example ${PROJECT_SOURCE_DIR}/test/example.cpp)
     target_link_libraries(example PRIVATE kwik)
     # 图表扩展开启时启用示例的 chart/gauge demo 分支（KWIK_ENABLE_CHART=OFF 时不编译）
     if(TARGET kwik_ext_chart)
@@ -130,7 +130,7 @@ if(KWIK_BUILD_EXAMPLES)
     endif()
     # js_tests 以仓库根为工作目录：字体目录按 "resources/fonts" 相对路径加载，
     # ctest 默认工作目录是 build/test（无该资源），从源根跑才与手工验证一致
-    add_test(NAME js_tests COMMAND kwik_js_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    add_test(NAME js_tests COMMAND kwik_js_tests WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 
     # shaper_probe — 诊断探针（不入测试集）：TextShaper 对 \n / \r\n 塑形实况
     add_executable(shaper_probe unit/shaper_probe.cpp)

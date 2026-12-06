@@ -19,7 +19,7 @@
 #
 # ── 快照库守卫：目录缺失即报错（防静默残缺）──────────────────
 foreach(_lib IN ITEMS quickjs freetype harfbuzz nanosvg simdjson FFmpeg fastgltf msdfgen)
-    if(NOT EXISTS ${CMAKE_SOURCE_DIR}/third_party/${_lib})
+    if(NOT EXISTS ${PROJECT_SOURCE_DIR}/third_party/${_lib})
         message(FATAL_ERROR
             "third_party/${_lib} 缺失：快照库随主仓克隆分发，请检查克隆完整性"
             "（git status / 重新 git clone）")
@@ -52,14 +52,14 @@ target_compile_definitions(freetype PRIVATE
 
 # ── stb：头文件库（仅 stb_image.h），INTERFACE 目标取代全局 include_directories ──
 add_library(kwik_stb INTERFACE)
-target_include_directories(kwik_stb INTERFACE ${CMAKE_SOURCE_DIR}/third_party/stb)
+target_include_directories(kwik_stb INTERFACE ${PROJECT_SOURCE_DIR}/third_party/stb)
 
 # ── simdjson：fastgltf 的 JSON 后端。
 #    必须在 add_subdirectory(fastgltf) 之前定义——
 #    fastgltf/cmake/dependencies.cmake:4 检测到 TARGET 存在即跳过下载，
 set(SIMDJSON_TARGET_VERSION "4.6.2")
 add_library(simdjson STATIC third_party/simdjson/simdjson.cpp)
-target_include_directories(simdjson PUBLIC ${CMAKE_SOURCE_DIR}/third_party/simdjson)
+target_include_directories(simdjson PUBLIC ${PROJECT_SOURCE_DIR}/third_party/simdjson)
 add_library(simdjson::simdjson ALIAS simdjson)
 
 # ── nanosvg：SVG 解码（targets: nanosvg / nanosvgrast，由快照内上游 CMake 定义）──

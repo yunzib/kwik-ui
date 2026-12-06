@@ -14,6 +14,8 @@ export module kwik.render.vulkan.pipeline_factory;
 
 import std;
 
+#include "kwik/compat.h"    // kwik::span（std::span 的双构建词汇）
+
 export struct PipeDesc {
     // ── ① shader 字节对（构建期 spv_to_header 生成的内嵌数组）──
     const std::uint8_t *vertSpv = nullptr;
@@ -22,8 +24,8 @@ export struct PipeDesc {
     std::size_t fragSize = 0;
 
     // ── ② 顶点输入（quad 2×float / GpuVertex 8×float / Vertex3D 6×float）──
-    std::span<const VkVertexInputBindingDescription>    bindings;    // 通常 1 条
-    std::span<const VkVertexInputAttributeDescription> attrs;
+    kwik::span<const VkVertexInputBindingDescription>    bindings;    // 通常 1 条
+    kwik::span<const VkVertexInputAttributeDescription> attrs;
 
     // ── ③ push constant（全部 VS|FS；0 = 无）──
     std::uint32_t pushSize = 0;
@@ -46,7 +48,7 @@ export struct PipeDesc {
     // ── ⑥ 动态态：viewport/scissor 两态（stencil 动态态随 stencil 路径删除）──
 
     // ── ⑦ descriptor set layout bindings（空 = 纯 push constant）──
-    std::span<const VkDescriptorSetLayoutBinding> descBindings;
+    kwik::span<const VkDescriptorSetLayoutBinding> descBindings;
 
     // ── ⑧ 渲染 pass（主 pass / backdrop 离屏 pass）──
     VkRenderPass renderPass = VK_NULL_HANDLE;

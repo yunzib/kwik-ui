@@ -1,5 +1,47 @@
 # 更新日志
 
+# 0.4.0 — 2026-12-06
+### 新增（同仓双构建：cxx26 主线 + cxx17 兼容线）
+- **`KWIK_BUILD_STD` 双构建开关**（cxx26 | cxx17）：一份源两种交付。cxx26
+  主线（GCC16 模块 + P2996 反射 + import std）不变；cxx17 线由构建期转译
+  产出经典头/TU（`scripts/kwik_transpile.py`，规则 ①-⑨ 含接口头 ODR
+  投影：export 顶层函数定义投影为 `inline`、模块私有投影为 `static`，
+  模块源面零改动），**快照 `packages_gen17/` 提交入仓**（130 头 + 113 TU
+  + 4 codegen 表 + test 镜像，`.gitattributes -text` 锁行尾）——下游零
+  转译零 Python，`python scripts/kwik_sync17.py` 一键同步，cxx17 配置期
+  新鲜度校验（重生成比对，漂移即 FATAL；消费侧 `KWIK_CXX17_VERIFY=OFF`
+  逃生门）。
+- **compat 双词汇表**（`include/kwik/compat.h`）：`KWIK_CONSTEVAL`、
+  `kwik::span/erase_if/source_location` 与 format 家族（printf 规格映射
+  引擎，含嵌套精度 `{:.{}f}`）；cxx26 臂逐项别名/转发 std，调用点统一
+  `kwik::` 词汇双 std 同源。
+- **属性反射双实现**：4 缝隙文件（prop_meta/props_compare/props_reflect/
+  element_type）ifdef 双臂——cxx26 P2996 直取，cxx17 消费 codegen 四表
+  （`kwik_props_codegen.py`，39 结构体/34 属性行/36 枚举成员，含
+  `--check` 门）；17 处 defaulted `==` 双臂补齐。
+- **异步回调核心化**：`Scheduler::postWorker/postMain/delay` 双模式门面
+  （delay=CoreTimer 一次性自清）；awaitable/`CoroTask`/co_await 工厂全量
+  `#if` 隔离（cxx26 糖保留，cxx17 回调等价）；`WaitAtomic` cxx17 臂
+  （atomic+mutex+cv 判谓重查）；Channel 异步 handler `(Data, respond)`
+  双模式同签名。
+- **cxx17 独立应用模板 `examples/external17/`**：add_subdirectory 源级
+  集成（锁快照分支 + 聚合 `kwik` 链接），回调核心 API 镜像 cxx26 版
+  external；仓内构建文件统一 `PROJECT_SOURCE_DIR` 定位仓内资源（独立
+  工程嵌入正确性）；`KWIK_CXX17_VERIFY`/`KWIK_CXX17_TESTS` 消费侧逃生门。
+- **一键门禁 `scripts/kwik_gate17.py`**：五步（快照新鲜度 / 双 std
+  build+ctest / 双 smoke offscreen / install diff）。install diff 以 HEAD
+  基线 worktree 校验 cxx26 SDK 面零破坏（文件清单零容忍 + 内容变化归属
+  本次改动集 + 行尾归一化）。smoke 新增 `--exclude` 排除参数。
+- **转译器规则表 + 样本集**：规则 ①-⑨ 声明式落地（`RULES` 表，每条独立
+  函数：匹配→处置，引擎串联；补规则=加表项+加样本）；配套
+  `kwik_transpile_selftest.py` 12 样本守护网（覆盖每条规则+历史踩坑
+  形态，秒级回归防改 A 牵连 B）。快照同步镜像化：源侧已删除的文件快照
+  同步清除（孤儿 TU 不再残留），`--check` 校验随之稳定。
+- **文档**：新立 `docs/双模式构建与集成指南.md`（双 std 形态对照/仓内
+  构建与门禁/快照工作流/独立应用两条集成路径/应用层 API 差异表）。
+- **边界说明**：video（FFmpeg）/g3d（fastgltf C++23）三方链未入 cxx17
+  构建（chart/gauge 纯第一方已双模式），smoke 白名单 4 项，接线后收口。
+
 # 0.3.1 — 2026-12-05
 ### 构建（packages/ 化——目录即 target）
 - **第一方包全部迁入 `packages/`**：10 个分层库 + `packages/ext/` 扩展专区

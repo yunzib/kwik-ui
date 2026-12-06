@@ -1,6 +1,11 @@
 export module kwik.core.coroutine;
 import std;
 
+// 全文件协程设施（cxx26 糖层）：Task<T> = co_return/finally 的协程返回
+// 包装。cxx17 语言无协程，经典 TU 本模块为空——异步经 Scheduler 回调核心
+// （postWorker/postMain/delay）与 Channel::setTimeout（双模式门面）。
+#if __cplusplus >= 202002L
+
 /**
  * @class Task
  * @brief 协程返回类型，支持 co_return 和 finally 回调
@@ -117,3 +122,5 @@ public:
 private:
     Handle handle_ = nullptr;
 };
+
+#endif    // __cplusplus >= 202002L（协程糖层）

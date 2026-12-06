@@ -51,7 +51,18 @@ export {
         bool isSet() const { return primary.a != 0; }
 
         /** @brief 逐字段相等（运行时换主题的变更判定基元）*/
+#if __cplusplus >= 202002L
         bool operator==(const ColorScheme &) const = default;
+#else
+        // cxx17 无 defaulted 比较：逐成员展开（新增成员须同步；cxx26 自动覆盖）
+        bool operator==(const ColorScheme &o) const {
+            return primary == o.primary && onPrimary == o.onPrimary && surface == o.surface &&
+                   onSurface == o.onSurface && surfaceVariant == o.surfaceVariant &&
+                   onSurfaceVariant == o.onSurfaceVariant && error == o.error && onError == o.onError &&
+                   outline == o.outline && divider == o.divider && disabled == o.disabled &&
+                   disabledText == o.disabledText && chartPalette == o.chartPalette;
+        }
+#endif
     };
 
     // ── 文字主题 ──
@@ -62,7 +73,13 @@ export {
         float fontSize = 16;    // 字号（像素）
         int fontWeight = 3;     // FontWeight::Normal
 
+#if __cplusplus >= 202002L
         bool operator==(const TextStyleToken &) const = default;
+#else
+        bool operator==(const TextStyleToken &o) const {
+            return fontSize == o.fontSize && fontWeight == o.fontWeight;
+        }
+#endif
     };
 
     /**
@@ -77,7 +94,13 @@ export {
         TextStyleToken body;
         TextStyleToken caption;
 
+#if __cplusplus >= 202002L
         bool operator==(const TextTheme &) const = default;
+#else
+        bool operator==(const TextTheme &o) const {
+            return heading == o.heading && body == o.body && caption == o.caption;
+        }
+#endif
     };
 
     // ── 形状主题 ──
@@ -87,7 +110,11 @@ export {
     struct ShapeTheme {
         float borderRadius = 6;    // 按钮、卡片、输入框默认圆角
 
+#if __cplusplus >= 202002L
         bool operator==(const ShapeTheme &) const = default;
+#else
+        bool operator==(const ShapeTheme &o) const { return borderRadius == o.borderRadius; }
+#endif
     };
 
     // ── 主题数据（顶层）──
@@ -103,8 +130,12 @@ export {
         ShapeTheme shape;
         bool isDark = false;
 
-        /** @brief 逐字段相等——reconcile 据此判定 Provider 主题是否真变（变才重解析子树）*/
+        /** @brief 逐字段相等——消费走 structPropsEqual（theme_provider::setTheme 等值门）；
+         *         cxx26 defaulted == 保留为类内等价物，cxx17 不展开（无直接使用，
+         *         误用即编译错 fail-loud）*/
+#if __cplusplus >= 202002L
         bool operator==(const ThemeData &) const = default;
+#endif
 
         /**
          * @brief 全局默认 light 主题兜底

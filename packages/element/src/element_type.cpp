@@ -18,8 +18,9 @@ module kwik.element.element_type;
 
 import std;
 
-// ── 编译期规范名表（P2996：enumerator_of + identifier_of，-freflection 随
-//    第一方目录旗标注入）——枚举成员序 = 枚举值 = 表下标 ──
+// ── 编译期规范名表（枚举成员序 = 枚举值 = 表下标）──
+#ifdef __cpp_impl_reflection
+// cxx26：P2996 enumerator_of + identifier_of（-freflection 随第一方目录旗标注入）
 consteval auto builtin_names() {
     // GCC16 修订：enumerators_of 单参签名；transient 纪律——vector<info> 只能在
     // 求值期内消费（constexpr 变量持有堆结果 = 非常量错误），range-for 内联，
@@ -32,6 +33,11 @@ consteval auto builtin_names() {
     return names;
 }
 inline constexpr auto kBuiltinNames = builtin_names();
+#else
+// cxx17 经典构建：名表来自代码生成（scripts/kwik_props_codegen.py 自
+// ElementType 枚举提取；枚举加成员后重跑即同步，--check 门禁拦截漂移）
+#include "kwik/element/src/element_names.gen.h"
+#endif
 inline constexpr std::uint32_t kBuiltinCount = static_cast<std::uint32_t>(kBuiltinNames.size());
 
 // ── JS 别名表（语义决策人工保留，仅反向查表；与 kPropKeys 同哲学）──
