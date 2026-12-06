@@ -12,6 +12,11 @@
 // Android 原生呈现：nativeHandle = ANativeWindow*（glue INIT_WINDOW 时下发）
 #include <vulkan/vulkan_android.h>
 #include <android/native_window.h>
+#elif defined(__OHOS__)
+// 鸿蒙原生呈现：nativeHandle = OHNativeWindow*（XComponent surface 回调下发）
+// VK_USE_PLATFORM_OHOS 由构建定义；WSI 由系统 swapchain 层提供
+#include <vulkan/vulkan_ohos.h>
+#include <native_window/external_window.h>
 #elif defined(__linux__)
 // Wayland 原生呈现：nativeHandle = wl_surface*，display 经 wl_surface_get_display 取回
 #include <vulkan/vulkan_wayland.h>
@@ -315,6 +320,10 @@ bool VulkanContext::createInstance(void *nativeHandle) {
 #elif defined(__ANDROID__)
     // Android 7.0+ 系统自带 libvulkan.so（NDK 直接链接，无 loader 库）
     ext.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+#elif defined(__OHOS__)
+    // 鸿蒙：系统 libvulkan.so（Vulkan 1.4 接口面，实际能力由 GPU 驱动决定）；
+    // 表面扩展为 VK_OHOS_surface（系统 swapchain 层隐式提供）
+    ext.push_back(VK_OHOS_SURFACE_EXTENSION_NAME);
 #elif defined(__linux__)
     ext.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
 #endif
@@ -392,6 +401,17 @@ bool VulkanContext::createInstance(void *nativeHandle) {
         vkInstance_ = VK_NULL_HANDLE;
         return false;
     }
+#elif defined(__OHOS__)
+    // 鸿蒙原生：nativeHandle 即 OHNativeWindow*（XComponent surface 回调下发）
+    auto *ohWindow = static_cast<OHNativeWindow *>(nativeHandle);
+    if (!ohWindow) return false;
+    VkSurfaceCreateInfoOHOS si{VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS};
+    si.window = ohWindow;
+    if (vkCreateSurfaceOHOS(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
+        vkDestroyInstance(vkInstance_, nullptr);
+        vkInstance_ = VK_NULL_HANDLE;
+        return false;
+    }
 #elif defined(__linux__)
     // Wayland 原生：nativeHandle 即 wl_surface*；wl_display 由 surface 反查，
     // 与窗口后端同一连接（合成器要求 surface 与 display 同源）
@@ -446,8 +466,8 @@ bool VulkanContext::createLogicalDevice() {
     //    KWIK_VK_NO_HOST_IMPORT=1 强制关（回退 memcpy 路径，A/B 对比与兜底）。
     //    依赖 VK_KHR_external_memory（1.1 核心，实例 API 1.1 满足）──
     bool hostImport = false;
-#if defined(__ANDROID__)
-    // Android 首版无 video（zero-copy host memory import 的唯一消费方），
+#if defined(__ANDROID__) || defined(__OHOS__)
+    // Android/鸿蒙首版无 video（zero-copy host memory import 的唯一消费方），
     // 且 1.1 实例入口（Properties2/ExternalBufferProperties）系统库不静态
     // 导出需经 ProcAddr 解析——直接关闭，走普通上传路径
 #else
@@ -488,7 +508,7 @@ bool VulkanContext::createLogicalDevice() {
     di.pEnabledFeatures = &enabled;
     if (vkCreateDevice(vkPhysicalDevice_, &di, nullptr, &vkDevice_) != VK_SUCCESS) return false;
 
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(__OHOS__)
     if (hostImport) {
         getHostPointerProps_ = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
             vkGetDeviceProcAddr(vkDevice_, "vkGetMemoryHostPointerPropertiesEXT"));
@@ -547,7 +567,7 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
     // ── ② 获取 swapchain 图像 ──
     VkResult r = vkAcquireNextImageKHR(vkDevice_, swapchain_, std::numeric_limits<std::uint64_t>::max(), imageAvailableSemaphores_[frameIndex_],
                                        VK_NULL_HANDLE, &currentImageIndex_);
-    Log::info("[Ctx] acquire result={} image={}", static_cast<int>(r), currentImageIndex_);
+    Log::debug("[Ctx] acquire result={} image={}", static_cast<int>(r), currentImageIndex_);
 
     // ── swapchain out-of-date → 重建后跳过当前帧 ──
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {

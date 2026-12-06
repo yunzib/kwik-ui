@@ -1,0 +1,6 @@
+{
+  "name": "libentry.so",
+  "types": "./Index.d.ts",
+  "version": "0.6.0",
+  "description": "KwiK UI native module (libentry.so)"
+}

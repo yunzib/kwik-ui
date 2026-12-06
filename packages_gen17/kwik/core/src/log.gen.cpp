@@ -4,6 +4,14 @@
 #if defined(__ANDROID__)
 // Android 日志出口（logcat）；stdout 在 Android 应用不落任何可见处
 #include <android/log.h>
+#elif defined(__OHOS__)
+// 鸿蒙日志出口（hilog）；stdout 在鸿蒙应用不落任何可见处。
+// 只声明 ABI、不引 <hilog/log.h>：该头在全局命名空间 typedef 枚举 LogLevel
+// （成员 LOG_DEBUG=3/INFO=4/WARN=5/ERROR=6，LogType LOG_APP=0），与框架的
+// LogLevel 在 cxx17 平铺 TU 中重名；cxx26 模块的 global fragment 能隔离，
+// 但两种构建共用本文件，故统一走 ABI 声明。
+extern "C" int OH_LOG_Print(int type, int level, unsigned int domain,
+                            const char* tag, const char* fmt, ...);
 #endif
 
 #include "kwik/core/log.h"
@@ -137,6 +145,18 @@ constexpr int androidLogLevel(LogLevel level) noexcept {
     return -1;
 }
 #endif
+#if defined(__OHOS__)
+// LogLevel → hilog 优先级（数值与 hilog/log.h 的 LogLevel 枚举一致）
+constexpr int ohosLogLevel(LogLevel level) noexcept {
+    switch (level) {
+    case LogLevel::Debug:   return 3;    // LOG_DEBUG
+    case LogLevel::Info:    return 4;    // LOG_INFO
+    case LogLevel::Warning: return 5;    // LOG_WARN
+    case LogLevel::Error:   return 6;    // LOG_ERROR
+    }
+    return 4;
+}
+#endif
 
 } // anonymous namespace
 
@@ -153,6 +173,24 @@ void Log::log_impl(LogLevel level, std::string_view msg, const kwik::source_loca
         for (char c : t_buffer)
             if (c != '\033') clean += c;
         __android_log_print(prio, "kwik", "%s", clean.c_str());
+    }
+#endif
+#if defined(__OHOS__)
+    // 鸿蒙出口：hilog（tag=kwik；hdc shell hilog | grep kwik 过滤）；剥 ANSI
+    {
+        std::string clean;
+        clean.reserve(t_buffer.size());
+        for (std::size_t i = 0; i < t_buffer.size(); ++i) {
+            if (t_buffer[i] == '\033') {
+                ++i;    // 跳过 '[' 与参数，直到终止字母（m/K 等）
+                while (i < t_buffer.size() && !((t_buffer[i] >= 'A' && t_buffer[i] <= 'Z') ||
+                                                (t_buffer[i] >= 'a' && t_buffer[i] <= 'z')))
+                    ++i;
+                continue;
+            }
+            clean += t_buffer[i];
+        }
+        OH_LOG_Print(0 /* LOG_APP */, ohosLogLevel(level), 0, "kwik", "%{public}s", clean.c_str());
     }
 #endif
 }

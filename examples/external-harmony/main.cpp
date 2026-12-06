@@ -1,0 +1,224 @@
+// 鸿蒙应用入口——napi 薄壳：XComponent(surface) 回调 → PlatformWindowHarmony，
+// 框架运行时跑在独立原生线程（ArkUI 线程只做回调入队 + eventfd 唤醒）。
+// JS 入口见 js/main.js（kwik_js 编译嵌入，Application 从字节码注册表加载）。
+//
+// 与 Android 壳的对应关系：
+//   android_main（glue 主线程）      ↔ 本文件 frameworkMain（std::thread）
+//   ANativeWindow_fromSurface        ↔ OnSurfaceCreated 下发的 OHNativeWindow*
+//   AKeyEvent BACK → WindowBack      ↔ ArkTS onBackPress → entry.back()
+//   ANativeActivity_finish           ↔ 未消费返回 → ArkTS terminateSelf
+// 构建：见本目录 CMakeLists.txt 头注释（hmos.toolchain.cmake + cxx17 快照）。
+#include <ace/xcomponent/native_interface_xcomponent.h>
+#include <napi/native_api.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+
+#include "kwik/app/application.h"
+#include "kwik/core/log.h"
+#include "kwik/platform/window_harmony.h"
+
+namespace {
+
+PlatformWindowHarmony *g_window = nullptr;      // Init 首次构造，进程生命周期
+napi_threadsafe_function g_backTsfn = nullptr;  // 根级返回未消费 → ArkTS 侧退出
+std::once_flag g_startOnce;
+
+// ============================================================================
+// 框架主线程：等 surface + 密度就绪 → 建 Runtime → run()
+// ============================================================================
+void frameworkMain() {
+    Log::info("[harmony] framework thread enter");
+    PlatformWindowHarmony &window = *g_window;
+    window.Create("kwik-harmony", 0, 0);
+
+    // XComponent surface 异步下发；WaitEvents 阻塞在 eventfd（surface/密度
+    // 任一到达即唤醒），事件留给后续 PollEvents 统一派发
+    while (!window.isReady()) {
+        window.WaitEvents();
+        window.PollEvents();
+    }
+
+    Application app;
+    app.createRuntime(window, {
+        .enableHotReload = false,           // 嵌入态：JS 走字节码注册表
+        .fontDirs = {"/system/fonts"}       // 系统字体目录（HarmonyOS Sans）
+    });
+    {
+        int dw = 0, dh = 0, pw = 0, ph = 0;
+        window.GetSize(&dw, &dh);
+        window.GetPhysicalSize(&pw, &ph);
+        Log::info("[demo] GetSize={}x{} physical={}x{} dpiScale={:.3f}",
+                  dw, dh, pw, ph, window.GetDpiScale());
+    }
+    app.run();
+    Log::info("[harmony] framework thread exit");
+}
+
+void startFramework() {
+    std::call_once(g_startOnce, []() {
+        try {
+            std::thread thread(&frameworkMain);
+            thread.detach();    // 进程生命周期；WindowClose 后 run() 返回、线程自然退出
+        } catch (...) {
+            Log::error("[harmony] framework thread 创建失败");
+        }
+    });
+}
+
+// ============================================================================
+// napi 导出（Index.ets：entry.setDensity / entry.back / entry.setBackUnconsumedCallback）
+// ============================================================================
+napi_value SetDensity(napi_env env, napi_callback_info info) {
+    std::size_t argc = 1;
+    napi_value arg = nullptr;
+    napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr);
+    double dpi = 160.0;
+    if (arg == nullptr || napi_get_value_double(env, arg, &dpi) != napi_ok || dpi <= 0) {
+        return nullptr;
+    }
+    if (g_window) g_window->setDensity(static_cast<float>(dpi));
+    Log::info("[harmony] setDensity dpi={:.0f} scale={:.3f}", dpi, dpi / 160.0);
+    return nullptr;
+}
+
+// 同步返回 true：把系统返回键完全交给框架（树逐级消费；根级未消费 →
+// EventRouter → CloseWindow → setBackUnconsumedCallback 的 ArkTS 回调退出应用）
+napi_value Back(napi_env env, napi_callback_info /*info*/) {
+    if (g_window) g_window->onBack();
+    napi_value ret = nullptr;
+    napi_get_boolean(env, true, &ret);
+    return ret;
+}
+
+void CallBackUnconsumed(napi_env env, napi_value jsCb, void * /*context*/, void * /*data*/) {
+    if (env == nullptr || jsCb == nullptr) return;
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    napi_value result = nullptr;
+    napi_call_function(env, undef, jsCb, 0, nullptr, &result);
+}
+
+napi_value SetBackUnconsumed(napi_env env, napi_callback_info info) {
+    std::size_t argc = 1;
+    napi_value cb = nullptr;
+    napi_get_cb_info(env, info, &argc, &cb, nullptr, nullptr);
+    napi_valuetype type = napi_undefined;
+    if (cb == nullptr || napi_typeof(env, cb, &type) != napi_ok || type != napi_function) {
+        Log::error("[harmony] setBackUnconsumedCallback 需要函数入参");
+        return nullptr;
+    }
+    if (g_backTsfn != nullptr) {
+        napi_release_threadsafe_function(g_backTsfn, napi_tsfn_release);
+        g_backTsfn = nullptr;
+    }
+    napi_value name = nullptr;
+    napi_create_string_utf8(env, "kwikBackUnconsumed", NAPI_AUTO_LENGTH, &name);
+    napi_create_threadsafe_function(env, cb, nullptr, name, 0, 1, nullptr, nullptr, nullptr,
+                                    CallBackUnconsumed, &g_backTsfn);
+    return nullptr;
+}
+
+// ============================================================================
+// XComponent 回调（ArkUI 线程）→ PlatformWindowHarmony（只入队）
+// ============================================================================
+void OnSurfaceCreatedCB(OH_NativeXComponent *component, void *window) {
+    std::uint64_t width = 0, height = 0;
+    OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
+    if (!g_window) return;
+    g_window->attach(component);
+    g_window->onSurfaceCreated(window, static_cast<int>(width), static_cast<int>(height));
+}
+
+void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window) {
+    std::uint64_t width = 0, height = 0;
+    OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
+    if (g_window) g_window->onSurfaceChanged(static_cast<int>(width), static_cast<int>(height));
+}
+
+void OnSurfaceDestroyedCB(OH_NativeXComponent * /*component*/, void * /*window*/) {
+    if (g_window) g_window->onSurfaceDestroyed();
+}
+
+void DispatchTouchEventCB(OH_NativeXComponent *component, void *window) {
+    if (!g_window) return;
+    OH_NativeXComponent_TouchEvent event{};
+    if (OH_NativeXComponent_GetTouchEvent(component, window, &event) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+        return;
+    }
+    int action = -1;
+    switch (event.type) {
+    case OH_NATIVEXCOMPONENT_DOWN:   action = 0; break;
+    case OH_NATIVEXCOMPONENT_UP:     action = 1; break;
+    case OH_NATIVEXCOMPONENT_MOVE:   action = 2; break;
+    case OH_NATIVEXCOMPONENT_CANCEL: action = 3; break;
+    default: return;
+    }
+    // event.x/y 为 XComponent 内物理 px（与框架 RawEvent 口径一致）
+    g_window->onTouch(action, event.x, event.y, static_cast<std::uint32_t>(event.id), event.force);
+}
+
+OH_NativeXComponent_Callback g_xcCallback{};
+
+// XComponent 以 libraryname 加载本模块时，exports 携带 __NATIVE_XCOMPONENT_OBJ__；
+// ArkTS import 触发的普通加载没有该属性——两种入口都安全
+void registerXComponent(napi_env env, napi_value exports) {
+    napi_value instance = nullptr;
+    if (napi_get_named_property(env, exports, OH_NATIVE_XCOMPONENT_OBJ, &instance) != napi_ok
+        || instance == nullptr) {
+        return;
+    }
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, instance, &type) != napi_ok || type == napi_undefined || type == napi_null) {
+        return;
+    }
+    OH_NativeXComponent *component = nullptr;
+    if (napi_unwrap(env, instance, reinterpret_cast<void **>(&component)) != napi_ok
+        || component == nullptr) {
+        return;
+    }
+    g_xcCallback.OnSurfaceCreated = OnSurfaceCreatedCB;
+    g_xcCallback.OnSurfaceChanged = OnSurfaceChangedCB;
+    g_xcCallback.OnSurfaceDestroyed = OnSurfaceDestroyedCB;
+    g_xcCallback.DispatchTouchEvent = DispatchTouchEventCB;
+    int32_t ret = OH_NativeXComponent_RegisterCallback(component, &g_xcCallback);
+    Log::info("[harmony] XComponent 回调注册 ret={}", ret);
+}
+
+napi_value Init(napi_env env, napi_value exports) {
+    if (g_window == nullptr) {
+        g_window = new PlatformWindowHarmony();
+        g_window->setCloseHandler([]() {
+            if (g_backTsfn != nullptr) {
+                napi_call_threadsafe_function(g_backTsfn, nullptr, napi_tsfn_nonblocking);
+            }
+        });
+        startFramework();
+    }
+    napi_property_descriptor desc[] = {
+        {"setDensity", nullptr, SetDensity, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"back", nullptr, Back, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setBackUnconsumedCallback", nullptr, SetBackUnconsumed, nullptr, nullptr, nullptr, napi_default, nullptr},
+    };
+    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
+    registerXComponent(env, exports);
+    return exports;
+}
+
+} // namespace
+
+static napi_module kwikModule = {
+    1,           // nm_version
+    0,           // nm_flags
+    nullptr,     // nm_filename
+    Init,        // nm_register_func
+    "entry",     // nm_modname（与 XComponent libraryname / Index.ets import 对齐）
+    nullptr,     // nm_priv
+    {0},         // reserved
+};
+
+extern "C" __attribute__((constructor)) void RegisterEntryModule() {
+    napi_module_register(&kwikModule);
+}

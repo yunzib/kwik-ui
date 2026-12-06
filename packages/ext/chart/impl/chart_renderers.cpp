@@ -197,7 +197,11 @@ std::optional<ChartPlotArea> chartPlotAreaOf(const ChartContext &ctx, bool basel
 std::optional<ChartPlotArea> chartDrawAxis(Graphics &g, const ChartContext &ctx, bool baselineZero) {
 	auto area = chartPlotAreaOf(ctx, baselineZero);
 	if (!area) return std::nullopt;
-	const auto &[pa, vmin, vmax] = *area;
+	// C++17：结构化绑定不能被 lambda 捕获（clang 直接报错）——展开为显式成员
+	const auto &areaRef = *area;
+	const Rect &pa = areaRef.plot;
+	const float vmin = areaRef.vmin;
+	const float vmax = areaRef.vmax;
 	float left = pa.x, right = pa.x + pa.width;
 	float top = pa.y, bottom = pa.y + pa.height;
 
@@ -504,7 +508,11 @@ public:
 		const auto &cp = ctx.props;
 		auto area = chartDrawAxis(g, ctx, /*baselineZero=*/false);
 		if (!area) return;
-		const auto &[pa, vmin, vmax] = *area;
+		// C++17：结构化绑定不能被 lambda 捕获（clang 直接报错）——展开为显式成员
+	const auto &areaRef = *area;
+	const Rect &pa = areaRef.plot;
+	const float vmin = areaRef.vmin;
+	const float vmax = areaRef.vmax;
 		float left = pa.x, right = pa.x + pa.width;
 		float top = pa.y, bottom = pa.y + pa.height;
 
@@ -646,7 +654,11 @@ public:
 		const auto &cp = ctx.props;
 		auto area = chartPlotAreaOf(ctx, /*baselineZero=*/false);
 		if (!area) return std::nullopt;
-		const auto &[pa, vmin, vmax] = *area;
+		// C++17：结构化绑定不能被 lambda 捕获（clang 直接报错）——展开为显式成员
+	const auto &areaRef = *area;
+	const Rect &pa = areaRef.plot;
+	const float vmin = areaRef.vmin;
+	const float vmax = areaRef.vmax;
 		float left = pa.x, right = pa.x + pa.width;
 		float bottom = pa.y + pa.height;
 
@@ -694,7 +706,11 @@ public:
 		const auto &cp = ctx.props;
 		auto area = chartDrawAxis(g, ctx, /*baselineZero=*/true);
 		if (!area) return;
-		const auto &[pa, vmin, vmax] = *area;
+		// C++17：结构化绑定不能被 lambda 捕获（clang 直接报错）——展开为显式成员
+	const auto &areaRef = *area;
+	const Rect &pa = areaRef.plot;
+	const float vmin = areaRef.vmin;
+	const float vmax = areaRef.vmax;
 		float left = pa.x, bottom = pa.y + pa.height;
 		float plotW = pa.width, plotH = pa.height;
 
@@ -763,7 +779,11 @@ public:
 		const auto &cp = ctx.props;
 		auto area = chartPlotAreaOf(ctx, /*baselineZero=*/true);
 		if (!area) return std::nullopt;
-		const auto &[pa, vmin, vmax] = *area;
+		// C++17：结构化绑定不能被 lambda 捕获（clang 直接报错）——展开为显式成员
+	const auto &areaRef = *area;
+	const Rect &pa = areaRef.plot;
+	const float vmin = areaRef.vmin;
+	const float vmax = areaRef.vmax;
 		float left = pa.x, bottom = pa.y + pa.height;
 		float plotW = pa.width, plotH = pa.height;
 

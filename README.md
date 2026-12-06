@@ -13,6 +13,7 @@
 - 基于 C++26 Modules、QuickJS 与 Vulkan 的声明式跨平台 UI 框架。Vulkan GPU 硬件加速渲染，QuickJS 驱动 JS 声明组件树，实现高性能、低延迟的原生 UI 体验。低开销 C++ 内核 + 灵活 JS 逻辑，适用于嵌入式 Linux 及跨平台应用开发。
 - **同仓双构建**：一份源两种交付——cxx26 主线（GCC16 模块 + P2996 反射）；cxx17 兼容线（`packages_gen17/` 入仓快照，经典头/TU，零模块零转译零 Python，面向 C++17 工具链 / Android NDK）。详见 [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md)。
 - **Android 支持**：NativeActivity 壳 + `android_native_app_glue` 生命周期/输入桥，系统 Vulkan 渲染，cxx17 快照线交叉构建（arm64-v8a），JS 字节码嵌入单个 `libkwik-android.so`（零 Java 代码）。模板 [examples/external-android](examples/external-android/)，完整手册 [docs/Android开发指南.md](docs/Android开发指南.md)。
+- **HarmonyOS 支持**：ArkTS 薄壳（`XComponent` surface，约 40 行）+ native napi 模块 `libentry.so` 自绘，Vulkan 经 `VK_OHOS_surface` / `vkCreateSurfaceOHOS` 上屏，cxx17 快照线交叉构建（arm64-v8a），JS 字节码嵌入 so；HAP 由 hvigor CLI 打包、`hap-sign-tool` 签名（无需 DevEco Studio）。模板 [examples/external-harmony](examples/external-harmony/)，完整手册 [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md)。
 - 支持Debug和Release模式， 通过enableHotReload 配置启用
     - Debug： 支持ui文件热重载，实时预览
     - Release: ui文件直接编译为字节码嵌入可执行程序，单可执行程序发布，无运行时文件解析, 性能和原生C++持平。
@@ -173,6 +174,13 @@ export default () => Root(
   </tr>
 </table>
 
+- HarmonyOS 真机示例（微信风格，ArkTS 薄壳 + XComponent + JS 字节码嵌入）：
+<table>
+  <tr>
+    <td><img src="docs/image/harmony-demo-wechat.gif" alt="HarmonyOS 微信风格示例" width="40%"></td>
+  </tr>
+</table>
+
 - 更多示例可参考:  test/
 - 更多组件相关参考:  [docs/0. 快速上手.md](docs/0.%20快速上手.md)
 - 文档示例参考：test/docsite， 示例如下：
@@ -323,6 +331,26 @@ python build_apk.py --install      # aapt2 → 塞 so → zipalign → 签名 �
 
 环境安装、应用编写（dp 口径 / 系统返回 / 布局要点）与调试见
 [docs/Android开发指南.md](docs/Android开发指南.md)。
+
+**路径 D · HarmonyOS 应用**（ArkTS 薄壳 + XComponent + JS 字节码嵌入，样板
+`examples\external-harmony\`）：
+
+```powershell
+cd examples\external-harmony
+cmake -B build-ohos -G Ninja `
+      -DCMAKE_MAKE_PROGRAM="C:/software/Huawei/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/bin/ninja.exe" `
+      -DCMAKE_TOOLCHAIN_FILE="C:/software/Huawei/command-line-tools/sdk/default/hms/native/build/cmake/hmos.toolchain.cmake" `
+      -DOHOS_SDK_NATIVE="C:/software/Huawei/command-line-tools/sdk/default/openharmony/native" `
+      -DHMOS_SDK_NATIVE="C:/software/Huawei/command-line-tools/sdk/default/hms/native" `
+      -DOHOS_ARCH=arm64-v8a -DKWIK_BUILD_TYPE=Release
+cmake --build build-ohos --target entry -j      # 勿裸 --build（g3d 不在鸿蒙范围）
+cd hap
+C:\software\Huawei\command-line-tools\bin\hvigorw.bat --mode module -p module=entry@default -p product=default assembleHap --no-daemon
+# 再经 hap-sign-tool 签名（见手册 §3.6）→ hdc install
+```
+
+环境安装、HAP 打包与签名、应用编写（vp 口径 / 沉浸式 / 系统返回）与调试见
+[docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md)。
 
 ## 4.5 测试
 

@@ -1,5 +1,57 @@
 # 更新日志
 
+# 0.6.0 — 2026-12-07
+### 新增（HarmonyOS：ArkTS 薄壳 + XComponent + VK_OHOS_surface）
+- **窗口壳 `PlatformWindowHarmony`**：XComponent 回调桥（surface 创建/变化/
+  销毁、触摸）翻译为框架 `RawEvent`；eventfd 事件驱动——ArkUI 线程只入队 +
+  唤醒，框架主循环（独立原生线程）阻塞在 eventfd 上出队派发，无轮询开销。
+  尺寸口径：`GetSize`/`GetScreenWorkArea` 返回 vp（物理 ÷ dpi/160），
+  `GetPhysicalSize` 返回物理 px（swapchain 口径）；`CloseWindow` 钩子接壳端
+  退出（`terminateSelf`）。
+- **Vulkan 鸿蒙 WSI**：instance 扩展启用 `VK_OHOS_SURFACE_EXTENSION_NAME`，
+  surface 走 `vkCreateSurfaceOHOS`（`OHNativeWindow*`），host memory import
+  关闭；构建链接系统 `libvulkan.so` 并定义 `VK_USE_PLATFORM_OHOS`。
+- **napi 薄壳 `main.cpp`**：模块名 `entry`（与 XComponent `libraryname`、
+  ArkTS `import 'libentry.so'` 对齐）+ 四个 XComponent 回调；框架线程等
+  surface/密度就绪后 `createRuntime`（`fontDirs = {"/system/fonts"}`）→
+  `run()`；napi 导出 `setDensity` / `back` / `setBackUnconsumedCallback`
+  （未消费返回经线程安全函数转 ArkTS `terminateSelf`）。
+- **沉浸式窗口**：EntryAbility 调 `setWindowLayoutFullScreen(true)` +
+  系统栏透明/深色内容色，状态栏与手势条浮在内容上；40vp/16vp 让位由 JS
+  布局负责，上下无黑边。
+- **系统返回链**：ArkTS `onBackPress` → `entry.back()` → `WindowBack` →
+  根 `onBack`；未消费 → EventRouter 钩子 → `CloseWindow` → `terminateSelf`
+  回桌面；消费/未消费与 Android 同一语义。
+- **字体 / 日志鸿蒙臂**：默认字体 `/system/fonts/HarmonyOS_Sans_SC.ttf`；
+  日志经 `OH_LOG_Print` 出口（tag=kwik，剥 ANSI 色码）。
+- **应用模板 `examples/external-harmony/`**：CMakeLists（SHARED `entry` +
+  `kwik_js` 字节码嵌入 + POST_BUILD 自动落位 `libentry.so` 与
+  `libc++_shared.so`）、HAP 工程（AppScope / entry / `Index.ets` 薄壳 /
+  EntryAbility / module.json5 / build-profile / d.ts）、微信风格小屏示例。
+- **构建**：`KwikCxx17Packages.cmake` 增 OHOS 分支（平台只编
+  `window_harmony`、render 链接系统 vulkan、跳过 host Vulkan 头查找）；
+  根 CMakeLists 在 `project()` 前按 `KWIK_BUILD_STD` 选标准（鸿蒙 clang
+  不支持 C++26，先写死 26 会在 ABI 试探阶段失败）。
+- **文档**：新立 `docs/HarmonyOS开发指南.md`（环境安装 / SDK 编译 / HAP
+  打包与签名 / 应用编写 / 调试 / 已知边界）；README 中英双版与 SKILL 增补
+  鸿蒙构建部署要点；真机效果 GIF。
+
+### 修复
+- **`onBack` 返回值被吞**：事件桥 `callJs1` 恒返回 true，JS 根 `onBack`
+  返回 false 也按“已消费”处理，根级返回永远走不到 `CloseWindow`（Android
+  同病）——新增 `callJsBool` 按 JS 返回值真值判定，`onBack` 改用它；异常
+  仍视为已消费。
+- **自己消息气泡不显示**：零尺寸占位 `View({width:0})` 在无界高度容器中被
+  量成无限高，行高异常——去掉占位，靠 `justifyContent "end"` 右对齐
+  （Android/鸿蒙示例同步）。
+- **鸿蒙 hilog 头冲突**：`<hilog/log.h>` 的全局 `typedef enum LogLevel` 与
+  框架 `LogLevel` 在 cxx17 平铺 TU 中重名——改为直接声明 `OH_LOG_Print`
+  ABI，不引该头。
+- **cxx17 结构化绑定捕获**：clang 15 拒绝 lambda 捕获结构化绑定
+  （`vulkan_image_stream` / `chart_renderers`）——改显式局部/成员。
+- **每帧 acquire 日志**：`[Ctx] acquire …` 由 Info 降为 Debug，避免设备
+  hilog 刷屏。
+
 # 0.5.0 — 2026-12-06
 ### 新增（Android：NativeActivity 壳 + cxx17 快照线）
 - **窗口壳 `PlatformWindowAndroid`**：`android_native_app_glue` 生命周期桥

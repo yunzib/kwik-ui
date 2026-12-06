@@ -1,0 +1,2 @@
+# obfuscation-rules.txt
+# release 构建暂不启用混淆（与 build-profile.json5 的 enable: false 一致）

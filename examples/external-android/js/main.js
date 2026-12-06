@@ -318,15 +318,17 @@ const Bubble = (m, chat) => {
     if (m.me) props.justifyContent = "end";
     const wide = String(m.text).length > 16;
     const textW = m.me ? Math.max(140, winW - 24 - 24 - 16) : Math.max(120, winW - 24 - 36 - 8 - 24 - 16);
-    return Flex(props, [
-        m.me ? View({ width: 0 }) : Avatar(chat.name, chat.color, 36, 8),
-        View({ background: m.me ? C.bubbleMe : C.card, borderRadius: 8, padding: [10, 12, 10, 12] }, [
-            Text({
-                text: m.text, fontSize: 15, color: C.text, wordWrap: true,
-                ...(wide ? { width: textW } : {}),
-            }),
-        ]),
-    ]);
+    // 自己消息不放占位 View：零尺寸 View 在无界高度容器里会撑出异常行高，
+    // 靠 justifyContent "end" 右对齐即可
+    const children = [];
+    if (!m.me) children.push(Avatar(chat.name, chat.color, 36, 8));
+    children.push(View({ background: m.me ? C.bubbleMe : C.card, borderRadius: 8, padding: [10, 12, 10, 12] }, [
+        Text({
+            text: m.text, fontSize: 15, color: C.text, wordWrap: true,
+            ...(wide ? { width: textW } : {}),
+        }),
+    ]));
+    return Flex(props, children);
 };
 
 const InputBar = (chat) => View({ background: C.bar }, [

@@ -200,6 +200,55 @@ compatibility: opencode
   `shell screenrecord`；Git Bash 传 `/sdcard/...` 需
   `MSYS_NO_PATHCONV=1`，否则被改写成 C 盘路径。
 
+## HarmonyOS（cxx17 快照线，用户手册见 docs/HarmonyOS开发指南.md）
+
+- **形态**：ArkTS 薄壳（`XComponent(type=SURFACE, libraryname:'entry')`，约
+  40 行）→ napi 模块 `libentry.so`（`examples/external-harmony/main.cpp`：
+  `nm_modname="entry"`、四个 XComponent 回调、框架运行时跑独立原生线程）→
+  系统 Vulkan（`VK_OHOS_surface` / `vkCreateSurfaceOHOS`，`libvulkan.so`，
+  无第三方 loader）→ JS 字节码嵌入 so（`kwik_js()`，Release=嵌入态）。
+- **构建一棵树**：`examples/external-harmony/build-ohos`，configure 显式传
+  `hmos.toolchain.cmake` + `OHOS_SDK_NATIVE`/`HMOS_SDK_NATIVE` +
+  `OHOS_ARCH=arm64-v8a` + `KWIK_BUILD_STD=cxx17` + `KWIK_BUILD_TYPE=Release`。
+  **必须 `--target entry`**：裸 `--build` 会编 g3d 的 fastgltf，其
+  `__crc32ch` 内建在鸿蒙 clang 15 不支持（g3d 不在 cxx17 鸿蒙范围）。
+  POST_BUILD 自动把 `libentry.so` 与 `libc++_shared.so` 拷到
+  `hap/entry/libs/arm64-v8a/`。
+- **`libc++_shared.so` 必须随 HAP**：鸿蒙应用命名空间不提供 C++ 运行时，
+  缺失时加载 `libentry.so` 报 `Error loading shared library`。
+- **vp 口径**：密度由 ArkTS `display.getDefaultDisplaySync().densityDPI`
+  经 `entry.setDensity` 注入；`GetSize`/`GetScreenWorkArea` 返回 vp
+  （物理 ÷ dpi/160），`GetDpiScale` = dpi/160，`GetPhysicalSize` 给 swapchain；
+  `renderScale()` 的 OHOS 臂与 Android 同源（漏掉会走桌面基准屏缩放到角落）。
+- **eventfd 主循环**：XComponent 回调（ArkUI 线程）只入队 + 写 eventfd；
+  `BeginBlockingPoll` 返回 eventfd（无限阻塞，事件即醒），`WaitEvents` 只
+  poll 不消费，出队统一在框架线程 `PollEvents`。
+- **系统返回链**：`onBackPress` → `entry.back()`（恒 true 交框架）→
+  `WindowBack` → 根 `onBack`；未消费 → `CloseWindow` → napi 线程安全函数 →
+  ArkTS `terminateSelf` 回桌面。事件桥用 `callJsBool` 按 JS 返回值真值判定
+  （`callJs1` 吞返回值，会永远“已消费”）。
+- **沉浸式**：EntryAbility `setWindowLayoutFullScreen(true)` + 系统栏透明 +
+  深色内容色；JS 顶部 40vp / 底部 16vp 让位。不开会出现上下黑边。
+- **HAP 配置**：`build-profile.json5` 的 `compatibleSdkVersion` 用
+  `26.0.0`（写 26.0.1 会报 `older sdk version`）；不配 signingConfig（出
+  unsigned HAP）；`entry/libs/` 放 so；`entry/oh-package.json5` 用本地
+  `file:` 依赖声明 `libentry.so` + `Index.d.ts`；`entry/src/main/cpp` 不配
+  `externalNativeOptions`（native 由本框架 CMake 树产出，hvigor 只打包）。
+- **签名**：`hap-sign-tool sign-app -mode localSign -signAlg SHA256withECDSA
+  -keyAlias … -appCertFile <证书链> -profileFile <debug.p7b> -profileSigned 1
+  -compatibleVersion <module.json 的 minAPIVersion> -pwdInputMode 1`。
+  `.p7b` 绑定 bundleName 与设备 UDID，有效期一年；bundle 名改后需重生成。
+- **字体 / 日志**：默认 `/system/fonts/HarmonyOS_Sans_SC.ttf`；日志经
+  `OH_LOG_Print`（tag=kwik，剥 ANSI）。`<hilog/log.h>` 的全局 `LogLevel`
+  与框架同名，cxx17 平铺 TU 下不可 include（已改为声明 ABI）。
+- **真机调试**：`hdc install -r` / `aa start -a EntryAbility -b <bundle>` /
+  `hilog -x | grep kwik`；`snapshot_display` 必须 `.jpeg` 后缀且 `-w` 只缩
+  宽度（GIF 用图不要加）；`uitest uiInput click/swipe/drag/keyEvent Back`；
+  Git Bash 传设备路径需 `MSYS_NO_PATHCONV=1`，`hdc file recv` 本地路径用
+  相对名。
+- **已知边界**：IME/软键盘未接入（输入框可聚焦无系统键盘）；多点触控取主
+  指针；surface 销毁 = WindowClose（退出语义）；仅 arm64-v8a。
+
 ## 验证门禁（提交前必跑，见 docs/当前优化任务清单.md §七）
 
 1. `cmake --build build -j`——零新增警告
@@ -266,7 +315,7 @@ compatibility: opencode
 - 测试入口:   test/example.cpp（registerVideoElement/registerG3DElement + resolveDemo）
 - 独立示例:   examples/external（cxx26 SDK 消费）；examples/external17（cxx17 快照集成）
 - 数据源:     packages/element/table_data_source.cppm（抽象）+ packages/bridge/src/js_table_data_source.cpp
-- 平台窗口:   packages/platform/window_*.cppm（win32 / wayland / drm / fbdev / android）+ window_factory
+- 平台窗口:   packages/platform/window_*.cppm（win32 / wayland / drm / fbdev / android / harmony）+ window_factory
 - 渲染后端:   packages/render/backend.cppm（抽象）+ backend_factory.cppm（选择工厂）
              packages/render/vulkan/（context / pipeline_factory / 6 渲染器 / clip_manager）
              packages/render/src/render_thread.cpp（回放调度）

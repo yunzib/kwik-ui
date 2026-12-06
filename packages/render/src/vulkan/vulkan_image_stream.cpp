@@ -364,7 +364,8 @@ void ImageRenderer::pruneImports(StreamTexture &st, std::uint64_t frameNo) {
 //    长时持有登记即时撤销（只影响池后续扩容，已启用槽不回收）──
 void ImageRenderer::retireStream(StreamTexture &st, std::uint64_t frameNo) {
     deferFreeResources(std::move(st.res), frameNo);
-    for (auto &[key, ib] : st.imports) {
+    for (auto &kv : st.imports) {
+        auto &ib = kv.second;    // C++17：结构化绑定不可被 lambda 捕获（clang 拒绝）
         deferredFrees_.push_back({frameNo, [this, ib]() {
                                       vkDestroyBuffer(device_, ib.buffer, nullptr);
                                       vkFreeMemory(device_, ib.memory, nullptr);

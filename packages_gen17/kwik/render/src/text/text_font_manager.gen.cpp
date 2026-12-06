@@ -24,6 +24,9 @@ static std::string systemDefaultFont() {
     // Android 系统字体目录（应用可读）：CJK 无衬线覆盖中英文——Noto 家族
     // 为全设备标配，厂商 ROM 同路径保留兼容文件
     return "/system/fonts/NotoSansCJK-Regular.ttc";
+#elif defined(__OHOS__)
+    // 鸿蒙系统字体（HarmonyOS Sans SC：中英文全覆盖，应用可读）
+    return "/system/fonts/HarmonyOS_Sans_SC.ttf";
 #else
     return "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc";
 #endif

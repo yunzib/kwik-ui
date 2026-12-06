@@ -802,10 +802,10 @@ void KwikRuntime::syncTextDpiScale() {
 }
 
 float KwikRuntime::renderScale() {
-#if defined(__ANDROID__)
-    // Android 口径：逻辑像素 = dp（物理 ÷ density，鸿蒙 vp 同款模型）——
-    // S₀ = dp 换算系数（与 GetDpiScale 同源）：GetSize/GetScreenWorkArea
-    // 返回 dp，布局空间 dp，渲染 ×S₀ 落物理 buffer，全链闭环
+#if defined(__ANDROID__) || defined(__OHOS__)
+    // Android/鸿蒙口径：逻辑像素 = dp(Android)/vp(OHOS)（物理 ÷ density）——
+    // S₀ = 换算系数（与 GetDpiScale 同源）：GetSize/GetScreenWorkArea 返回
+    // dp/vp，布局空间 dp/vp，渲染 ×S₀ 落物理 buffer，全链闭环
     return window_.GetDpiScale();
 #endif
     // px=逻辑像素：S 为窗口所在屏固有系数（工作区÷基准屏）

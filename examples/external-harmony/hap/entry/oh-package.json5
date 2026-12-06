@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "0.6.0",
+  "description": "KwiK UI HarmonyOS entry module",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {
+    "libentry.so": "file:./src/main/cpp/types/libentry"
+  }
+}

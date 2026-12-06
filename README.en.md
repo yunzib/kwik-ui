@@ -13,6 +13,7 @@
 - A declarative cross-platform UI framework built on C++26 Modules, QuickJS, and Vulkan. Vulkan provides GPU hardware-accelerated rendering while QuickJS drives a JS-declared component tree, delivering a high-performance, low-latency native UI experience. A low-overhead C++ core combined with flexible JS logic — suited for embedded Linux and cross-platform application development.
 - **Dual build in one repo**: one source, two deliverables — the cxx26 mainline (GCC16 modules + P2996 reflection) and a cxx17 compatibility line (`packages_gen17/` committed snapshot of classic headers/TUs, zero modules / zero transpilation / zero Python at the consumer side, for C++17 toolchains and Android NDK). See [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md) (Chinese).
 - **Android support**: NativeActivity shell with the `android_native_app_glue` lifecycle/input bridge, system Vulkan rendering, cross-built through the cxx17 snapshot line (arm64-v8a), JS bytecode embedded into a single `libkwik-android.so` (no Java code). Template: [examples/external-android](examples/external-android/); full manual: [docs/Android开发指南.md](docs/Android开发指南.md) (Chinese).
+- **HarmonyOS support**: thin ArkTS shell (`XComponent` surface, ~40 lines) driving a native napi module `libentry.so` that renders itself; Vulkan goes on screen through `VK_OHOS_surface` / `vkCreateSurfaceOHOS`; cross-built via the cxx17 snapshot line (arm64-v8a) with JS bytecode embedded into the `.so`; HAP packaged by hvigor CLI and signed with `hap-sign-tool` (no DevEco Studio needed). Template: [examples/external-harmony](examples/external-harmony/); full manual: [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md) (Chinese).
 - Both Debug and Release modes are supported, selected via the `enableHotReload` configuration:
     - Debug: hot reload of UI files with live preview
     - Release: UI files are compiled to bytecode and embedded in the executable — a single-executable distribution with no runtime file parsing, performance on par with native C++.
@@ -173,6 +174,13 @@ export default () => Root(
   </tr>
 </table>
 
+- HarmonyOS on-device demo (WeChat-style, thin ArkTS shell + XComponent + embedded JS bytecode):
+<table>
+  <tr>
+    <td><img src="docs/image/harmony-demo-wechat.gif" alt="HarmonyOS WeChat-style demo" width="40%"></td>
+  </tr>
+</table>
+
 - More examples: [examples/](examples/)
 - Component reference: [docs/1.kwik-ui 组件.md](docs/1.kwik-ui%20组件.md) (Chinese)
 - Doc site examples: [test/docsite](test/docsite), as shown below:
@@ -320,6 +328,27 @@ python build_apk.py --install      # aapt2 → embed so → zipalign → sign �
 
 Environment setup, app authoring (dp sizing / system back / layout notes) and
 debugging are covered in [docs/Android开发指南.md](docs/Android开发指南.md) (Chinese).
+
+**Path D · HarmonyOS app** (thin ArkTS shell + XComponent + embedded JS bytecode,
+template `examples\external-harmony\`):
+
+```powershell
+cd examples\external-harmony
+cmake -B build-ohos -G Ninja `
+      -DCMAKE_MAKE_PROGRAM="C:/software/Huawei/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/bin/ninja.exe" `
+      -DCMAKE_TOOLCHAIN_FILE="C:/software/Huawei/command-line-tools/sdk/default/hms/native/build/cmake/hmos.toolchain.cmake" `
+      -DOHOS_SDK_NATIVE="C:/software/Huawei/command-line-tools/sdk/default/openharmony/native" `
+      -DHMOS_SDK_NATIVE="C:/software/Huawei/command-line-tools/sdk/default/hms/native" `
+      -DOHOS_ARCH=arm64-v8a -DKWIK_BUILD_TYPE=Release
+cmake --build build-ohos --target entry -j      # do not build "all" (g3d is out of scope on OHOS)
+cd hap
+C:\software\Huawei\command-line-tools\bin\hvigorw.bat --mode module -p module=entry@default -p product=default assembleHap --no-daemon
+# then sign with hap-sign-tool (see manual §3.6) → hdc install
+```
+
+Environment setup, HAP packaging/signing, app authoring (vp sizing / immersive
+window / system back) and debugging are covered in
+[docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md) (Chinese).
 
 ## 4.5 Testing
 

@@ -58,6 +58,30 @@ bool callJs1(JSContext *ctx, const JsHandler &h, JSValue arg, const char *tag) {
     return true;
 }
 
+/**
+ * @brief callJs1 的“消费语义”版本：返回 JS 返回值真值
+ *
+ * onBack 这类事件要由 JS 决定是否消费：true=已消费（返回了上一级），
+ * false/undefined=未消费（壳端走系统默认行为，如回桌面）；JS 异常视为
+ * 已消费（错误已记录，不让一次异常误触发退出）
+ */
+bool callJsBool(JSContext *ctx, const JsHandler &h, JSValue arg, const char *tag) {
+    JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 1, &arg);
+    JS_FreeValue(ctx, arg);
+    if (JS_IsException(ret)) {
+        JSValue exc = JS_GetException(ctx);
+        const char *s = JS_ToCString(ctx, exc);
+        Log::error("[{}] event callback error: {}", tag, s ? s : "unknown");
+        JS_FreeCString(ctx, s);
+        JS_FreeValue(ctx, exc);
+        JS_FreeValue(ctx, ret);
+        return true;
+    }
+    bool consumed = JS_ToBool(ctx, ret) > 0;
+    JS_FreeValue(ctx, ret);
+    return consumed;
+}
+
 /** @brief callJs1 的无参版本（onClose/onMount/onUnmount 共用形态） */
 void callJs0(JSContext *ctx, const JsHandler &h, const char *tag) {
     JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 0, nullptr);
@@ -288,7 +312,7 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     // 返回 true = 应用消费（返回上一级）；false = 未消费 → 壳端走系统默认
     if (auto h = dupHandler(ctx, props, "onBack")) {
         view.handlers.onBack = [ctx, h](const PointerArgs &) {
-            return callJs1(ctx, h, JS_UNDEFINED, "onBack");
+            return callJsBool(ctx, h, JS_UNDEFINED, "onBack");
         };
     }
 

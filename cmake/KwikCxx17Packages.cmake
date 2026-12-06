@@ -15,11 +15,12 @@
 # ============================================================================
 
 # ── 平台后端（与 packages/platform 同口径）──────────────────
-# android：NDK 交叉编译（ANDROID 由 NDK 工具链文件置位）——窗口实现为
-# 占位骨架（不依赖 android 头，全平台可编译），链接面 6b 接线时补
-# libandroid/native_app_glue
+# android：NDK 交叉编译（ANDROID 由 NDK 工具链文件置位）
+# harmony：鸿蒙 NDK 交叉编译（OHOS 由 hmos.toolchain.cmake 置位）
 if(NOT KWIK_PLATFORM_BACKEND)
-    if(ANDROID)
+    if(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+        set(KWIK_PLATFORM_BACKEND harmony)
+    elseif(ANDROID)
         set(KWIK_PLATFORM_BACKEND android)
     elseif(WIN32)
         set(KWIK_PLATFORM_BACKEND win32)
@@ -71,7 +72,10 @@ target_compile_features(TernMath PUBLIC cxx_std_17)
 # 头路径与 Dependencies vendored 布局一致；vendored 库本体仍按各包
 # target_link_libraries 链接（此处只管编译期 include）。
 add_library(kwik17_gen_deps INTERFACE)
-find_package(Vulkan)
+# 桌面/Android 经 SDK 取 Vulkan 头；鸿蒙由 NDK sysroot 自带（不混入 host 头）
+if(NOT OHOS AND NOT CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    find_package(Vulkan)
+endif()
 target_include_directories(kwik17_gen_deps INTERFACE
     "${PROJECT_SOURCE_DIR}/third_party/freetype/include"
     "${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src"
@@ -129,6 +133,11 @@ if(ANDROID)
     # 交叉编译：host 的 vulkan-1.lib 不适用——直接链 NDK 系统库
     # libvulkan.so（Android 7.0+ 自带，NDK 头 + -lvulkan）
     target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz vulkan)
+elseif(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    # 鸿蒙：系统 libvulkan.so（Vulkan 1.4 接口面，实际能力由 GPU 驱动决定）；
+    # VK_USE_PLATFORM_OHOS 暴露 vkCreateSurfaceOHOS / VK_OHOS_surface
+    target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz vulkan)
+    target_compile_definitions(kwik_render PRIVATE VK_USE_PLATFORM_OHOS=1)
 else()
     find_package(Vulkan REQUIRED)
     target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz Vulkan::Vulkan)

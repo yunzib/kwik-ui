@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "KwiK UI HarmonyOS demo entry"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "KwiK UI demo"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "KwiK Demo"
+    }
+  ]
+}

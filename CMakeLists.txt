@@ -2,12 +2,21 @@ cmake_minimum_required(VERSION 4.3.2)
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
-set(CMAKE_CXX_STANDARD 26)
+# 方言必须在 project() 前定：编译器 ABI 试探就按此标准编译——OHOS/NDK 的
+# clang 不支持 C++26，若先写死 26 会在 project() 的 try_compile 直接失败。
+# KWIK_BUILD_STD 由命令行 -D 传入（未传 = 主线 cxx26）
+if(KWIK_BUILD_STD STREQUAL "cxx17")
+    set(CMAKE_CXX_STANDARD 17)
+else()
+    set(CMAKE_CXX_STANDARD 26)
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-# 启用 C++ 模块支持
-set(CMAKE_CXX_MODULE_STD ON)
-set(CMAKE_CXX_SCAN_FOR_MODULES ON)
+# 启用 C++ 模块支持（仅主线；cxx17 快照是经典 TU，无模块扫描）
+if(CMAKE_CXX_STANDARD GREATER_EQUAL 26)
+    set(CMAKE_CXX_MODULE_STD ON)
+    set(CMAKE_CXX_SCAN_FOR_MODULES ON)
+endif()
 # 生成 compile_command.json
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # 启用 C++23 标准库模块导入
@@ -16,7 +25,7 @@ set(CMAKE_EXPERIMENTAL_MAPPED_PACKAGE_INFO "ababa1b5-7099-495f-a9cd-e22d38f274f2
 set(CMAKE_EXPERIMENTAL_GENERATE_SBOM "ca494ed3-b261-4205-a01f-603c95e4cae0")
 
 # 版本语义自 v0.1.0 启动（定版锚点，回滚/分界用）
-project(KwiKUI VERSION 0.5.0 LANGUAGES C CXX)
+project(KwiKUI VERSION 0.6.0 LANGUAGES C CXX)
 
 # ── 安装前缀（默认 <构建树>/install：哪里构建，就安装哪里）──
 # 必须在 project() 之后用 INITIALIZED_TO_DEFAULT 门控：GNUInstallDirs

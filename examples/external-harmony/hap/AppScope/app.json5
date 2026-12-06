@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.kwikui.demo",
+    "vendor": "kwikui",
+    "versionCode": 100,
+    "versionName": "0.6.0",
+    "icon": "$media:layered_image",
+    "label": "$string:app_name"
+  }
+}
