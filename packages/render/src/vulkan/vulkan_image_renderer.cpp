@@ -25,6 +25,7 @@ import kwik.render.vulkan.pipeline_factory;    // 管线工厂（§四）
 import kwik.render.vulkan.clip_manager;        // SdfClip（0.2.10 SDF 裁剪）
 import kwik.render.command;
 import kwik.core.types;
+import kwik.core.log;
 import std;
 
 ImageRenderer::~ImageRenderer() {
@@ -213,7 +214,7 @@ std::uint32_t ImageRenderer::createTextureWithId(const DeviceContext &dc, std::u
         return 0;
     }
     // ── 一次性命令 — copy + mipmap（§四收口） ──
-    VulkanContext::runOneOff(dc.device, dc.commandPool, dc.queue, [&](VkCommandBuffer cmd) {
+    const bool uploaded = VulkanContext::runOneOff(dc.device, dc.commandPool, dc.queue, [&](VkCommandBuffer cmd) {
         // UNDEFINED → TRANSFER_DST (level 0)
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -291,6 +292,13 @@ std::uint32_t ImageRenderer::createTextureWithId(const DeviceContext &dc, std::u
     });
     vkDestroyBuffer(dc.device, staging, nullptr);
     vkFreeMemory(dc.device, stagingMem, nullptr);
+    if (!uploaded) {
+        // 命令失败 = 图像停留在 UNDEFINED/半上传态，采样输出未定义；按上传失败收场
+        Log::error("[image] 上传命令失败（{}x{}），纹理作废", width, height);
+        vkDestroyImage(dc.device, tex.image, nullptr);
+        vkFreeMemory(dc.device, tex.memory, nullptr);
+        return 0;
+    }
     // ── ImageView ──
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = tex.image;
@@ -311,7 +319,14 @@ std::uint32_t ImageRenderer::createTextureWithId(const DeviceContext &dc, std::u
     samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    vkCreateSampler(dc.device, &samplerInfo, nullptr, &tex.sampler);
+    if (vkCreateSampler(dc.device, &samplerInfo, nullptr, &tex.sampler) != VK_SUCCESS) {
+        // 空采样器写入描述符 = 非法采样状态；回收 view/image/memory 按上传失败收场
+        Log::error("[image] vkCreateSampler 失败（{}x{}）", width, height);
+        vkDestroyImageView(dc.device, tex.view, nullptr);
+        vkDestroyImage(dc.device, tex.image, nullptr);
+        vkFreeMemory(dc.device, tex.memory, nullptr);
+        return 0;
+    }
     // ── Descriptor pool（懒建 + 扩容）──
     if (descPools_.empty()) {
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256};

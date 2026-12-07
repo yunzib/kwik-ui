@@ -23,6 +23,7 @@ import kwik.render.vulkan.pipeline_factory;    // 管线工厂（§四）
 import kwik.render.vulkan.clip_manager;        // SdfClip（0.2.10 SDF 裁剪）
 import kwik.render.command;
 import kwik.core.types;
+import kwik.core.log;
 import std;
 
 BackdropRenderer::~BackdropRenderer() { destroy(); }
@@ -157,19 +158,22 @@ bool BackdropRenderer::ensureTargets(VkPhysicalDevice phys, std::uint32_t w, std
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = t.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = offscreenFormat_;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCreateImageView(device_, &vi, nullptr, &t.view);
+        if (vkCreateImageView(device_, &vi, nullptr, &t.view) != VK_SUCCESS) return false;
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         si.magFilter = VK_FILTER_LINEAR; si.minFilter = VK_FILTER_LINEAR;
         si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         si.maxLod = 0; si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        vkCreateSampler(device_, &si, nullptr, &t.sampler);
+        if (vkCreateSampler(device_, &si, nullptr, &t.sampler) != VK_SUCCESS) return false;
         if (descPool_ == VK_NULL_HANDLE) {
             VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
             VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
             pi.poolSizeCount = 1; pi.pPoolSizes = &ps; pi.maxSets = 8;
-            vkCreateDescriptorPool(device_, &pi, nullptr, &descPool_);
+            if (vkCreateDescriptorPool(device_, &pi, nullptr, &descPool_) != VK_SUCCESS) {
+                descPool_ = VK_NULL_HANDLE;
+                return false;
+            }
         }
         VkDescriptorSetAllocateInfo sai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         sai.descriptorPool = descPool_; sai.descriptorSetCount = 1;
@@ -194,12 +198,18 @@ bool BackdropRenderer::ensureTargets(VkPhysicalDevice phys, std::uint32_t w, std
         return vkCreateFramebuffer(device_, &fi, nullptr, out) == VK_SUCCESS;
     };
 
-    if (!mkTarget(capture_, w, h)) return false;
-    if (!mkTarget(pingA_, w, h))  return false;
-    if (!mkTarget(pingB_, w, h))  return false;
-    if (!mkFbo(capture_.view, &captureFbo_)) return false;
-    if (!mkFbo(pingA_.view, &pingAFbo_))     return false;
-    if (!mkFbo(pingB_.view, &pingBFbo_))     return false;
+    // 失败收场：销毁本轮已建半成品（target/fbo 全清；descPool 保留复用）
+    auto fail = [&](const char *what) -> bool {
+        Log::error("[backdrop] ensureTargets 失败：{}（{}x{}）", what, w, h);
+        destroyTargets();
+        return false;
+    };
+    if (!mkTarget(capture_, w, h)) return fail("capture target");
+    if (!mkTarget(pingA_, w, h))  return fail("pingA target");
+    if (!mkTarget(pingB_, w, h))  return fail("pingB target");
+    if (!mkFbo(capture_.view, &captureFbo_)) return fail("capture framebuffer");
+    if (!mkFbo(pingA_.view, &pingAFbo_))     return fail("pingA framebuffer");
+    if (!mkFbo(pingB_.view, &pingBFbo_))     return fail("pingB framebuffer");
     // binding1 统一指向原始捕获图：composite（绑 pingB 的 descSet）折射采样用；
     // blur shader 静态未使用 binding1，capture_/pingA_ 的写入仅为描述符合法性。
     auto writeRawBinding = [&](BackdropTarget &t) {

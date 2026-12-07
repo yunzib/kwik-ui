@@ -389,7 +389,10 @@ bool VulkanContext::createInstance(void *nativeHandle) {
         dci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
                           | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
         dci.pfnUserCallback = debugCallback;
-        vkCreateDebugUtilsMessengerEXT(vkInstance_, &dci, nullptr, &debugMessenger_);
+        if (vkCreateDebugUtilsMessengerEXT(vkInstance_, &dci, nullptr, &debugMessenger_) != VK_SUCCESS) {
+            // 验证层仍会运行，但消息无出口；不阻断初始化，仅提示
+            Log::warn("debug messenger 创建失败（验证层输出不可用）");
+        }
     }
 
 #if defined(_WIN32)
@@ -1205,22 +1208,35 @@ bool VulkanContext::createVertexBuffer() {
     }
     memcpy(data, kQuadIndices, ibSize);
     vkUnmapMemory(vkDevice_, stagingIBMem);
-    if (!createBuffer(vbSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, vertexBuffer_, vertexBufferMemory_)
-        || !createBuffer(ibSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, indexBuffer_, indexBufferMemory_)) {
+    auto cleanupStaging = [&] {
         vkDestroyBuffer(vkDevice_, stagingVB, nullptr);
         vkFreeMemory(vkDevice_, stagingVBMem, nullptr);
         vkDestroyBuffer(vkDevice_, stagingIB, nullptr);
         vkFreeMemory(vkDevice_, stagingIBMem, nullptr);
+    };
+    auto cleanupAll = [&] {
+        if (vertexBuffer_ != VK_NULL_HANDLE) vkDestroyBuffer(vkDevice_, vertexBuffer_, nullptr);
+        if (vertexBufferMemory_ != VK_NULL_HANDLE) vkFreeMemory(vkDevice_, vertexBufferMemory_, nullptr);
+        if (indexBuffer_ != VK_NULL_HANDLE) vkDestroyBuffer(vkDevice_, indexBuffer_, nullptr);
+        if (indexBufferMemory_ != VK_NULL_HANDLE) vkFreeMemory(vkDevice_, indexBufferMemory_, nullptr);
+        vertexBuffer_ = indexBuffer_ = VK_NULL_HANDLE;
+        vertexBufferMemory_ = indexBufferMemory_ = VK_NULL_HANDLE;
+        cleanupStaging();
+    };
+    if (!createBuffer(vbSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, vertexBuffer_, vertexBufferMemory_)
+        || !createBuffer(ibSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, indexBuffer_, indexBufferMemory_)) {
+        cleanupAll();
         return false;
     }
-    copyBuffer(stagingVB, vertexBuffer_, vbSize);
-    copyBuffer(stagingIB, indexBuffer_, ibSize);
-    vkDestroyBuffer(vkDevice_, stagingVB, nullptr);
-    vkFreeMemory(vkDevice_, stagingVBMem, nullptr);
-    vkDestroyBuffer(vkDevice_, stagingIB, nullptr);
-    vkFreeMemory(vkDevice_, stagingIBMem, nullptr);
+    // 拷贝失败 = 顶点/索引内容未初始化，绘制输出未定义；按 init 失败收场
+    if (!copyBuffer(stagingVB, vertexBuffer_, vbSize) || !copyBuffer(stagingIB, indexBuffer_, ibSize)) {
+        Log::error("createVertexBuffer: copyBuffer failed");
+        cleanupAll();
+        return false;
+    }
+    cleanupStaging();    // 只释放 staging；device-local 缓冲保留
     return true;
 }
 // ================================================================
@@ -1278,19 +1294,38 @@ std::uint32_t VulkanContext::findMemoryType(VkPhysicalDevice physDevice, std::ui
     vkGetPhysicalDeviceMemoryProperties(physDevice, &mp);
     for (std::uint32_t i = 0; i < mp.memoryTypeCount; i++)
         if ((typeFilter & (1u << i)) && (mp.memoryTypes[i].propertyFlags & props) == props) return i;
+    // 无匹配时保留历史回退 0（typeFilter 位有效则 0 通常是合法类型）；告警
+    // 便于定位“分配成功但属性不符/后续绑定失败”的驱动差异
+    Log::warn("findMemoryType: 无匹配内存类型（typeFilter=0x{:x}, props=0x{:x}），回退 0", typeFilter, props);
     return 0;
 }
 bool VulkanContext::createBuffer(VkDevice device, VkPhysicalDevice physDevice, VkDeviceSize size,
                                  VkBufferUsageFlags usage, VkMemoryPropertyFlags props, VkBuffer &buffer,
                                  VkDeviceMemory &memory) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, size, usage, VK_SHARING_MODE_EXCLUSIVE};
-    if (vkCreateBuffer(device, &bi, nullptr, &buffer) != VK_SUCCESS) return false;
+    if (vkCreateBuffer(device, &bi, nullptr, &buffer) != VK_SUCCESS) {
+        Log::error("createBuffer: vkCreateBuffer failed ({} bytes)", static_cast<std::uint64_t>(size));
+        return false;
+    }
     VkMemoryRequirements mr;
     vkGetBufferMemoryRequirements(device, buffer, &mr);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size,
                             findMemoryType(physDevice, mr.memoryTypeBits, props)};
-    if (vkAllocateMemory(device, &ai, nullptr, &memory) != VK_SUCCESS) return false;
-    vkBindBufferMemory(device, buffer, memory, 0);
+    if (vkAllocateMemory(device, &ai, nullptr, &memory) != VK_SUCCESS) {
+        Log::error("createBuffer: vkAllocateMemory failed ({} bytes)", static_cast<std::uint64_t>(mr.size));
+        vkDestroyBuffer(device, buffer, nullptr);
+        buffer = VK_NULL_HANDLE;
+        return false;
+    }
+    // 绑定失败时缓冲无后备内存，后续上传/绘制操作非法句柄——回收后按失败收场
+    if (vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS) {
+        Log::error("createBuffer: vkBindBufferMemory failed");
+        vkDestroyBuffer(device, buffer, nullptr);
+        vkFreeMemory(device, memory, nullptr);
+        buffer = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
+        return false;
+    }
     return true;
 }
 bool VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props,
@@ -1312,17 +1347,37 @@ bool VulkanContext::runOneOff(VkDevice device, VkCommandPool pool, VkQueue queue
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool,
                                    VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
     VkCommandBuffer cmd;
-    if (vkAllocateCommandBuffers(device, &ai, &cmd) != VK_SUCCESS) return false;
+    if (vkAllocateCommandBuffers(device, &ai, &cmd) != VK_SUCCESS) {
+        Log::error("runOneOff: vkAllocateCommandBuffers failed");
+        return false;
+    }
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &bi);
+    if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
+        Log::error("runOneOff: vkBeginCommandBuffer failed");
+        vkFreeCommandBuffers(device, pool, 1, &cmd);
+        return false;
+    }
     record(cmd);
-    vkEndCommandBuffer(cmd);
+    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+        Log::error("runOneOff: vkEndCommandBuffer failed");
+        vkFreeCommandBuffers(device, pool, 1, &cmd);
+        return false;
+    }
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
-    vkQueueWaitIdle(queue);
+    if (vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
+        // 未提交成功 = 命令未执行，可安全释放
+        Log::error("runOneOff: vkQueueSubmit failed");
+        vkFreeCommandBuffers(device, pool, 1, &cmd);
+        return false;
+    }
+    if (vkQueueWaitIdle(queue) != VK_SUCCESS) {
+        // 设备级错误：命令缓冲可能仍在飞（或设备已丢），不释放，随命令池回收
+        Log::error("runOneOff: vkQueueWaitIdle failed");
+        return false;
+    }
     vkFreeCommandBuffers(device, pool, 1, &cmd);
     return true;
 }
@@ -1330,7 +1385,10 @@ VkShaderModule VulkanContext::createShaderModule(VkDevice device, const std::uin
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, size,
                                 reinterpret_cast<const std::uint32_t *>(spv)};
     VkShaderModule mod = VK_NULL_HANDLE;
-    vkCreateShaderModule(device, &ci, nullptr, &mod);
+    if (vkCreateShaderModule(device, &ci, nullptr, &mod) != VK_SUCCESS) {
+        Log::error("createShaderModule: vkCreateShaderModule failed ({} bytes)", static_cast<std::uint64_t>(size));
+        return VK_NULL_HANDLE;
+    }
     return mod;
 }
 // ================================================================
@@ -1359,24 +1417,44 @@ bool VulkanContext::createDepthImage() {
     sImg.tiling = VK_IMAGE_TILING_OPTIMAL;
     sImg.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     sImg.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(vkDevice_, &sImg, nullptr, &canvasDepthImage_) != VK_SUCCESS) return false;
+    auto cleanupDepth = [this] {
+        // 复用画布清理：depth view/image/memory 与 SC 帧缓冲（此阶段尚未建）
+        destroyCanvas();
+    };
+    if (vkCreateImage(vkDevice_, &sImg, nullptr, &canvasDepthImage_) != VK_SUCCESS) {
+        Log::error("createDepthImage: vkCreateImage failed");
+        return false;
+    }
     VkMemoryRequirements smr;
     vkGetImageMemoryRequirements(vkDevice_, canvasDepthImage_, &smr);
     VkMemoryAllocateInfo sAlloc{
         VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, smr.size,
         findMemoryType(vkPhysicalDevice_, smr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    if (vkAllocateMemory(vkDevice_, &sAlloc, nullptr, &canvasDepthMemory_) != VK_SUCCESS) return false;
-    if (vkBindImageMemory(vkDevice_, canvasDepthImage_, canvasDepthMemory_, 0) != VK_SUCCESS) return false;
+    if (vkAllocateMemory(vkDevice_, &sAlloc, nullptr, &canvasDepthMemory_) != VK_SUCCESS) {
+        Log::error("createDepthImage: vkAllocateMemory failed ({} bytes)", static_cast<std::uint64_t>(smr.size));
+        cleanupDepth();
+        return false;
+    }
+    // 绑定失败后续 depth 清屏/描边对非法句柄操作——回收半成品按建 depth 失败收场
+    if (vkBindImageMemory(vkDevice_, canvasDepthImage_, canvasDepthMemory_, 0) != VK_SUCCESS) {
+        Log::error("createDepthImage: vkBindImageMemory failed");
+        cleanupDepth();
+        return false;
+    }
     VkImageViewCreateInfo sView{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     sView.image = canvasDepthImage_;
     sView.viewType = VK_IMAGE_VIEW_TYPE_2D;
     sView.format = depthFormat_;
     sView.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(vkDevice_, &sView, nullptr, &canvasDepthView_) != VK_SUCCESS) return false;
+    if (vkCreateImageView(vkDevice_, &sView, nullptr, &canvasDepthView_) != VK_SUCCESS) {
+        Log::error("createDepthImage: vkCreateImageView failed");
+        cleanupDepth();
+        return false;
+    }
 
     // ── 初始化 Depth Image 布局（UNDEFINED→ATTACHMENT；颜色画布已不存在，
     //    SC 图首用帧由全量兜底重放负责内容）──
-    runOneOff(vkDevice_, commandPool_, vkQueue_, [this](VkCommandBuffer initCb) {
+    if (!runOneOff(vkDevice_, commandPool_, vkQueue_, [this](VkCommandBuffer initCb) {
         VkImageMemoryBarrier depthBar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         depthBar.srcAccessMask = 0;
         depthBar.dstAccessMask =
@@ -1389,7 +1467,11 @@ bool VulkanContext::createDepthImage() {
         vkCmdPipelineBarrier(initCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 0,
                              0, nullptr, 0, nullptr, 1, &depthBar);
-    });
+    })) {
+        Log::error("createDepthImage: 布局初始化命令失败");
+        cleanupDepth();
+        return false;
+    }
     return true;
 }
 // ================================================================

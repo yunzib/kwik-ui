@@ -43,6 +43,19 @@ bool VulkanBackend::initialize(void *native, bool enable3D, int width, int heigh
     Log::info("[startup] vk_context_init = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
 
+    // 初始化失败统一收场：先销毁渲染器（destroy 幂等，使用本对象 device 句柄），
+    // 再关 context。顺序不可反——context 先关会使渲染器析构/销毁拿到悬空 device。
+    auto failInit = [this]() -> bool {
+        backdrop_.destroy();
+        mesh_.destroy();
+        triangle_.destroy();
+        image_.destroy();
+        glyph_.destroy();
+        rect_.destroy();
+        ctx_.shutdown();
+        return false;
+    };
+
     deviceCtx_ = DeviceContext{
         .device = ctx_.device(),
         .physicalDevice = ctx_.physicalDevice(),
@@ -57,29 +70,23 @@ bool VulkanBackend::initialize(void *native, bool enable3D, int width, int heigh
     //    为 plain 变体、无 depth 附件；true 为 depth 变体）──
     if (!rect_.create(ctx_.device(), ctx_.physicalDevice(), ctx_.pipelineCache(), ctx_.activeRenderPass(), ctx_.vertexBuffer(),
                       ctx_.indexBuffer())) {
-        ctx_.shutdown();
-        return false;
+        Log::error("RectRenderer init failed");
+        return failInit();
     }
     if (!glyph_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.commandPool(), ctx_.graphicsQueue(),
                        ctx_.activeRenderPass(), ctx_.vertexBuffer(), ctx_.indexBuffer())) {
-        rect_.destroy();
-        ctx_.shutdown();
-        return false;
+        Log::error("GlyphRenderer init failed");
+        return failInit();
     }
     if (!image_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.activeRenderPass(), ctx_.vertexBuffer(),
                        ctx_.indexBuffer())) {
-        glyph_.destroy();
-        rect_.destroy();
-        ctx_.shutdown();
-        return false;
+        Log::error("ImageRenderer init failed");
+        return failInit();
     }
     if (!triangle_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.activeRenderPass(), ctx_.vertexBuffer(),
                           ctx_.indexBuffer())) {
         Log::error("TriangleRenderer init failed");
-        glyph_.destroy();
-        rect_.destroy();
-        ctx_.shutdown();
-        return false;
+        return failInit();
     }
     // mesh 3D 恒绑 depth 变体 renderPass()；114 起仅 enable3D 窗口创建
     // （非 3D 窗口无 depth 帧缓冲，管线无处可用——不建省资源；drawMesh 侧
@@ -88,12 +95,13 @@ bool VulkanBackend::initialize(void *native, bool enable3D, int width, int heigh
         !mesh_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.renderPass(), ctx_.vertexBuffer(),
                       ctx_.indexBuffer(), image_.descSetLayout())) {
         Log::error("MeshRenderer init failed");
-        glyph_.destroy();
-        rect_.destroy();
-        ctx_.shutdown();
-        return false;
+        return failInit();
     }
-    backdrop_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.activeRenderPass(), ctx_.vertexBuffer(), ctx_.indexBuffer());
+    if (!backdrop_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.activeRenderPass(),
+                          ctx_.vertexBuffer(), ctx_.indexBuffer())) {
+        Log::error("BackdropRenderer init failed");
+        return failInit();
+    }
     Log::info("[startup] pipeline_create = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count());
 
@@ -103,12 +111,17 @@ bool VulkanBackend::initialize(void *native, bool enable3D, int width, int heigh
 }
 
 void VulkanBackend::shutdown() {
+    if (ctx_.device() == VK_NULL_HANDLE) return;    // 幂等：已关闭
     ctx_.setPrePassHook(nullptr);    // 先摘钩子：shutdown 后回调不允许再触碰设备
-    if (ctx_.device() != VK_NULL_HANDLE) vkDeviceWaitIdle(ctx_.device());
+    vkDeviceWaitIdle(ctx_.device());
+    // 全部渲染器先于 context 销毁（destroy 幂等；漏掉的 triangle_/mesh_ 也是
+    // 设备资源持有者，须在 device 关闭前显式释放）
+    backdrop_.destroy();
+    mesh_.destroy();
+    triangle_.destroy();
     image_.destroy();
     glyph_.destroy();
     rect_.destroy();
-    backdrop_.destroy();
     ctx_.shutdown();
 }
 
