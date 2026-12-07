@@ -13,6 +13,7 @@
 #include <windows.h>
 // C 库函数全局名（std 模块不导出 C 函数 using 声明）；string.h 无 C++ 包装，直通纯 C
 #include <string.h>
+#include <stdlib.h>
 
 #include "kwik/platform/window_win32.h"
 
@@ -27,6 +28,20 @@ static std::map<HWND, PlatformWindowWin32 *> g_windowMap;
 
 // 模态循环精简泵定时器 ID（WM_TIMER 过滤用；文件局部常量避免污染公共面）
 static constexpr UINT_PTR kModalPumpTimerId_ = 2;
+
+// [测试专用] golden image 固定渲染比例 begin
+// S₀ 默认随显示器工作区变化（基线图跨机不可比）；KWIK_FORCE_SCALE=1 时
+// Create/GetSize/CurrentS0 统一按该系数换算，保证离屏基线可复现。
+static float ForcedS0() {
+    static const float forced = [] {
+        const char *s = ::getenv("KWIK_FORCE_SCALE");
+        if (!s || !*s) return 0.0f;
+        float v = static_cast<float>(::atof(s));
+        return v > 0.0f ? v : 0.0f;
+    }();
+    return forced;
+}
+// [测试专用] golden image 固定渲染比例 end
 
 // ============================================================================
 // 构造与析构
@@ -71,6 +86,7 @@ bool PlatformWindowWin32::Create(const std::string &title, int width, int height
     float s0w = (float)availW / kBaselineScreenW;
     float s0h = (float)availH / kBaselineScreenH;
     float S0 = s0w < s0h ? s0w : s0h;
+    if (float forced = ForcedS0(); forced > 0.0f) S0 = forced;    // [测试专用] golden image 定尺
 
     int scaledW = (int)(width * S0);
     int scaledH = (int)(height * S0);
@@ -239,6 +255,7 @@ void PlatformWindowWin32::GetSize(int *width, int *height) const {
         float sh = float(mi.rcWork.bottom - mi.rcWork.top) / kBaselineScreenH;
         s = sw < sh ? sw : sh;
     }
+    if (float forced = ForcedS0(); forced > 0.0f) s = forced;    // [测试专用] golden image 定尺
     int w = width_ / s, h = height_ / s;    // 静态截断即可：物理客户区本为整数 px，S₀ 误差 <1px 无感
     if (width) *width = w < 1 ? 1 : w;
     if (height) *height = h < 1 ? 1 : h;
@@ -431,6 +448,7 @@ bool PlatformWindowWin32::ApplyIconHandles(HICON big, HICON small) {
 
 // 当前显示器 S₀（工作区 ÷ 基准屏；与 GetSize 的逻辑/物理换算同源）
 float PlatformWindowWin32::CurrentS0() const {
+    if (float forced = ForcedS0(); forced > 0.0f) return forced;    // [测试专用] golden image 定尺
     HMONITOR hMon = hwnd_ ? MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST) : nullptr;
     MONITORINFO mi{sizeof(mi)};
     if (hMon && GetMonitorInfoW(hMon, &mi)) {

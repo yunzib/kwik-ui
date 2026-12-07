@@ -809,6 +809,12 @@ float KwikRuntime::renderScale() {
     // dp/vp，布局空间 dp/vp，渲染 ×S₀ 落物理 buffer，全链闭环
     return window_.GetDpiScale();
 #endif
+    // [测试专用] golden image：KWIK_FORCE_SCALE 固定渲染比例（与窗口侧
+    // S₀ 覆盖同源），保证离屏基线跨机可比；生产未设置时行为不变
+    if (const char *forced = std::getenv("KWIK_FORCE_SCALE")) {
+        float s = std::strtof(forced, nullptr);
+        if (s > 0.0f) return s;
+    }
     // px=逻辑像素：S 为窗口所在屏固有系数（工作区÷基准屏）
     int waW = 0, waH = 0;
     window_.GetScreenWorkArea(&waW, &waH);

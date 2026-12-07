@@ -137,6 +137,14 @@ public:
      *         合法窗口（pass 内不可录 transfer）。置空清除。 */
     void setPrePassHook(std::function<void(VkCommandBuffer)> hook) { prePassHook_ = std::move(hook); }
 
+    // ── [测试专用] golden image 回读 begin ──
+    /** @brief 非空时，每个实际渲染帧末把当前 swapchain 图回读并写为 P6 PPM
+     *  （RGB24），路径每次覆盖。回读在该帧 submit 后同步等待 fence，仅冒烟/
+     *  回归进程开启；空串关闭。仅支持 R8G8B8A8_UNORM swapchain（其余格式
+     *  跳过并告警）。生产路径零开销：未设置路径时不录任何命令。 */
+    void setCapturePath(std::string path) { capturePath_ = std::move(path); }
+    // ── [测试专用] golden image 回读 end ──
+
     /** @brief 宿主内存导入是否可用（扩展受支持且未被 KWIK_VK_NO_HOST_IMPORT=1 禁用） */
     bool hostImportEnabled() const { return getHostPointerProps_ != nullptr; }
     /** @brief vkGetMemoryHostPointerPropertiesEXT（未启用为空） */
@@ -243,6 +251,21 @@ private:
     std::vector<Rect> accumulatedDirtyRects_;             // per-SC-image 伤害历史（陈旧区地图 H_i，物理域）
     std::vector<Rect> accumulatedDamageLogical_;          // 同上逻辑域（回放剔除带用，与清单 bounds 同系）
     std::vector<VkImageLayout> swapchainImageLayouts_;    // per-SC-image layout 追踪
+
+    // ── [测试专用] golden image 回读 begin ──
+    std::string capturePath_;                    ///< 空 = 关闭；非空 = 每帧末回读写此路径
+    bool captureRecorded_ = false;               ///< 本帧命令缓冲已录回读拷贝（present 后落盘）
+    VkBuffer captureBuffer_ = VK_NULL_HANDLE;    ///< host-visible 回读缓冲（按需增长，shutdown 释放）
+    VkDeviceMemory captureBufferMemory_ = VK_NULL_HANDLE;
+    VkDeviceSize captureBufferBytes_ = 0;
+
+    /** @brief endFrame 内录回读命令（PRESENT→TRANSFER_SRC→copy→PRESENT，
+     *  布局往返后 present 语义不变；仅 capturePath_ 非空时调用 */
+    void recordCapture(VkCommandBuffer cb);
+    /** @brief present 后等待本帧完成并把 captureBuffer_ 写为 PPM；返回是否成功 */
+    bool writeCapture();
+    void destroyCaptureBuffer();
+    // ── [测试专用] golden image 回读 end ──
 
     /** @brief 结转伤害账本并返回本帧可画域 U 双域版本（伤害∪H_i，像素对齐、裁剪到屏内）
      *  其余图并入本帧伤害；当前图不清账（present 成功后清，重试幂等）。

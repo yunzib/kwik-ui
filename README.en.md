@@ -274,7 +274,7 @@ MinSizeRel; `CMAKE_BUILD_TYPE` is FORCE-bound to it).
 ```
 cmake -B build-cxx17 -G Ninja -DKWIK_BUILD_STD=cxx17   # consumes the packages_gen17/ snapshot
 cmake --build build-cxx17 -j
-ctest --test-dir build-cxx17                            # 5/5 (same gate as cxx26)
+ctest --test-dir build-cxx17                            # 6/6 (incl. golden; same gate as cxx26)
 ```
 Configure-time snapshot freshness check runs by default (drift → FATAL with a hint
 to run `python scripts/kwik_sync17.py`); consumer projects may set

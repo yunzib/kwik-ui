@@ -193,6 +193,22 @@ if(NOT ANDROID)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
 endif()
 
+# golden image 回归（任务 122）：与主线同一脚本/基线，锁 cxx17 快照渲染面。
+# 需 Vulkan + 桌面会话（Linux 需 wayland 合成器）；ctest -L golden 单独跑。
+option(KWIK_GOLDEN_TESTS "Register golden image regression (needs Vulkan + window system)" ON)
+if(KWIK_GOLDEN_TESTS AND TARGET example)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME golden_images
+                 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tools/golden.py
+                         --exe $<TARGET_FILE:example>)
+        set_tests_properties(golden_images PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/test"
+            LABELS golden
+            TIMEOUT 1800)
+    endif()
+endif()
+
 add_executable(kwik_unit_tests "${KWIK_GEN17}/test/unit/core_tests.cpp")
 target_link_libraries(kwik_unit_tests PRIVATE kwik_element kwik_core kwik_event kwik17_gen_deps)
 add_test(NAME core_tests COMMAND kwik_unit_tests)

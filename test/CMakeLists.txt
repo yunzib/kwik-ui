@@ -132,6 +132,23 @@ if(KWIK_BUILD_EXAMPLES)
     # ctest 默认工作目录是 build/test（无该资源），从源根跑才与手工验证一致
     add_test(NAME js_tests COMMAND kwik_js_tests WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 
+    # golden image 回归（任务 122）：example 隐藏窗 + Vulkan 回读 → 与
+    # test/golden/*.png 基线比像素。需要桌面会话/Vulkan（Linux 需 wayland
+    # 合成器，CI 用 weston headless + lavapipe）；用 ctest -L golden 单独跑。
+    option(KWIK_GOLDEN_TESTS "Register golden image regression (needs Vulkan + window system)" ON)
+    if(KWIK_GOLDEN_TESTS AND KWIK_RENDER_VULKAN)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME golden_images
+                     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tools/golden.py
+                             --exe $<TARGET_FILE:example>)
+            set_tests_properties(golden_images PROPERTIES
+                WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+                LABELS golden
+                TIMEOUT 1800)
+        endif()
+    endif()
+
     # shaper_probe — 诊断探针（不入测试集）：TextShaper 对 \n / \r\n 塑形实况
     add_executable(shaper_probe unit/shaper_probe.cpp)
     target_link_libraries(shaper_probe PRIVATE kwik_render kwik_core)

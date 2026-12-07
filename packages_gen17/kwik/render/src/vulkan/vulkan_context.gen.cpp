@@ -86,6 +86,8 @@ void VulkanContext::shutdown() {
         vkDestroyPipelineCache(vkDevice_, pipelineCache_, nullptr);
         pipelineCache_ = VK_NULL_HANDLE;
     }
+    // [测试专用] golden image：回读缓冲（未开启时恒空）
+    destroyCaptureBuffer();
 
     cleanupSwapchain();
     if (vkSurface_ != VK_NULL_HANDLE) vkDestroySurfaceKHR(vkInstance_, vkSurface_, nullptr);
@@ -194,6 +196,16 @@ bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int
     }
     Log::info("[startup] ctx.createSyncObjects = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t9).count());
+
+    // ── [测试专用] golden image begin ──
+    // env 开启逐帧回读（test/tools/golden.py 注入）。写成 env 而非公开 API
+    // 调用点，是为了让 example 在两个构建线（cxx26/cxx17 快照）零改动即可
+    // 出图；生产运行无此 env 时零开销。
+    if (const char *capture = std::getenv("KWIK_CAPTURE"); capture && *capture) {
+        capturePath_ = capture;
+        Log::info("[capture] golden image readback -> {}", capturePath_);
+    }
+    // ── [测试专用] golden image end ──
     return true;
 }
 // ================================================================
@@ -729,6 +741,11 @@ void VulkanContext::endFrame() {
     // pass finalLayout 已把颜色附件转到 PRESENT_SRC——记账供下帧 beginFrame
     // 的布局就位 barrier（PRESENT→COLOR）与首用判定（UNDEFINED）使用
     swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    // ── [测试专用] golden image begin ──
+    // 布局往返（PRESENT→TRANSFER_SRC→copy→PRESENT）录在同帧命令缓冲尾部；
+    // present 语义不变，未开启时零命令、零开销
+    if (!capturePath_.empty()) recordCapture(commandBuffers_[frameIndex_]);
+    // ── [测试专用] golden image end ──
     vkEndCommandBuffer(commandBuffers_[frameIndex_]);
 }
 
@@ -789,6 +806,25 @@ bool VulkanContext::present() {
     // present 侧 SUBOPTIMAL 同样安排下一帧重建（帧已正常呈现，仅是被拉伸）
     if (presentResult == VK_SUBOPTIMAL_KHR) { suboptimalPending_ = true; }
 
+    // ── [测试专用] golden image begin ──
+    // 等本帧命令（含回读 COPY）完成后再映射缓冲落盘。submit 失败时没有
+    // 有效像素（recovery 是空提交），丢弃本次回读。
+    if (captureRecorded_) {
+        if (submitResult == VK_SUCCESS) {
+            VkResult wait = vkWaitForFences(vkDevice_, 1, &inFlightFences_[frameIndex_], VK_TRUE,
+                                            std::numeric_limits<std::uint64_t>::max());
+            if (wait == VK_SUCCESS)
+                writeCapture();
+            else {
+                Log::error("[capture] vkWaitForFences failed: {}", static_cast<int>(wait));
+                captureRecorded_ = false;
+            }
+        } else {
+            captureRecorded_ = false;
+        }
+    }
+    // ── [测试专用] golden image end ──
+
     frameIndex_ = (frameIndex_ + 1) % MAX_FRAMES_IN_FLIGHT;
     const bool ok = presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR;
     if (ok) {
@@ -800,6 +836,131 @@ bool VulkanContext::present() {
     }
     return ok;
 }
+
+// ======================================================================
+// [测试专用] golden image 回读 begin
+//   仅 test/tools/golden.py 注入 KWIK_CAPTURE 时启用；生产路径零开销。
+//   未开启（capturePath_ 为空）时 endFrame/present 均不进入本段。
+// ======================================================================
+void VulkanContext::recordCapture(VkCommandBuffer cb) {
+    // 回读按 RGBA8 直出；其他 swapchain 格式（少见）直接关闭，避免写出
+    // 通道错位的“假基线”。告警一次后清空路径。
+    if (swapchainFormat_ != VK_FORMAT_R8G8B8A8_UNORM) {
+        Log::error("[capture] 仅支持 R8G8B8A8_UNORM swapchain（当前 {}），已关闭回读",
+                   static_cast<int>(swapchainFormat_));
+        capturePath_.clear();
+        return;
+    }
+    const VkDeviceSize need =
+        static_cast<VkDeviceSize>(swapchainExtent_.width) * swapchainExtent_.height * 4;
+    if (need == 0) return;
+    if (captureBuffer_ == VK_NULL_HANDLE || captureBufferBytes_ < need) {
+        destroyCaptureBuffer();
+        if (!createBuffer(need, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          captureBuffer_, captureBufferMemory_)) {
+            Log::error("[capture] 回读缓冲分配失败（{} bytes），已关闭回读", static_cast<std::uint64_t>(need));
+            capturePath_.clear();
+            return;
+        }
+        captureBufferBytes_ = need;
+    }
+
+    // PRESENT_SRC → TRANSFER_SRC（copy 源合法布局；pass finalLayout 已到 PRESENT）
+    VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    toSrc.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toSrc.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toSrc.srcQueueFamilyIndex = toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.image = swapchainImages_[currentImageIndex_];
+    toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
+                         nullptr, 0, nullptr, 1, &toSrc);
+
+    VkBufferImageCopy region{};
+    region.bufferOffset = 0;
+    region.bufferRowLength = 0;        // 紧凑行距 = extent.width
+    region.bufferImageHeight = 0;
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageOffset = {0, 0, 0};
+    region.imageExtent = {swapchainExtent_.width, swapchainExtent_.height, 1};
+    vkCmdCopyImageToBuffer(cb, swapchainImages_[currentImageIndex_], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           captureBuffer_, 1, &region);
+
+    // TRANSFER_SRC → PRESENT_SRC：present 要求呈现布局，且下帧 beginFrame
+    // 的布局记账必须与实际一致
+    VkImageMemoryBarrier toPresent{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    toPresent.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toPresent.dstAccessMask = 0;
+    toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    toPresent.srcQueueFamilyIndex = toPresent.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toPresent.image = swapchainImages_[currentImageIndex_];
+    toPresent.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &toPresent);
+    swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    captureRecorded_ = true;
+}
+
+bool VulkanContext::writeCapture() {
+    captureRecorded_ = false;
+    if (captureBuffer_ == VK_NULL_HANDLE || captureBufferBytes_ == 0 || capturePath_.empty()) return false;
+
+    void *map = nullptr;
+    if (vkMapMemory(vkDevice_, captureBufferMemory_, 0, captureBufferBytes_, 0, &map) != VK_SUCCESS) {
+        Log::error("[capture] vkMapMemory failed（{} bytes）", static_cast<std::uint64_t>(captureBufferBytes_));
+        return false;
+    }
+
+    const std::uint32_t w = swapchainExtent_.width, h = swapchainExtent_.height;
+    std::ofstream out(capturePath_, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        Log::error("[capture] 无法写入 {}", capturePath_);
+        vkUnmapMemory(vkDevice_, captureBufferMemory_);
+        return false;
+    }
+    out << "P6\n" << w << " " << h << "\n255\n";
+    const auto *src = static_cast<const std::uint8_t *>(map);
+    std::vector<std::uint8_t> row(static_cast<std::size_t>(w) * 3);
+    for (std::uint32_t y = 0; y < h; ++y) {
+        const std::uint8_t *p = src + static_cast<std::size_t>(y) * w * 4;
+        for (std::uint32_t x = 0; x < w; ++x) {
+            row[x * 3 + 0] = p[x * 4 + 0];
+            row[x * 3 + 1] = p[x * 4 + 1];
+            row[x * 3 + 2] = p[x * 4 + 2];
+        }
+        out.write(reinterpret_cast<const char *>(row.data()), static_cast<std::streamsize>(row.size()));
+    }
+    const bool ok = out.good();
+    out.close();
+    vkUnmapMemory(vkDevice_, captureBufferMemory_);
+    if (!ok) {
+        Log::error("[capture] 写文件失败 {}", capturePath_);
+        return false;
+    }
+    Log::info("[capture] {} ({}x{})", capturePath_, w, h);
+    return true;
+}
+
+void VulkanContext::destroyCaptureBuffer() {
+    if (captureBuffer_ != VK_NULL_HANDLE) {
+        vkDestroyBuffer(vkDevice_, captureBuffer_, nullptr);
+        captureBuffer_ = VK_NULL_HANDLE;
+    }
+    if (captureBufferMemory_ != VK_NULL_HANDLE) {
+        vkFreeMemory(vkDevice_, captureBufferMemory_, nullptr);
+        captureBufferMemory_ = VK_NULL_HANDLE;
+    }
+    captureBufferBytes_ = 0;
+    captureRecorded_ = false;
+}
+// ======================================================================
+// [测试专用] golden image 回读 end
+// ======================================================================
+
 // ======================================================================
 // 交换链
 // ======================================================================

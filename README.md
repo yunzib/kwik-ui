@@ -276,7 +276,7 @@ cmake --build build-release -j      # 构建 Release
 ```
 cmake -B build-cxx17 -G Ninja -DKWIK_BUILD_STD=cxx17   # 消费 packages_gen17/ 入仓快照
 cmake --build build-cxx17 -j
-ctest --test-dir build-cxx17                            # 5/5（与 cxx26 同口径）
+ctest --test-dir build-cxx17                            # 6/6（含 golden；与 cxx26 同口径）
 ```
 配置期默认执行快照新鲜度校验（漂移即 FATAL 并提示 `python scripts/kwik_sync17.py`）；
 独立消费侧可 `KWIK_CXX17_VERIFY=OFF` 关闭。改动 `packages/` 后同步快照：
