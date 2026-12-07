@@ -298,9 +298,19 @@ void Image::onDraw(Graphics &graphics) {
     }
     if (!loaded_) return;
     // 兜底延迟上传 (若 preloadImageTextures 未覆盖)；17 号：上传失败复位后
-    // 由 textureId_==0 同一入口重试（源像素于确认落地前保留）
-    if (textureId_ == 0) uploadTexture();
-    else confirmUpload();    // 异步上传回执：落地释放像素；失败重试或弃传
+    // 由 textureId_==0 同一入口重试（源像素于确认落地前保留）。
+    // 驻留预算淘汰后：落地时源像素已释放，按 props 重新解码再入队。
+    if (textureId_ == 0) {
+        if (reloadOnEvict_) {
+            reloadOnEvict_ = false;
+            if (pixels_.empty()) loadImage();
+        }
+        uploadTexture();
+    } else {
+        auto *backend = static_cast<RenderBackend *>(treeService(View::kSvcRenderBackend));
+        TextureManager::instance().touchTexture(backend, textureId_);    // LRU 时钟
+        confirmUpload();    // 异步上传回执：落地释放像素；失败重试或弃传
+    }
     if (textureId_ == 0) return;
     float opacity = imageProps_.imageOpacity * props.opacity;
     // 20 号：fit 语义落地——按模式求解目标矩形 + 源 UV 窗口；None 允许
@@ -367,12 +377,11 @@ Image::~Image() {
 // ============================================================================
 void Image::uploadTexture() {
     if (textureId_ != 0 || pixels_.empty()) return;
+    auto *backend = static_cast<RenderBackend *>(treeService(View::kSvcRenderBackend));
     textureId_ = TextureManager::instance().createTexture(
-        static_cast<RenderBackend *>(treeService(View::kSvcRenderBackend)),
-        pixels_.data(), static_cast<std::uint32_t>(decodedWidth_),
-                                                          static_cast<std::uint32_t>(decodedHeight_));
+        backend, pixels_.data(), static_cast<std::uint32_t>(decodedWidth_),
+        static_cast<std::uint32_t>(decodedHeight_), TextureOwner{this, &Image::onTextureEvicted});
     if (textureId_ == 0) {
-        auto *backend = static_cast<RenderBackend *>(treeService(View::kSvcRenderBackend));
         if (!backend) return;    // 服务槽未接线（早于 runtime 接线的首帧）——留待后续帧重试
         // 同步拒收：未注册域 / 尺寸非法——重试无意义，弃传报错（并批② 出口）
         failUpload("texture creation rejected (backend domain or invalid size)");
@@ -390,15 +399,18 @@ void Image::uploadTexture() {
 // ============================================================================
 void Image::confirmUpload() {
     if (textureId_ == 0 || uploadConfirmed_) return;
-    auto st = TextureManager::instance().pollTextureResult(
-        static_cast<RenderBackend *>(treeService(View::kSvcRenderBackend)), textureId_);
+    auto *backend = static_cast<RenderBackend *>(treeService(View::kSvcRenderBackend));
+    auto st = TextureManager::instance().pollTextureResult(backend, textureId_);
     switch (st) {
     case RenderBackend::TextureUploadStatus::Landed:
         uploadConfirmed_ = true;
+        TextureManager::instance().markTextureReady(backend, textureId_);
         pixels_.clear();
         pixels_.shrink_to_fit();
         break;
     case RenderBackend::TextureUploadStatus::Failed:
+        // 失败 id 未落地 GPU 资源：只清记账，不走后端延迟释放
+        TextureManager::instance().discardTexture(backend, textureId_);
         textureId_ = 0;
         if (++uploadRetries_ > kMaxUploadRetries) {
             failUpload("GPU texture upload failed after retries");
@@ -419,4 +431,24 @@ void Image::failUpload(const std::string &msg) {
     if (handlers.onError) handlers.onError(msg);
     pixels_.clear();
     pixels_.shrink_to_fit();
+}
+
+// ============================================================================
+// onTextureEvicted / handleTextureEvicted — 驻留预算淘汰回调
+//
+// TextureManager 在 UI 线程同步回调：只复位句柄并标脏，不在回调内做磁盘
+// 解码/重传（可能正处在另一节点的录制绘制中）。下一次 onDraw 见
+// reloadOnEvict_ 才按 props 重新解码，随后走既有上传回执链路。
+// ============================================================================
+void Image::onTextureEvicted(void *ctx, std::uint32_t id) {
+    static_cast<Image *>(ctx)->handleTextureEvicted(id);
+}
+
+void Image::handleTextureEvicted(std::uint32_t id) {
+    if (textureId_ != id) return;    // 过期回调（换纹后的旧 id）
+    textureId_ = 0;
+    uploadConfirmed_ = false;
+    uploadRetries_ = 0;
+    reloadOnEvict_ = true;
+    markDirty();    // 含祖先子树脏冒泡：缓存清单中的旧纹理引用须重编
 }

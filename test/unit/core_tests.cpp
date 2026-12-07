@@ -412,6 +412,73 @@ static void test_texture_manager_domain_isolation() {
     CHECK(backendC.destroyed.empty());
 }
 
+// ── 行为锁: TextureManager 驻留预算 / LRU 淘汰 / 记账闭环 ──
+// 预算超限时只淘汰“已落地 + 注册 onEvict”的最旧纹理；刚触碰的保留，
+// 未落地/无 owner 的只记账不误杀；淘汰走 backend 延迟释放通道。
+namespace {
+struct EvictSpy {
+    int calls = 0;
+    std::uint32_t id = 0;
+};
+void countEvict(void *ctx, std::uint32_t id) {
+    auto *s = static_cast<EvictSpy *>(ctx);
+    ++s->calls;
+    s->id = id;
+}
+}    // namespace
+
+static void test_texture_manager_budget_eviction() {
+    auto &mgr = TextureManager::instance();
+    const auto savedBudget = mgr.budgetBytes();
+    const auto savedGrace = mgr.evictionGraceMs();
+    mgr.setBudgetBytes(800);
+    mgr.setEvictionGraceMs(0);
+
+    CountingBackend be;
+    mgr.registerBackend(&be);
+    std::uint8_t px[400] = {};
+    EvictSpy spyA, spyB;
+
+    // A/B 各 10×10（400B）；B 触碰后 LRU 最旧为 A
+    std::uint32_t a = mgr.createTexture(&be, px, 10, 10, TextureOwner{&spyA, countEvict});
+    mgr.markTextureReady(&be, a);
+    std::uint32_t b = mgr.createTexture(&be, px, 10, 10, TextureOwner{&spyB, countEvict});
+    mgr.markTextureReady(&be, b);
+    mgr.touchTexture(&be, b);
+
+    // C（未落地）把域推到 1200B > 800：只淘汰 A（B 刚触碰，C 未落地）
+    std::uint32_t c = mgr.createTexture(&be, px, 10, 10, TextureOwner{&spyB, countEvict});
+    CHECK(c != 0);
+    CHECK(be.destroyed == std::vector<std::uint32_t>{a});
+    CHECK(spyA.calls == 1 && spyA.id == a);
+    CHECK(spyB.calls == 0);
+    auto st = mgr.stats(&be);
+    CHECK(st.textures == 2);    // b + c
+    CHECK(st.bytes == 800);     // b 400 + c 400
+    CHECK(st.evictions == 1);
+
+    // 落地 C 后不超预算；销毁 B 只落账一次，不再二次入队
+    mgr.markTextureReady(&be, c);
+    mgr.destroyTexture(&be, b);
+    CHECK(be.destroyed.size() == 2 && be.destroyed[1] == b);
+    st = mgr.stats(&be);
+    CHECK(st.textures == 1 && st.bytes == 400);
+
+    // 无 owner 的纹理只记账不回收：预算压到 1B 也不淘汰
+    CountingBackend be2;
+    mgr.registerBackend(&be2);
+    mgr.setBudgetBytes(1);
+    CHECK(mgr.createTexture(&be2, px, 10, 10) != 0);
+    CHECK(mgr.createTexture(&be2, px, 10, 10) != 0);
+    CHECK(be2.destroyed.empty());
+    CHECK(mgr.stats(&be2).bytes == 800);
+    mgr.destroyBackend(&be2);
+
+    mgr.setBudgetBytes(savedBudget);
+    mgr.setEvictionGraceMs(savedGrace);
+    mgr.destroyBackend(&be);
+}
+
 // ── 行为锁: 图像异步上传回执闭环（17 号）──
 // 修复前：入队即释放源像素 + 渲染线程上传失败 id 不入 textures_（对上层
 // 不可见）→ textureId_ 非零永不再试，永久白块；换 src 只换 pixels_ 不动
@@ -550,6 +617,60 @@ static void test_image_upload_receipt_loop() {
     CHECK(be.created.size() == 7);
 
     // 收尾摘键，防域残留影响后续测试
+    mgr.destroyBackend(&be);
+}
+
+// ── 行为锁: 纹理预算淘汰后 Image 重新解码/上传 ──
+static void test_image_texture_budget_eviction() {
+    auto &mgr = TextureManager::instance();
+    const auto savedBudget = mgr.budgetBytes();
+    const auto savedGrace = mgr.evictionGraceMs();
+    mgr.setEvictionGraceMs(0);
+    mgr.setBudgetBytes(1u << 20);    // 先给足，随后压低触发淘汰
+
+    CountingBackend be;
+    mgr.registerBackend(&be);
+    ImageProps ip;
+    ip.source = ImageSource::Buffer;
+    ip.bufferWidth = 2;
+    ip.bufferHeight = 2;
+    ip.data.assign(2 * 2 * 4, 100);
+    Image img{ViewProps{}, std::move(ip)};
+    img.setTreeService(View::kSvcRenderBackend, &be);
+    img.props.width = 2.0f;
+    img.props.height = 2.0f;
+    img.layout({0, 0, 50, 50});
+
+    Graphics g;
+    auto frame = [&]() {
+        img.markAllDirty();
+        g.beginFrame();
+        img.draw(g);
+        g.endFrame();
+    };
+
+    frame();    // 入队（在途）
+    CHECK(be.created.size() == 1);
+    frame();    // 回执落地 → 记账 ready + 释放源像素
+    CHECK(img.pixelsEmpty());
+    const std::uint32_t firstId = be.created[0];
+
+    // 压低预算并新建 40×40（6400B）无主纹理：最旧的 Image 纹理被淘汰
+    mgr.setBudgetBytes(8);
+    std::uint8_t px[40 * 40 * 4] = {};
+    CHECK(mgr.createTexture(&be, px, 40, 40) != 0);
+    CHECK(be.destroyed.size() == 1 && be.destroyed[0] == firstId);
+
+    // 下一次绘制：按 Buffer 源重新解码并重传（新 id，不是被淘汰的旧 id）
+    frame();
+    CHECK(be.created.size() == 3);
+    CHECK(be.created.back() != firstId);
+    CHECK(!img.pixelsEmpty());    // 新 id 在途，源像素保留至落地
+    frame();                      // 落地 → 释放源像素
+    CHECK(img.pixelsEmpty());
+
+    mgr.setBudgetBytes(savedBudget);
+    mgr.setEvictionGraceMs(savedGrace);
     mgr.destroyBackend(&be);
 }
 
@@ -4640,6 +4761,7 @@ int main() {
     test_focus_process_append();
     test_xy_writer_sets_explicit_flag();
     test_texture_manager_domain_isolation();
+    test_texture_manager_budget_eviction();
     test_text_cache_unfittable_glyph_no_storm();
     test_animation_frame_and_shadow_write();
     test_b2_width_pct_and_aliases();
@@ -4674,6 +4796,7 @@ int main() {
     test_4b_list_hittest_and_boundary();
     test_4b_playlist_scroll_to_end();
     test_image_upload_receipt_loop();
+    test_image_texture_budget_eviction();
     test_image_fit_resolution();
     test_damage_overflow_children();
     test_input_latency_stamp();
