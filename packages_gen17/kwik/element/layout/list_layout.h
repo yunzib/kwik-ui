@@ -48,6 +48,9 @@ public:
     // ─── 滚轮/触摸滚动入口（返回是否完整消费——到边界由祖先链继续） ─────
     bool applyScroll(float dx, float dy) override;
 
+    // ─── 拖拽交递入口：内层越界剩余量交给本容器（只吃本轴界内可走段） ─────
+    Point dragScrollBy(float dx, float dy) override;
+
     // ─── 子孙坐标域补偿：本容器滚动时，叶子组件把 global 换算到未滚动 frame 域用 ─────
     Point scrollCompensation() const override { return scrollOffset; }
 

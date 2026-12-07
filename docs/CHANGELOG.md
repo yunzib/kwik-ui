@@ -1,5 +1,29 @@
 # 更新日志
 
+# 0.6.4 — 2026-12-07
+### 新增（嵌套滚动）
+- **跨容器拖拽交递 + 惯性接力**：内层可滚容器到边界后，剩余拖拽位移
+  即时沿祖先链交递（`EventTarget::dragScrollBy`），祖先逐级只吃本轴
+  界内可走段；松手时按“最后消费的轴”把指针速度交给对应祖先
+  （`flingScrollBy`），内层落点已到边界不再本地 fling。速度不额外
+  衰减，由外层 fling 摩擦统一收敛；反向拖回内层自动收回惯性归属。
+  PanEnd 仍归手势起始目标，祖先只接收速度。ScrollView/Table 支持
+  惯性接力，ListLayout/LazyList 作为祖先消费位移。
+- **后代手势停祖先物理**：`EventTarget::stopScrollAnimation`，内层
+  PanBegin 沿父链停掉祖先 fling/回弹，避免拖拽与旧惯性同时写偏移；
+  跨帧保存的交递目标过 L4 存活表校验。
+### 修复
+- **LazyList 滚动后内容空白**：LazyList 未覆写 `bakesChildrenDraw()`，
+  子行经 `drawForced` 烘焙后，下一帧“仅重建子树引用”分支会清掉行内
+  Text/子视图引用，而 `iterateChildren` 又跳过 `drawnElsewhere_` 行
+  → 行背景在、内容永久消失。补覆写为 true，并让 `LazyListRow::onDraw`
+  用 `markSubtreeDirtyNoBubble()` 标记子树，避免编码期把脏标记冒泡回
+  列表导致逐帧全量重编。
+- **docs 示例切页保留上一页滚动位置**：内容区 ScrollView 被 reconcile
+  原位复用，`scrollOffset_` 不随页面内容替换归零。为内容区加
+  `id: 'docs-content'`，`navTo` 换页前 `setProp(..., 'scrollY', '0')`，
+  新页从顶部开始（左侧导航滚动位置不变）。
+
 # 0.6.3 — 2026-12-07
 ### 新增（测试门禁）
 - **render golden image 回归**：`VulkanContext` 支持 swapchain 逐帧回读

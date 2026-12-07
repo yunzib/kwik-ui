@@ -416,7 +416,10 @@ bool Table::onEvent(const DispatchEvent &event) {
         if (maxScrollY() <= 0.5f) return View::onEvent(event);
         // 内容拖拽平移开始：打断物理动画，原始偏移累加器从当前显示值起步
         dragging_ = true;
+        handoffTargetY_ = nullptr;    // 新手势：交递归属复位
         physY_.stop();
+        // 后代手势接管：停掉祖先惯性/回弹，避免外容器在本手势期间继续写偏移
+        for (EventTarget *v = parent(); v; v = v->parent()) v->stopScrollAnimation();
         dragRawY_ = scrollY_;
         dragLastPanY_ = event.panDy;    // 契约：Begin 恒 0
         dragLastT_ = event.timestamp;
@@ -447,10 +450,27 @@ bool Table::onEvent(const DispatchEvent &event) {
             dragLastPanY_ = event.panDy;
             dragLastT_ = event.timestamp;
 
-            // 指针下移 → 内容上滚（偏移增大）
-            dragRawY_ -= delta;
+            // 指针下移 → 内容下移（偏移减小）；界内段先由本表消费，
+            // 越界剩余即时交递祖先可滚容器，无人接的尾部才走橡皮筋
+            const float maxY = maxScrollY();
+            const float want = -delta;
+            const float used = ScrollPhysics::consumeDragDelta(dragRawY_, want, maxY);
+            dragRawY_ += used;
+            float rem = want - used;
+            // 自吞 → 惯性归本表；越界交递后才改归最后消费的祖先
+            if (used != 0.0f) handoffTargetY_ = nullptr;
+            if (rem != 0.0f) {
+                EventTarget *consumerY = nullptr;
+                const Point handed = handoffDragScroll(0.0f, rem, nullptr, &consumerY);
+                if (handed.y != 0.0f) {
+                    handoffTargetY_ = consumerY;
+                    rem -= handed.y;
+                } else {
+                    handoffTargetY_ = nullptr;    // 无人接：尾部归本表橡皮筋
+                }
+            }
+            dragRawY_ += rem;
             float shown = dragRawY_;
-            float maxY = maxScrollY();
             if (shown < 0) {
                 shown = -ScrollPhysics::rubberBandDelta(-shown, bodyHeight());
             } else if (shown > maxY) {
@@ -493,6 +513,14 @@ void Table::endDragScrolling() {
     if (outOfBounds) {
         // 越界 → 弹簧回收到最近边界（从阻尼后的显示值起步，视觉连续）
         physY_.spring(scrollY_, std::clamp(scrollY_, 0.0f, maxY), 0.0f, maxY, [this](float y) { setScrollYRaw(y); });
+    } else if (handoffTargetY_) {
+        // 本表落点在边界：垂直惯性交给最后消费的祖先，自身不 fling
+        //（树重建可能换掉祖先：跨帧裸指针按 L4 存活表校验）
+        if (TargetLiveness::instance().isAlive(handoffTargetY_)
+            && std::abs(dragVelY_) >= ScrollPhysics::kMinFlingVelocity) {
+            handoffTargetY_->flingScrollBy(0.0f, -dragVelY_);
+        }
+        markAllDirty();    // 拖拽尾帧收口（无本地物理接管）
     } else if (std::abs(dragVelY_) >= ScrollPhysics::kMinFlingVelocity) {
         // 速度达阈值 → 惯性 fling（指针速度方向取反 = 偏移速度方向）
         physY_.fling(-dragVelY_, scrollY_, 0.0f, maxY, [this](float y) { setScrollYRaw(y); });
@@ -513,6 +541,33 @@ bool Table::applyScroll(float dx, float dy) {
     float before = scrollY_;
     setScrollY(scrollY_ + delta);
     return std::abs(scrollY_ - before) >= std::abs(delta) - 0.5f;
+}
+
+// ============================================================================
+// dragScrollBy — 拖拽交递入口（内层越界剩余量交给本表）
+// 只消费界内可走段；接管瞬间停止自身物理动画，避免旧 fling 与拖拽互写。
+// ============================================================================
+Point Table::dragScrollBy(float dx, float dy) {
+    (void)dx;
+    physY_.stop();
+    const float maxY = maxScrollY();
+    const float used = ScrollPhysics::consumeDragDelta(scrollY_, dy, maxY);
+    if (used != 0.0f) setScrollY(scrollY_ + used);
+    return {0.0f, used};
+}
+
+// ============================================================================
+// flingScrollBy — 交递惯性入口（内层松手后把剩余速度交给本表）
+// 速度单位/方向与 ScrollPhysics::fling 一致（正 = 偏移增大），不做额外
+// 衰减：松手瞬间内容速度就是指针速度，摩擦交给 fling 统一收敛。
+// 表格只有垂直轴；无溢出/未达阈值不接管。
+// ============================================================================
+bool Table::flingScrollBy(float vx, float vy) {
+    (void)vx;
+    const float maxY = maxScrollY();
+    if (maxY <= 0.5f || std::abs(vy) < ScrollPhysics::kMinFlingVelocity) return false;
+    physY_.fling(vy, scrollY_, 0.0f, maxY, [this](float y) { setScrollYRaw(y); });
+    return true;
 }
 
 // ============================================================================

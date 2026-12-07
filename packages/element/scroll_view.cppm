@@ -71,6 +71,18 @@ public:
     /// @brief 滚轮/触摸滚动入口（返回是否完整消费——到边界由祖先链继续）
     bool applyScroll(float dx, float dy) override;
 
+    /// @brief 拖拽交递入口：内层越界剩余量交给本容器（只吃界内可走段）
+    Point dragScrollBy(float dx, float dy) override;
+
+    /// @brief 交递惯性入口：内层松手速度交给本容器启动 fling（按可滚轴）
+    bool flingScrollBy(float vx, float vy) override;
+
+    /// @brief 后代手势接管：停止本容器 fling/回弹（避免与拖拽互写偏移）
+    void stopScrollAnimation() override {
+        physX_.stop();
+        physY_.stop();
+    }
+
     /** @brief 滚动到矩形可见（ensureVisible）——横向/纵向按需最小位移
      *
      *  rect 为子节点未滚动坐标系（frame 系）；查找揭示/表单聚焦定位用。
@@ -131,6 +143,8 @@ private:
     // ── 内容拖拽平移 + 滚动物理（F4）──
     ScrollPhysics physX_, physY_;    // 释放后惯性 fling / 越界回弹
     bool contentDragging_ = false;   // 内容拖拽平移中（Pan 手势，子级未消费时接管）
+    EventTarget *handoffTargetX_ = nullptr;    // 最后消费水平剩余量的祖先（null=自身）
+    EventTarget *handoffTargetY_ = nullptr;    // 最后消费垂直剩余量的祖先（null=自身）
     Point dragRaw_{};                // 拖拽期原始偏移累加器（不夹紧；显示值经橡皮筋阻尼）
     Point dragLastPan_{};            // 上次 PanMove 的 pan 累计位移（差分 + 速度采样）
     std::uint64_t dragLastT_ = 0;         // 上次 PanMove 时间戳（ms）

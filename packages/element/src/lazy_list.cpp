@@ -53,8 +53,10 @@ void LazyListRow::onDraw(Graphics &g) {
     if (children.empty()) return;
     // 行内容子树强制脏：drawForced 仅保证行自身录制，内部子节点（Text 等）
     // 绘制仍走 dirty 判断（view.cpp:345）；item 由 itemBuilder 在布局期创建、
-    // 错过树级 markAllDirty → 行重绘前先标脏，子节点才恒被绘制
-    children.front()->markAllDirty();
+    // 错过树级 markAllDirty → 行重绘前先标脏，子节点才恒被绘制。
+    // 用 no-bubble 变体：本行内容就在 LazyList 当前清单内即时重编，冒泡回
+    // LazyList 会让它在编码后仍判脏 → 每帧整表重录。
+    children.front()->markSubtreeDirtyNoBubble();
     children.front()->drawForced(g);    // 行内容恒在 LazyList 的 clip+translate 内录制
 }
 
@@ -400,6 +402,24 @@ bool LazyList::applyScroll(float dx, float dy) {
     // 打折才算完整消费。提前判定会读到 clamp 前的值 → 到边界仍返回 true，
     // 嵌套滚动交祖先的语义对 LazyList 失效（对齐 ScrollView/ListLayout 判定口径）
     return std::abs(cur - before) >= std::abs(delta) - 0.5f;
+}
+
+// ============================================================================
+// dragScrollBy — 拖拽交递入口（内层越界剩余量交给本容器）
+// 单轴容器：只消费本轴；clamp 由 updateWindow 统一收口，扣减后返回实际
+// 消费量（无位移即 0，交递链继续上探）。
+// ============================================================================
+Point LazyList::dragScrollBy(float dx, float dy) {
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+    const float delta = vert ? dy : dx;
+    if (delta == 0.0f) return {0.0f, 0.0f};
+    float &cur = vert ? scrollOffset_.y : scrollOffset_.x;
+    const float before = cur;
+    cur += delta;
+    updateWindow();    // 行窗口 diff + clamp 收口
+    const float used = cur - before;
+    if (used != 0.0f) markDirty();
+    return vert ? Point{0.0f, used} : Point{used, 0.0f};
 }
 
 // ============================================================================

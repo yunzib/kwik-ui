@@ -327,6 +327,78 @@ public:
      *         沿可滚祖先继续（嵌套滚动到边界的传递语义）
      */
     virtual bool applyScroll(float dx, float dy) { return false; }
+
+    /**
+     * @brief 停止本容器的滚动惯性/回弹（后代手势接管时沿祖先链调用）
+     *
+     * 默认容器无物理动画，空实现。ScrollView/Table 覆写为停止自身
+     * fling/spring：后代 PanBegin 沿 parent() 链调用，避免祖先惯性在
+     * 新手势拖拽期间继续写偏移（两手同时改同一滚动轴）。
+     */
+    virtual void stopScrollAnimation() {}
+
+    /**
+     * @brief 拖拽滚动交递：把内层越界后的剩余位移交给本容器消费
+     * @param dx 水平滚动偏移增量（px；正 = 偏移增大/内容左移）
+     * @param dy 垂直滚动偏移增量（px；正 = 偏移增大/内容上移）
+     * @return 实际消费的增量（同符号，绝对值不超过入参；被边界截断的部分
+     *         不消费）
+     *
+     * 与 applyScroll 的分工：applyScroll 供滚轮链使用（含步长与方向降级）；
+     * 本接口接收拖拽的原始像素位移、不做橡皮筋——内层先用
+     * ScrollPhysics::consumeDragDelta 消费界内可走部分，剩余量经
+     * handoffDragScroll 沿祖先链逐级交递，仍无人消费的尾部才由内层
+     * 橡皮筋吸收。默认不消费。
+     */
+    virtual Point dragScrollBy(float dx, float dy) {
+        (void)dx;
+        (void)dy;
+        return {0.0f, 0.0f};
+    }
+
+    /**
+     * @brief 交递惯性入口：内层拖拽松手后，把剩余速度交给祖先容器
+     * @param vx 水平偏移速度（px/s；正 = 偏移增大/内容左移）
+     * @param vy 垂直偏移速度（px/s；正 = 偏移增大/内容上移）
+     * @return 是否至少一个轴启动了惯性滚动
+     *
+     * 单位与 ScrollPhysics::fling 同源（指针速度取反）。不额外乘衰减
+     * 系数：松手瞬间祖先内容正以指针速度移动，衰减交给容器自身的 fling
+     * 摩擦统一收敛。默认不消费。
+     */
+    virtual bool flingScrollBy(float vx, float vy) {
+        (void)vx;
+        (void)vy;
+        return false;
+    }
+
+    /**
+     * @brief 沿祖先链交递拖拽剩余位移（嵌套滚动边界交递）
+     * @param dx 水平滚动偏移增量（px）
+     * @param dy 垂直滚动偏移增量（px）
+     * @param lastX 可选出参：最后消费水平剩余量的祖先（无人消费则不改）
+     * @param lastY 可选出参：最后消费垂直剩余量的祖先（无人消费则不改）
+     * @return 祖先实际消费的增量（同符号）
+     *
+     * 自 parent() 起逐级查询 scrollable()，命中则调用 dragScrollBy；
+     * 剩余量归零或链尽即停。返回值由调用方从剩余量中扣减，尾部仍归内层
+     * 橡皮筋。lastX/lastY 供松手时定向接力惯性（最后消费者的轴速）。
+     * PanEnd 不因交递改投——手势生命周期始终归起始目标。
+     */
+    Point handoffDragScroll(float dx, float dy, EventTarget **lastX = nullptr, EventTarget **lastY = nullptr) {
+        Point total{0.0f, 0.0f};
+        for (EventTarget *v = parent(); v && (dx != 0.0f || dy != 0.0f); v = v->parent()) {
+            if (!v->scrollable()) continue;
+            const Point used = v->dragScrollBy(dx, dy);
+            if (used.x != 0.0f && lastX) *lastX = v;
+            if (used.y != 0.0f && lastY) *lastY = v;
+            total.x += used.x;
+            total.y += used.y;
+            dx -= used.x;
+            dy -= used.y;
+        }
+        return total;
+    }
 };
 
 /**

@@ -421,6 +421,22 @@ public:
      */
     void markAllDirty();
 
+    /**
+     * @brief 只标记本子树脏，不向父级冒泡
+     *
+     * 烘焙容器（bakesChildrenDraw）的 drawForced 路径专用：子内容会在调用方
+     * 当前清单内立即重编，父级无需再因这次标脏重编。若用 markAllDirty，
+     * 编码过程中把 subtreeDirty_ 冒泡回容器自身 → 容器每帧都被判脏 → 整表
+     * 逐帧重录（LazyList 行内容恒脏路径的稳态空转根因）。
+     */
+    void markSubtreeDirtyNoBubble() {
+        subtreeDirty_ = true;
+        listDirty_ = true;
+        for (auto &c : children) {
+            if (c) c->markSubtreeDirtyNoBubble();
+        }
+    }
+
     /** @brief 判断子树中是否有脏节点
      *
      *  markDirty() 的 propagateDirtyUp 会将祖先的 subtreeDirty_ 设为 true，

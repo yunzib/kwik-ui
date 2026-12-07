@@ -13,7 +13,7 @@
 // 主题切换写 themeState（ui/app_theme.js）：根 ThemeProvider 换 theme 值，
 // 壳与文稿层颜色均为 @token，随主题重解析（演示卡内为默认主题样张）。
 import {
-    Root, View, Text, Button, Flex, ScrollView, State, Expansion, ThemeProvider, getWindowSize,
+    Root, View, Text, Button, Flex, ScrollView, State, Expansion, ThemeProvider, getWindowSize, setProp,
 } from 'kwikui';
 import { langState, switchLang, t } from './lang.js';
 import { siteTheme, toggleTheme, isDark, navSelectedBg } from './ui/app_theme.js';
@@ -166,6 +166,10 @@ const winSize = new State({ w: 0, h: 0 });
 
 // ── 切页：写 nav + 沿层级路由展开所在一级组与二级分类（条目永远可达）──
 const navTo = (id) => {
+    // 内容区 ScrollView 跨页复用（同位置同类型 → reconcile 原位更新），
+    // 不归零 scrollOffset_ 会把上一页的滚动位置带进新页。重建在下一帧
+    // 才发生，这里写入先落到当前实例；即使实例被替换，新实例也从顶部起。
+    if (nav.page !== id) setProp('docs-content', 'scrollY', '0');
     nav.page = id;
     const it = NAV.find(n => n.id === id);
     if (!it) return;
@@ -260,6 +264,7 @@ const pageBody = (innerW) => {
 
 const contentPane = () => {
     return ScrollView({
+        id: 'docs-content',    // navTo 切页按 id 归零 scrollY（实例跨页复用，偏移否则沿用）
         direction: 'vertical', width: winSize.w - 200,    // 读 winSize（与根布局同源），不直查窗口
         background: '@surfaceVariant', padding: [18, 12, 32, 28], showScrollbar: true,
     }, [Flex({ direction: 'column' }, pageBody(contentInner()))]);    // 同 navPane：children 数组 + Flex 内容节点双契约；净宽下传 pageBody 全量卡片

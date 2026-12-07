@@ -68,6 +68,13 @@ public:
 
     ElementType type() const override { return ElementType::LazyList; }
 
+    /// 行内容经 drawForced 烘焙进 onDraw 的 clip/translate 域——子树脏必须
+    /// 整体重编（与 ScrollView/ListLayout 同语义）。缺此覆写时 View::draw 的
+    /// "仅重建子树引用"分支会 clearSubtreeRefs 清掉行内 Text/子视图引用，而
+    /// iterateChildren 又跳过 drawnElsewhere 行 → 行背景还在、行内内容永久
+    /// 消失（滚动后只剩背景的根因）。
+    bool bakesChildrenDraw() const override { return true; }
+
     /// 重建数据源（items/itemBuilder 变更 → 全量重出窗）
     void setDataSource(std::unique_ptr<LazyListSource> src);
     LazyListSource *dataSource() const { return source_.get(); }    // E1 身份 diff 读当前源身份
@@ -86,6 +93,8 @@ public:
     bool scrollable() const override { return true; }
     /// 滚轮入口（EventDispatcher 阶段② hitTest→applyScroll，返回是否完整消费）
     bool applyScroll(float dx, float dy) override;
+    /// 拖拽交递入口：内层越界剩余量交给本容器（只吃本轴界内可走段）
+    Point dragScrollBy(float dx, float dy) override;
     /// 子孙坐标域补偿：本容器滚动时，叶子组件把 global 换算到未滚动 frame 域用
     Point scrollCompensation() const override { return scrollOffset_; }
     /// scrollX/scrollY 命令式通路（定位/贴底/动画；原实现 JS 无法滚动列表）

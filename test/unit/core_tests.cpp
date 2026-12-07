@@ -774,6 +774,108 @@ static void test_lazy_list_sizes_growth() {
     CHECK((int)list.children.size() == 8);    // 窗口扩到新 count，不崩不空洞
 }
 
+// ── 行为锁: LazyList 滚轮滚动后行内子视图仍在发布清单（"滚动后只剩背景"）──
+// 行自身背景是直绘命令；行内 Text/子视图是子树引用。LazyList 用 drawForced
+// 烘焙行内容（bakesChildrenDraw 语义），若未声明该标志，稳态帧会走
+// "仅重建子树引用"分支：clearSubtreeRefs 清掉行内子树，iterateChildren 又
+// 跳过 drawnElsewhere 行 → 只余行背景。此锁在稳态帧递归检查子视图命令。
+class DrawCountRow : public View {
+public:
+    int *counter = nullptr;
+    DrawCountRow() {
+        auto leaf = std::make_unique<View>();
+        leaf->props.width = 10;
+        leaf->props.height = 10;
+        leaf->props.background = Color{0, 0, 200, 255};    // 子视图：子树引用标记
+        addChild(std::move(leaf));
+    }
+    void onDraw(Graphics &g) override {
+        if (counter) ++*counter;
+        View::onDraw(g);
+    }
+};
+
+class DrawCountSource : public LazyListSource {
+public:
+    int *counter = nullptr;
+    int itemCount() const override { return 100; }
+    std::unique_ptr<View> buildItem(int) override {
+        auto v = std::make_unique<DrawCountRow>();
+        v->counter = counter;
+        v->props.height = 20.0f;
+        v->props.background = Color{0, 128, 0, 255};    // 行背景：直绘命令标记
+        return v;
+    }
+    void discardItem(int, View *) override {}
+};
+
+static void test_lazy_list_wheel_scroll_draws() {
+    LazyList list{ViewProps{}, ScrollViewProps{}, LazyListProps{}};
+    auto src = std::make_unique<DrawCountSource>();
+    int draws = 0;
+    src->counter = &draws;
+    list.setDataSource(std::move(src));
+    list.layout(Rect{0, 0, 300, 200});
+
+    // 发布清单中的行背景命令数：稳态复播的就是这份快照——行命令必须一直在
+    auto rowCmds = [&]() {
+        auto pub = list.publishedList();
+        if (!pub) return 0;
+        int n = 0;
+        for (const auto &cmd : pub->commands()) {
+            if (auto *rr = std::get_if<FillRoundedRectCmd>(&cmd)) {
+                if (rr->color.g == 128) ++n;
+            }
+        }
+        return n;
+    };
+    // 行内子视图命令数（递归子树引用）——refs-only 分支清引用后归零
+    std::function<int(const DisplayList &)> countLeaf = [&](const DisplayList &dl) {
+        int n = 0;
+        for (const auto &cmd : dl.commands()) {
+            if (auto *rr = std::get_if<FillRoundedRectCmd>(&cmd)) {
+                if (rr->color.b == 200) ++n;
+            }
+        }
+        for (const auto &[pos, sub] : dl.subtrees()) {
+            if (sub) n += countLeaf(*sub);
+        }
+        return n;
+    };
+    auto leafCmds = [&]() {
+        auto pub = list.publishedList();
+        return pub ? countLeaf(*pub) : 0;
+    };
+
+    EventDispatcher dispatcher;
+    for (int tick = 0; tick < 40; ++tick) {
+        DispatchEvent ev;
+        ev.type = DispatchEvent::Type::Scroll;
+        ev.scrollY = -1;    // 一格 → 30px（LazyList kFactor=-30）
+        dispatcher.dispatch(&list, ev);
+        draws = 0;
+        Graphics g;
+        g.beginFrame();
+        list.draw(g);
+        g.endFrame();
+        CHECK(!list.children.empty());    // 窗口行始终存在
+        CHECK(draws > 0);                 // 滚动帧：可视行被绘制
+        CHECK(rowCmds() > 0);             // 发布快照必须含行背景命令
+        CHECK(leafCmds() > 0);            // 发布快照必须含行内子视图引用
+    }
+    // 停止滚动后的稳态帧：无新滚动事件，复播上一步发布的快照
+    for (int i = 0; i < 3; ++i) {
+        draws = 0;
+        Graphics g;
+        g.beginFrame();
+        list.draw(g);
+        g.endFrame();
+        CHECK(draws == 0);                // 稳态不得重编（否则整表逐帧重录）
+        CHECK(rowCmds() > 0);
+        CHECK(leafCmds() > 0);            // 稳态复播不得丢行内子树
+    }
+}
+
 // ── 行为锁: visible 显隐触发重排（C3 修复回归防线）──
 // 隐藏子级不占流式测高（自适应父 100→50），且不再被 hitTest 命中；
 // visible 现带 Layout 标志，setPropertyTyped 即触发 requestLayout。
@@ -3634,6 +3736,197 @@ static void test_horizontal_scroll_dispatch() {
     CHECK(nearf(std::stof(sv->getProperty("scrollX")), 30.0f));
 }
 
+// ============================================================================
+// 拖拽跨容器交递（63）：内层 ScrollView 到界后剩余位移即时交外层；
+// 界内段只动内层、越界段逐帧交递、交递手势释放不 fling、反向仍内层优先。
+// ============================================================================
+static void test_nested_drag_scroll_handoff() {
+    auto nearf = [](float a, float b) { return std::abs(a - b) < 0.5f; };
+    ScrollViewProps sp;
+    sp.showScrollbar = false;    // 简化几何：视口 = frame
+
+    View page;
+    auto outer = std::make_unique<ScrollView>(ViewProps{}, sp);
+    auto inner = std::make_unique<ScrollView>(ViewProps{}, sp);
+    inner->props.width = 300;
+    inner->props.height = 200;    // 内层视口高 200
+    auto innerContent = std::make_unique<View>();
+    innerContent->props.width = 300;
+    innerContent->props.height = 600;    // 内层 max = 400
+    inner->addChild(std::move(innerContent));
+    auto spacer = std::make_unique<View>();
+    spacer->props.y = 200;
+    spacer->props.width = 300;
+    spacer->props.height = 800;    // 外层内容 1000 → max = 700
+    ScrollView *svIn = inner.get();
+    ScrollView *svOut = outer.get();
+    outer->addChild(std::move(inner));
+    outer->addChild(std::move(spacer));
+    page.addChild(std::move(outer));
+
+    EventRouter router;
+    router.setRootTarget(&page);
+    page.layout(Rect{0, 0, 300, 300});
+    svOut->layout(Rect{0, 0, 300, 300});    // onLayout 内测量/布局内层
+
+    int ts = 100;
+    auto feed = [&](RawEvent::Action a, float x, float y) {
+        RawEvent e;
+        e.device = RawEvent::Device::Mouse;
+        e.action = a;
+        e.x = x;
+        e.y = y;
+        e.button = 1;
+        e.timestamp = ++ts;
+        router.feedRawEvent(e);
+    };
+
+    // ① 界内：拖动 100px 只动内层
+    feed(RawEvent::Action::Down, 150, 100);
+    feed(RawEvent::Action::Move, 150, 90);     // >5px 阈值 → PanBegin + 当帧 PanMove
+    feed(RawEvent::Action::Move, 150, 0);      // 累计 -100
+    CHECK(nearf(std::stof(svIn->getProperty("scrollY")), 100.0f));
+    CHECK(nearf(std::stof(svOut->getProperty("scrollY")), 0.0f));
+
+    // ② 内层到界：本帧剩余 150 全被内层吃掉（100 → 250）
+    feed(RawEvent::Action::Move, 150, -150);    // 累计 -250，本帧 -150
+    CHECK(nearf(std::stof(svIn->getProperty("scrollY")), 250.0f));
+
+    // ③ 越过内层边界：内层再吃 150 到 400，剩余 100 即时交外层
+    feed(RawEvent::Action::Move, 150, -400);    // 累计 -500，本帧 -250
+    CHECK(nearf(std::stof(svIn->getProperty("scrollY")), 400.0f));
+    CHECK(nearf(std::stof(svOut->getProperty("scrollY")), 100.0f));
+
+    // ④ 交递手势释放：内层不做 fling，偏移保持（惯性交外层，见下条 spy 锁）
+    feed(RawEvent::Action::Up, 150, -400);
+    CHECK(nearf(std::stof(svIn->getProperty("scrollY")), 400.0f));
+    CHECK(nearf(std::stof(svOut->getProperty("scrollY")), 100.0f));
+
+    // ⑤ 反向拖拽（外层仅滚 100 < 内层高，内层仍可命中）：逐帧内层优先回滚
+    feed(RawEvent::Action::Down, 150, 50);
+    feed(RawEvent::Action::Move, 150, 100);    // +50 → 内层 400→350，外层不动
+    CHECK(nearf(std::stof(svIn->getProperty("scrollY")), 350.0f));
+    CHECK(nearf(std::stof(svOut->getProperty("scrollY")), 100.0f));
+    feed(RawEvent::Action::Up, 150, 100);
+}
+
+// ── 交递惯性：松手速度交给最后消费的祖先；反向回吞后归内层 ──
+// 用无限消费的 spy 祖先替代真实外层，直接观测 flingScrollBy 的调用与
+// 速度方向（真实外层再经 ScrollView::flingScrollBy 启动物理）。
+class HandoffSpy : public View {
+public:
+    bool scrollable() const override { return true; }
+    Point dragScrollBy(float dx, float dy) override {
+        dragged.x += dx;
+        dragged.y += dy;
+        return {dx, dy};    // 无界全吃：只记录交递链
+    }
+    bool flingScrollBy(float vx, float vy) override {
+        ++flings;
+        lastVx = vx;
+        lastVy = vy;
+        return true;
+    }
+    void stopScrollAnimation() override { ++stops; }
+
+    Point dragged{};
+    int flings = 0;
+    int stops = 0;
+    float lastVx = 0;
+    float lastVy = 0;
+};
+
+static void test_handoff_fling_velocity() {
+    ScrollViewProps sp;
+    sp.showScrollbar = false;
+    View page;
+    auto spy = std::make_unique<HandoffSpy>();
+    auto inner = std::make_unique<ScrollView>(ViewProps{}, sp);
+    inner->props.width = 300;
+    inner->props.height = 200;    // 内层视口高 200
+    auto content = std::make_unique<View>();
+    content->props.width = 300;
+    content->props.height = 600;    // 内层 max = 400
+    inner->addChild(std::move(content));
+    ScrollView *svIn = inner.get();
+    HandoffSpy *out = spy.get();
+    spy->addChild(std::move(inner));
+    page.addChild(std::move(spy));
+
+    EventRouter router;
+    router.setRootTarget(&page);
+    page.layout(Rect{0, 0, 300, 300});
+    out->layout(Rect{0, 0, 300, 300});    // 基类纵向铺 inner，触发内层 onLayout
+
+    // feedRawEvent 用 nowMs() 覆盖 RawEvent 时间戳：事件间留出真实间隔，
+    // 速度采样 dt 才非零（同毫秒连喂会得到 vel=0，松手不触发惯性）
+    auto feed = [&](RawEvent::Action a, float x, float y) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        RawEvent e;
+        e.device = RawEvent::Device::Mouse;
+        e.action = a;
+        e.x = x;
+        e.y = y;
+        e.button = 1;
+        router.feedRawEvent(e);
+    };
+
+    // 内层吃满 400 后继续上拉 100 → 交递 spy
+    feed(RawEvent::Action::Down, 150, 100);
+    feed(RawEvent::Action::Move, 150, 0);
+    feed(RawEvent::Action::Move, 150, -300);
+    feed(RawEvent::Action::Move, 150, -400);
+    CHECK(out->stops > 0);    // 后代手势接管停掉祖先惯性
+    CHECK(out->dragged.y > 0.0f);
+    feed(RawEvent::Action::Up, 150, -400);
+
+    // 松手速度（偏移方向 = 指针取反）交给最后消费的祖先
+    CHECK(out->flings == 1);
+    CHECK(out->lastVy > 40.0f);
+
+    // 反向拖回内层：内层自吞，松手不再交递惯性
+    feed(RawEvent::Action::Down, 150, 50);
+    feed(RawEvent::Action::Move, 150, 100);
+    CHECK(std::stof(svIn->getProperty("scrollY")) < 400.0f);
+    feed(RawEvent::Action::Up, 150, 100);
+    CHECK(out->flings == 1);    // 仍是首次交递的 1 次
+}
+
+// ── ScrollPhysics::consumeDragDelta：越界先回界、界内继续、朝外不消费 ──
+static void test_scroll_consume_drag_delta() {
+    auto nearf = [](float a, float b) { return std::abs(a - b) < 0.5f; };
+    CHECK(nearf(ScrollPhysics::consumeDragDelta(0.0f, 30.0f, 100.0f), 30.0f));
+    CHECK(nearf(ScrollPhysics::consumeDragDelta(90.0f, 30.0f, 100.0f), 10.0f));
+    CHECK(nearf(ScrollPhysics::consumeDragDelta(90.0f, -30.0f, 100.0f), -30.0f));
+    CHECK(nearf(ScrollPhysics::consumeDragDelta(0.0f, -30.0f, 100.0f), 0.0f));
+    CHECK(nearf(ScrollPhysics::consumeDragDelta(-10.0f, 5.0f, 100.0f), 5.0f));      // 未回界完
+    CHECK(nearf(ScrollPhysics::consumeDragDelta(-10.0f, 20.0f, 100.0f), 20.0f));    // 回界后继续
+    CHECK(nearf(ScrollPhysics::consumeDragDelta(-10.0f, -5.0f, 100.0f), 0.0f));     // 越界朝外
+    CHECK(nearf(ScrollPhysics::consumeDragDelta(105.0f, -10.0f, 100.0f), -10.0f)); // 上界回界
+    CHECK(nearf(ScrollPhysics::consumeDragDelta(105.0f, 10.0f, 100.0f), 0.0f));     // 上界朝外
+}
+
+// ── ListLayout::dragScrollBy：单轴交递消费 + 边界截断返回实际消费量 ──
+static void test_list_drag_scroll_by() {
+    auto nearf = [](float a, float b) { return std::abs(a - b) < 0.5f; };
+    ListLayout list{ViewProps{}, ContainerProps{}};
+    for (int i = 0; i < 3; ++i) {
+        auto c = std::make_unique<View>();
+        c->props.height = 100;
+        list.addChild(std::move(c));
+    }
+    list.layout(Rect{0, 0, 300, 150});    // maxScroll = 300-150 = 150
+
+    CHECK(nearf(list.dragScrollBy(0.0f, 100.0f).y, 100.0f));
+    CHECK(nearf(list.scrollOffset.y, 100.0f));
+    CHECK(nearf(list.dragScrollBy(0.0f, 100.0f).y, 50.0f));    // 只剩 50 可走
+    CHECK(nearf(list.scrollOffset.y, 150.0f));
+    CHECK(nearf(list.dragScrollBy(0.0f, 10.0f).y, 0.0f));      // 到界不消费
+    CHECK(nearf(list.dragScrollBy(0.0f, -200.0f).y, -150.0f)); // 反向整段可走
+    CHECK(nearf(list.scrollOffset.y, 0.0f));
+    CHECK(nearf(list.dragScrollBy(0.0f, -10.0f).y, 0.0f));
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 文本选区 — 纯模型 / UTF-8 钳制 / 服务状态机（互斥·判死自愈）/ Text 纯几何
 // ═══════════════════════════════════════════════════════════════════════════
@@ -4353,6 +4646,7 @@ int main() {
     test_b2b_numeric_entries();
     test_b2c_string_enum_entries();
     test_lazy_list_sizes_growth();
+    test_lazy_list_wheel_scroll_draws();
     test_radiobutton_no_untoggle();
     test_input_control_chars_and_home_end();
     test_tap_caret_mapping();
@@ -4397,6 +4691,10 @@ int main() {
     test_focus_programmatic_and_tab();
     test_enter_observation();
     test_horizontal_scroll_dispatch();
+    test_scroll_consume_drag_delta();
+    test_nested_drag_scroll_handoff();
+    test_handoff_fling_velocity();
+    test_list_drag_scroll_by();
     test_tap_payload_scroll_compensated();
     test_text_selection();
     test_text_selection_dispatch();

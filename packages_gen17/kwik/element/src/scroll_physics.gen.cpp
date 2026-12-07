@@ -126,6 +126,31 @@ float ScrollPhysics::rubberBandDelta(float over, float extent) {
 }
 
 // ============================================================================
+// consumeDragDelta — 拖拽消费量（先回界，再吃界内余量）
+// ============================================================================
+float ScrollPhysics::consumeDragDelta(float raw, float want, float max) {
+    float used = 0.0f;
+    float cur = raw;
+    // ① 越界态且方向朝界内：先消费回界所需位移（want 可能在此耗尽）
+    if (cur < 0.0f && want > 0.0f) {
+        const float step = std::min(want, -cur);
+        cur += step;
+        used += step;
+        want -= step;
+    } else if (cur > max && want < 0.0f) {
+        const float step = std::max(want, max - cur);
+        cur += step;
+        used += step;
+        want -= step;
+    }
+    // ② 已回界：消费界内余量；仍在越界侧且方向朝外 → 不消费（橡皮筋段）
+    if (want != 0.0f && cur >= 0.0f && cur <= max) {
+        used += std::clamp(want, -cur, max - cur);
+    }
+    return used;
+}
+
+// ============================================================================
 // ensureTimer — CoreTimer 帧驱动（16ms tick，advance 按实际 dt 积分）
 // ============================================================================
 void ScrollPhysics::ensureTimer() {

@@ -4,6 +4,7 @@
 #include "kwik/element/layout/list_layout.h"
 
 #include "kwik/element/view.h"
+#include "kwik/element/scroll_physics.h"
 #include "kwik/core/props.h"
 #include "kwik/core/types.h"
 #include "kwik/core/constraints.h"
@@ -267,6 +268,34 @@ bool ListLayout::applyScroll(float dx, float dy) {
     scrollOffset.x = std::clamp(before + used, 0.0f, maxX);
     markAllDirty();
     return std::abs(scrollOffset.x - before) >= std::abs(used) - 0.5f;
+}
+
+// ============================================================================
+// ListLayout::dragScrollBy — 拖拽交递入口（内层越界剩余量交给本容器）
+// 单轴容器：只消费本轴界内可走段，另一轴原样返回（交递链继续上探）。
+// 与 applyScroll 同口径在事件时 markAllDirty（绘制前重编行子树）。
+// ============================================================================
+Point ListLayout::dragScrollBy(float dx, float dy) {
+    if (container_.scrollDir == ScrollDirection::Vertical) {
+        const float maxY = std::max(0.0f, contentSize.height
+                                                - (frame.height - props.padding.vertical() - headerHeight()
+                                                   - footerHeight()));
+        const float used = ScrollPhysics::consumeDragDelta(scrollOffset.y, dy, maxY);
+        if (used != 0.0f) {
+            scrollOffset.y += used;
+            markAllDirty();
+        }
+        return {0.0f, used};
+    }
+    const float maxX = std::max(0.0f, contentSize.width
+                                            - (frame.width - props.padding.horizontal() - headerWidth()
+                                               - footerWidth()));
+    const float used = ScrollPhysics::consumeDragDelta(scrollOffset.x, dx, maxX);
+    if (used != 0.0f) {
+        scrollOffset.x += used;
+        markAllDirty();
+    }
+    return {used, 0.0f};
 }
 
 // ============================================================================

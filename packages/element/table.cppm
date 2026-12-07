@@ -98,6 +98,12 @@ public:
 	bool scrollable() const override { return true; }
 	/** @brief 滚轮入口（EventDispatcher 阶段② hitTest→applyScroll，返回是否完整消费） */
 	bool applyScroll(float dx, float dy) override;
+	/** @brief 拖拽交递入口：内层越界剩余量交给本容器（只吃界内可走段） */
+	Point dragScrollBy(float dx, float dy) override;
+	/** @brief 交递惯性入口：内层松手速度交给本容器启动 fling（垂直轴） */
+	bool flingScrollBy(float vx, float vy) override;
+	/** @brief 后代手势接管：停止本容器 fling/回弹（避免与拖拽互写偏移） */
+	void stopScrollAnimation() override { physY_.stop(); }
 	/** @brief 子孙坐标域补偿：本容器滚动时叶子组件把 global 换算到未滚动 frame 域用 */
 	Point scrollCompensation() const override { return {0.0f, scrollY_}; }
 
@@ -129,6 +135,7 @@ private:
 	float scrollY_ = 0;              // 垂直滚动偏移（未滚动坐标系中视口相对主体的位移）
 	ScrollPhysics physY_;            // 拖拽释放后的 fling / 越界回弹物理
 	bool dragging_ = false;          // 内容拖拽平移中（Pan 手势，子级未消费时接管）
+	EventTarget *handoffTargetY_ = nullptr;    // 最后消费垂直剩余量的祖先（null=自身）
 	float dragRawY_ = 0;             // 拖拽期原始偏移累加器（不夹紧；显示值经橡皮筋阻尼）
 	float dragLastPanY_ = 0;         // 上次 PanMove 的 panDy（位移差分 + 速度采样）
 	std::uint64_t dragLastT_ = 0;         // 上次 PanMove 时间戳（ms）

@@ -69,6 +69,19 @@ public:
     /// extent = 视口对应轴长度（阻尼渐近上限的基准）。
     static float rubberBandDelta(float over, float extent);
 
+    /**
+     * @brief 拖拽偏移消费量（嵌套滚动交递的内层段）
+     * @param raw  当前原始偏移（可在 [0,max] 界外——橡皮筋态）
+     * @param want 期望偏移增量（px，带符号；正 = 偏移增大）
+     * @param max  滚动上界（content − viewport，调用方保证 >= 0）
+     * @return 实际消费量（与 want 同符号，|返回值| <= |want|）
+     *
+     * 语义：越界时先允许"回界"位移；回到界内后继续消费界内可走部分；
+     * 仍朝界外推的部分不消费（返回 0 或部分），由调用方留给橡皮筋或
+     * 祖先交递。界内时等价于 clamp(want, -raw, max-raw)。
+     */
+    static float consumeDragDelta(float raw, float want, float max);
+
     /// fling 启动最小初速度阈值（px/s）——低于此值直接静止，避免微颤
     static constexpr float kMinFlingVelocity = 40.0f;
 

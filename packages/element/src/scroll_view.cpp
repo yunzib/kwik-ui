@@ -265,8 +265,12 @@ bool ScrollView::onEvent(const DispatchEvent &event) {
         if (!anyAxis) return View::onEvent(event);
         // 内容拖拽平移开始：打断物理动画，原始偏移累加器从当前显示值起步
         contentDragging_ = true;
+        handoffTargetX_ = nullptr;    // 新手势：交递归属复位
+        handoffTargetY_ = nullptr;
         physX_.stop();
         physY_.stop();
+        // 后代手势接管：停掉祖先惯性/回弹，避免外容器在本手势期间继续写偏移
+        for (EventTarget *v = parent(); v; v = v->parent()) v->stopScrollAnimation();
         dragRaw_ = scrollOffset_;
         dragLastPan_ = {event.panDx, event.panDy};    // 契约：Begin 恒 0
         dragLastT_ = event.timestamp;
@@ -313,16 +317,50 @@ bool ScrollView::onEvent(const DispatchEvent &event) {
 
             // 指针右/下移 → 内容左/上滚（偏移增大）
             Rect vp = viewport();
-            if (canScrollX()) dragRaw_.x -= dx;
-            if (canScrollY()) dragRaw_.y -= dy;
+            const float maxX = canScrollX() ? std::max(0.0f, contentSize_.width - vp.width) : 0.0f;
+            const float maxY = canScrollY() ? std::max(0.0f, contentSize_.height - vp.height) : 0.0f;
+
+            // 内层先消费“界内→边界”段；越界橡皮筋态只允许回界，不回交
+            // 祖先（否则越界显示与祖先滚动互相拉扯）。非本容器轴的位移
+            // 直接进入交递链（横向内层可带动纵向外层）。
+            const float wantX = -dx;
+            const float wantY = -dy;
+            const float usedX = canScrollX() ? ScrollPhysics::consumeDragDelta(dragRaw_.x, wantX, maxX) : 0.0f;
+            const float usedY = canScrollY() ? ScrollPhysics::consumeDragDelta(dragRaw_.y, wantY, maxY) : 0.0f;
+            dragRaw_.x += usedX;
+            dragRaw_.y += usedY;
+
+            float remX = wantX - usedX;
+            float remY = wantY - usedY;
+            // 自吞该轴 → 惯性归内层；只有越界交递的轴改归最后消费的祖先
+            if (usedX != 0.0f) handoffTargetX_ = nullptr;
+            if (usedY != 0.0f) handoffTargetY_ = nullptr;
+            if (remX != 0.0f || remY != 0.0f) {
+                EventTarget *consumerX = nullptr, *consumerY = nullptr;
+                const Point handed = handoffDragScroll(remX, remY, &consumerX, &consumerY);
+                if (handed.x != 0.0f) {
+                    handoffTargetX_ = consumerX;
+                    remX -= handed.x;
+                } else if (remX != 0.0f) {
+                    handoffTargetX_ = nullptr;    // 无人接：尾部归内层橡皮筋
+                }
+                if (handed.y != 0.0f) {
+                    handoffTargetY_ = consumerY;
+                    remY -= handed.y;
+                } else if (remY != 0.0f) {
+                    handoffTargetY_ = nullptr;
+                }
+            }
+            // 无人接的尾部留在内层原始偏移（仅本容器可滚轴允许橡皮筋）
+            if (canScrollX()) dragRaw_.x += remX;
+            if (canScrollY()) dragRaw_.y += remY;
+
             float shownX = dragRaw_.x, shownY = dragRaw_.y;
             if (canScrollX()) {
-                float maxX = std::max(0.0f, contentSize_.width - vp.width);
                 if (shownX < 0) shownX = -ScrollPhysics::rubberBandDelta(-shownX, vp.width);
                 else if (shownX > maxX) shownX = maxX + ScrollPhysics::rubberBandDelta(shownX - maxX, vp.width);
             }
             if (canScrollY()) {
-                float maxY = std::max(0.0f, contentSize_.height - vp.height);
                 if (shownY < 0) shownY = -ScrollPhysics::rubberBandDelta(-shownY, vp.height);
                 else if (shownY > maxY) shownY = maxY + ScrollPhysics::rubberBandDelta(shownY - maxY, vp.height);
             }
@@ -385,6 +423,52 @@ bool ScrollView::applyScroll(float dx, float dy) {
     const bool consumedX = std::abs(scrollOffset_.x - oldX) >= std::abs(usedX) - 0.5f;
     const bool consumedY = std::abs(scrollOffset_.y - oldY) >= std::abs(usedY) - 0.5f;
     return consumedX && consumedY;
+}
+
+// ============================================================================
+// dragScrollBy — 拖拽交递入口（内层越界后的剩余量交给本容器）
+// 只消费界内可走段；本容器自身越界态不存在（滚动偏移恒 clamp），物理
+// 动画在接管瞬间停止，避免旧 fling 与拖拽轮流写同一偏移。
+// ============================================================================
+Point ScrollView::dragScrollBy(float dx, float dy) {
+    physX_.stop();
+    physY_.stop();
+    Rect vp = viewport();
+    float usedX = 0.0f, usedY = 0.0f;
+    if (canScrollX()) {
+        const float maxX = std::max(0.0f, contentSize_.width - vp.width);
+        usedX = ScrollPhysics::consumeDragDelta(scrollOffset_.x, dx, maxX);
+    }
+    if (canScrollY()) {
+        const float maxY = std::max(0.0f, contentSize_.height - vp.height);
+        usedY = ScrollPhysics::consumeDragDelta(scrollOffset_.y, dy, maxY);
+    }
+    if (usedX != 0.0f || usedY != 0.0f) setScroll(scrollOffset_.x + usedX, scrollOffset_.y + usedY);
+    return {usedX, usedY};
+}
+
+// ============================================================================
+// flingScrollBy — 交递惯性入口（内层松手后把剩余速度交给本容器）
+// 速度单位/方向与 ScrollPhysics::fling 一致（正 = 偏移增大），不做额外
+// 衰减：松手瞬间内容速度就是指针速度，摩擦交给 fling 统一收敛。
+// 只启动可滚轴且达阈值的轴；返回是否至少一轴接管。
+// ============================================================================
+bool ScrollView::flingScrollBy(float vx, float vy) {
+    Rect vp = viewport();
+    bool any = false;
+    if (canScrollX() && std::abs(vx) >= ScrollPhysics::kMinFlingVelocity) {
+        const float maxX = std::max(0.0f, contentSize_.width - vp.width);
+        physX_.fling(vx, scrollOffset_.x, 0.0f, maxX,
+                     [this](float x) { setScrollRaw(x, scrollOffset_.y); });
+        any = true;
+    }
+    if (canScrollY() && std::abs(vy) >= ScrollPhysics::kMinFlingVelocity) {
+        const float maxY = std::max(0.0f, contentSize_.height - vp.height);
+        physY_.fling(vy, scrollOffset_.y, 0.0f, maxY,
+                     [this](float y) { setScrollRaw(scrollOffset_.x, y); });
+        any = true;
+    }
+    return any;
 }
 
 // ============================================================================
@@ -501,6 +585,13 @@ void ScrollView::endContentDrag() {
             physX_.spring(scrollOffset_.x, std::clamp(scrollOffset_.x, 0.0f, maxX), 0.0f, maxX,
                           [this](float x) { setScrollRaw(x, scrollOffset_.y); });
             anyActive = true;
+        } else if (handoffTargetX_) {
+            // 内层落点在边界：水平惯性交给最后消费的祖先，自身不 fling
+            //（树重建可能换掉祖先：跨帧裸指针按 L4 存活表校验）
+            if (TargetLiveness::instance().isAlive(handoffTargetX_)
+                && std::abs(dragVelX_) >= ScrollPhysics::kMinFlingVelocity) {
+                handoffTargetX_->flingScrollBy(-dragVelX_, 0.0f);
+            }
         } else if (std::abs(dragVelX_) >= ScrollPhysics::kMinFlingVelocity) {
             // 速度达阈值 → 惯性 fling（指针速度方向取反 = 偏移速度方向）
             physX_.fling(-dragVelX_, scrollOffset_.x, 0.0f, maxX,
@@ -513,7 +604,14 @@ void ScrollView::endContentDrag() {
             physY_.spring(scrollOffset_.y, std::clamp(scrollOffset_.y, 0.0f, maxY), 0.0f, maxY,
                           [this](float y) { setScrollRaw(scrollOffset_.x, y); });
             anyActive = true;
+        } else if (handoffTargetY_) {
+            // 内层落点在边界：垂直惯性交给最后消费的祖先，自身不 fling
+            if (TargetLiveness::instance().isAlive(handoffTargetY_)
+                && std::abs(dragVelY_) >= ScrollPhysics::kMinFlingVelocity) {
+                handoffTargetY_->flingScrollBy(0.0f, -dragVelY_);
+            }
         } else if (std::abs(dragVelY_) >= ScrollPhysics::kMinFlingVelocity) {
+            // 速度达阈值 → 惯性 fling（指针速度方向取反 = 偏移速度方向）
             physY_.fling(-dragVelY_, scrollOffset_.y, 0.0f, maxY,
                          [this](float y) { setScrollRaw(scrollOffset_.x, y); });
             anyActive = true;
