@@ -5,6 +5,7 @@ module;
 module kwik.element.view;
 import kwik.render.graphics;
 import kwik.core.types;
+import kwik.core.props;    // ViewProps（writeProperty 容错辅助的形参类型）
 import kwik.core.constraints;
 import kwik.event;
 import kwik.core.input_session;    // TextInputTraits 完整类型（focusArgsOf 解引用 mode）
@@ -843,7 +844,7 @@ bool View::setPropertyTyped(const char *name, const TypedProp &value) {
 		}
 	}
 
-	writeProperty(prop, v);
+	if (!writeProperty(prop, v)) return false;
 	markDirty();
 	if (getPropMeta(prop).flags & PropFlags::Layout) { requestLayout(); }
 	return true;
@@ -943,9 +944,31 @@ TypedProp View::readProperty(PropId prop) const {
     return meta.reader(props);
 }
 
-void View::writeProperty(PropId prop, const TypedProp &value) {
+namespace {
+/**
+ * @brief writer 容错调用 — 变体类型不匹配时跳过并告警，不抛异常
+ *
+ * 手写行 writer 与生成行 typed_to_member 均以 std::get 取期望变体，错型会抛
+ * std::bad_variant_access。当前无活跃触发链（字符串入口按 reader 期望类型
+ * 反推；动画帧类型与 reader 同源），此处兜底防未来直调 writeProperty 或新
+ * 入口误用——异常不得穿出渲染主循环或 JS 边界。返回 false = 未写入。
+ */
+bool writePropChecked(ViewProps &props, const PropMeta &meta, const TypedProp &value) {
+    try {
+        meta.writer(props, value);
+        return true;
+    } catch (const std::bad_variant_access &) {
+        Log::warn("属性 '{}' 写入类型不匹配（变体 index={}）——已跳过", meta.name,
+                  static_cast<int>(value.index()));
+        return false;
+    }
+}
+}    // namespace
+
+bool View::writeProperty(PropId prop, const TypedProp &value) {
     const auto &meta = getPropMeta(prop);
-    if (meta.writer) meta.writer(props, value);
+    if (!meta.writer) return true;    // parse-only 键（无 writer）：沿用既有“接受”语义
+    return writePropChecked(props, meta, value);
 }
 
 void View::applyAnimationFrame(PropId prop, const TypedProp &value) {
@@ -956,7 +979,7 @@ void View::applyAnimationFrame(PropId prop, const TypedProp &value) {
         Log::warn("动画帧属性 '{}' 非有限数值已跳过", meta.name);
         return;
     }
-    meta.writer(props, value);
+    if (!writePropChecked(props, meta, value)) return;
     markDirty();    // ← 替换 inline 的三行
     if (meta.flags & PropFlags::Layout) { requestLayout(); }
 }

@@ -1221,6 +1221,19 @@ static void test_channel_e4_hygiene() {
     CHECK(str_prop("__hitsStr") == "main:b|late:c");    // main 已摘除，late 恰一次
     JS_FreeValue(c, global);
 
+    // ⑥ 定时器取消集泄漏锁：clearTimeout 只记仍在堆中的 id——已触发 id
+    //    调 clearTimeout 必须 no-op（修复前无界增长：JS 常在回调触发后
+    //    再 clear 自己的 id）；存活 id 仍正常记取消
+    const std::size_t baseCancel = Channel::cancelledTimerCount();
+    const auto firedTimer = Channel::setTimeout(0, [] {});
+    Channel::flush(c);    // 到期触发并弹出
+    CHECK(Channel::cancelledTimerCount() == baseCancel);
+    Channel::clearTimeout(firedTimer);    // 已触发：不得落取消集
+    CHECK(Channel::cancelledTimerCount() == baseCancel);
+    const auto pendingTimer = Channel::setTimeout(60000, [] {});
+    Channel::clearTimeout(pendingTimer);    // 仍在堆中：正常记取消
+    CHECK(Channel::cancelledTimerCount() == baseCancel + 1);
+
     Channel::shutdown(c);    // 释放 Channel 持有的 JSValue（须在 ctx 存活期内）
     teardown_callbacks();
 }

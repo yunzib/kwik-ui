@@ -1,7 +1,17 @@
 # 更新日志
 
-# 0.6.1 — 2026-12-07
+# 0.6.2 — 2026-12-07
 ### 修复
+- **prop_meta writer 类型容错**：手写行 writer 与生成行 `typed_to_member`
+  均以 `std::get` 取期望变体，错型会抛 `bad_variant_access`（穿出渲染主
+  循环或 JS 边界）。新增 `writePropChecked` 统一兜底——跳过 + warn 不外抛；
+  `writeProperty` 改返回 `bool`，`setPropertyTyped` 错型返回 false，
+  `applyAnimationFrame` 错型不再落脏标记。当前无活跃触发链，属防御性加固。
+- **clearTimeout 已触发 id 边缘泄漏**：`clearTimeout` 无条件写
+  `cancelledTimers_`，对已触发/不存在的 id 永不摘除 → 集合无界增长（JS
+  常见“回调触发后再 clear 自己”的写法）。新增 `liveTimers_` 存活集，
+  `clearTimeout` 只对仍在堆中的 id 记取消；周期定时器 live 保留到重排
+  决策（任务内取消语义不变）；shutdown 一并清理。
 - **pipeline_factory 外部 layout 双销毁**：传入 `externalLayout`（rect 的
   stroke/shadow、backdrop 的 blurV 复用同一份 pipeline layout）时，若
   `vkCreateGraphicsPipelines` 失败，工厂回收会销毁调用方借入的 layout，

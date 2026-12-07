@@ -120,7 +120,11 @@ check_timers:
         std::lock_guard lock(ch.timerMutex_);
         while (!ch.timers_.empty() && ch.timers_.top().fireTimeMs <= now) {
             auto &top = const_cast<TimerEntry &>(ch.timers_.top());
-            if (ch.cancelledTimers_.erase(top.id) == 0) {
+            const bool cancelled = ch.cancelledTimers_.erase(top.id) > 0;
+            // 一次性项弹出即终态（live 移除，此后 clearTimeout no-op）；
+            // 周期项 live 保留到重排决策——任务内 clearTimeout 仍须生效
+            if (cancelled || top.intervalMs == 0) ch.liveTimers_.erase(top.id);
+            if (!cancelled) {
                 fired.push_back({std::move(top.task), top.id, top.intervalMs});
             }
             ch.timers_.pop();
@@ -134,6 +138,8 @@ check_timers:
             std::lock_guard lock(ch.timerMutex_);
             if (ch.cancelledTimers_.erase(t.id) == 0) {
                 ch.timers_.push({t.id, ch.currentMs() + t.intervalMs, std::move(t.task), t.intervalMs});
+            } else {
+                ch.liveTimers_.erase(t.id);    // 任务内取消：不重排（live 已由 clearTimeout 摘除）
             }
         }
     }
@@ -203,6 +209,7 @@ Channel::TimerId Channel::setTimeout(std::uint32_t ms, std::function<void()> tas
     std::lock_guard lock(ch.timerMutex_);
     TimerId id = ch.nextTimerId_++;
     ch.timers_.push({id, ch.currentMs() + ms, std::move(task)});
+    ch.liveTimers_.insert(id);
     return id;
 }
 
@@ -211,12 +218,22 @@ Channel::TimerId Channel::setInterval(std::uint32_t ms, std::function<void()> ta
     std::lock_guard lock(ch.timerMutex_);
     TimerId id = ch.nextTimerId_++;
     ch.timers_.push({id, ch.currentMs() + ms, std::move(task), ms});
+    ch.liveTimers_.insert(id);
     return id;
 }
 
 void Channel::clearTimeout(TimerId id) {
-    std::lock_guard lock(inst().timerMutex_);
-    inst().cancelledTimers_.insert(id);
+    auto &ch = inst();
+    std::lock_guard lock(ch.timerMutex_);
+    // 只对仍在堆中的 id 记取消：已触发/不存在的 id 直接 no-op——否则
+    // cancelledTimers_ 随“回调触发后再 clear 自己”的常见写法无界增长
+    if (ch.liveTimers_.erase(id) > 0) ch.cancelledTimers_.insert(id);
+}
+
+std::size_t Channel::cancelledTimerCount() {
+    auto &ch = inst();
+    std::lock_guard lock(ch.timerMutex_);
+    return ch.cancelledTimers_.size();
 }
 
 std::int64_t Channel::nextTimerDelayMs() {
@@ -520,6 +537,7 @@ void Channel::shutdown(JSContext *ctx) {
         std::lock_guard lock(ch.timerMutex_);
         ch.timers_ = {};
         ch.cancelledTimers_.clear();
+        ch.liveTimers_.clear();
     }
 
     // ⑥ 清空未处理队列

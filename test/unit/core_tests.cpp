@@ -171,6 +171,17 @@ static void test_prop_meta_consistency() {
     // 别名机制已退役（0.1.1）：正名反查命中、短别名一律不识别
     CHECK(propIdFromName("background") == propKeyOf("background"));
     CHECK(propIdFromName("radius") == kPropInvalid);
+
+    // ④ writer 容错：变体类型与 writer 期望不符 → 跳过并返回 false，
+    //    不抛 bad_variant_access（当前无活跃触发链，防未来入口误用）
+    {
+        View v;
+        CHECK(!v.writeProperty(propKeyOf("opacity"), TypedProp{std::string("not-a-number")}));
+        CHECK(v.writeProperty(propKeyOf("opacity"), TypedProp{0.5}));
+        const auto after = v.readProperty(propKeyOf("opacity"));
+        const auto *d = std::get_if<double>(&after);
+        CHECK(d != nullptr && *d == 0.5);
+    }
 }
 
 static void test_display_list() {

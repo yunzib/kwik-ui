@@ -199,6 +199,9 @@ public:
      */
     static std::int64_t nextTimerDelayMs();
 
+    /** @brief 测试观测面：取消集合条目数（已触发 id no-op 回归锁；生产零调用） */
+    static std::size_t cancelledTimerCount();
+
 #if __cplusplus >= 202002L
     // ═══════════════════════════════════════════════════════════
     // 超时 awaitable（糖 = setTimeout）
@@ -306,6 +309,9 @@ private:
     std::uint64_t nextTimerId_ = 1;
     std::priority_queue<TimerEntry, std::vector<TimerEntry>, std::greater<>> timers_;
     std::unordered_set<std::uint64_t> cancelledTimers_;
+    // 仍在堆中的定时器 id：clearTimeout 只对存活 id 记取消——已触发/不
+    // 存在的 id 不落 cancelledTimers_（否则集合无界增长）
+    std::unordered_set<std::uint64_t> liveTimers_;
 
     // 跨线程投递函数
     static std::function<void(std::function<void()>)> s_postToMain;

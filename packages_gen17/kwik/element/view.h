@@ -470,8 +470,10 @@ public:
      * @brief 通过属性描述符表直接写入（不触发 transition 检查）
      * @param prop  属性标识
      * @param value 新值
+     * @return true=已写入（无 writer 的 parse-only 键沿用“接受”语义）；
+     *         false=变体类型与 writer 期望不符，已跳过（不抛异常）
      */
-    void writeProperty(PropId prop, const TypedProp &value);
+    bool writeProperty(PropId prop, const TypedProp &value);
 
     /**
      * @brief 动画引擎每帧回调 — 写入插值结果并标记脏
