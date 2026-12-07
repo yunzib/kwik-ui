@@ -127,6 +127,11 @@ float AnimationEngine::groupProgress(std::uint64_t groupId) {
 // AnimationEngine — 启动
 // ═══════════════════════════════════════════════════════════════════════════
 AnimationHandle AnimationEngine::start(const std::string& viewId, const AnimationDesc& desc, void* root) {
+    void *target = root ? static_cast<void*>(static_cast<View*>(root)->findById(viewId)) : nullptr;
+    return startResolved(viewId, desc, target);
+}
+
+AnimationHandle AnimationEngine::startResolved(const std::string& viewId, const AnimationDesc& desc, void* target) {
     // 若该 viewId + 属性上已有动画 → 先停止旧动画
     for (auto& a : animations_) {
         if (a->viewId == viewId && a->prop == desc.prop && a->state != ActiveAnimation::Finished) {
@@ -160,8 +165,8 @@ AnimationHandle AnimationEngine::start(const std::string& viewId, const Animatio
 
     if (anim->delay <= 0.0) { anim->state = ActiveAnimation::Running; }
 
-    // 高速缓存目标 View 指针，避免后续 root→findById 查找
-    if (root) anim->target_ = static_cast<View*>(root)->findById(viewId);
+    // 目标已由调用方解析（start 单条 / startMulti 按 viewId 批量缓存）
+    anim->target_ = static_cast<View*>(target);
 
     std::uint64_t id = anim->id;
     animations_.push_back(std::move(anim));
@@ -174,8 +179,16 @@ AnimationGroup AnimationEngine::startMulti(const std::vector<AnimationDesc> &des
     std::uint64_t groupId = nextId_++;    // 组 ID 与动画 ID 共享同一个计数器
     std::vector<std::uint64_t> animIds;
 
+    // 同批按 viewId 缓存一次 findById：N 条动画 / 多属性同目标时不再 N 次全树扫
+    std::unordered_map<std::string, void *> targetCache;
     for (auto &desc : descs) {
-        auto handle = start(desc.viewId, desc, root);   // 透传 root
+        void *target = nullptr;
+        if (root) {
+            auto [it, inserted] = targetCache.try_emplace(desc.viewId, nullptr);
+            if (inserted) it->second = static_cast<View*>(root)->findById(desc.viewId);
+            target = it->second;
+        }
+        auto handle = startResolved(desc.viewId, desc, target);
         animIds.push_back(handle.id);
 
         // 将动画绑定到组

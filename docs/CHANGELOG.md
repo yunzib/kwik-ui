@@ -1,5 +1,32 @@
 # 更新日志
 
+# 0.6.3 — 2026-12-07
+### 新增（测试门禁）
+- **render golden image 回归**：`VulkanContext` 支持 swapchain 逐帧回读
+  （`KWIK_CAPTURE` 写 PPM，未开启零命令/零开销）；`KWIK_FORCE_SCALE`
+  固定渲染比例，基线跨显示器可比。新增 `test/tools/golden.py`（标准库
+  PNG 编解码 + 通道差/占比容差，零三方依赖）与 `test/golden/` 7 个静态
+  场景基线；`ctest -L golden` 在 cxx26/cxx17 两条构建线均可跑。
+### 修复
+- **Vulkan 资源创建失败路径收口**：`createBuffer` 补 `vkBindBufferMemory`
+  检查与失败回收；`runOneOff` 全查 begin/end/submit/wait；顶点/索引拷贝
+  失败、图像上传命令/采样器失败、毛玻璃建靶 view/sampler/pool 失败、
+  depth 绑定/视图/布局初始化失败均释放半成品并返回失败；`findMemoryType`
+  无匹配补 warn（保留回退语义）。
+- **backend 初始化/销毁顺序**：初始化失败先销毁全部渲染器再关 context
+  （此前渲染器析构会拿到已销毁的 device）；`shutdown()` 补 `triangle_`/
+  `mesh_` 释放并加幂等守卫。
+### 性能
+- **Image Buffer 内容哈希判等**：解析期计算 64-bit FNV-1a，reconcile 用
+  size + hash 比较，去掉整幅像素的两遍深比较；“同内容不重解码”语义不变，
+  直接构造的 props 惰性回填哈希。
+- **animate 批量目标查找**：`startMulti` 同批按 viewId 缓存一次
+  `findById`，同目标多属性动画不再逐条全树扫描。
+- **Spinner 时间相位**：相位改 `steady_clock` 时间基准（固定 1.3s/圈），
+  转速不再随实际 FPS 漂移；不可见时由绘制早退，不产生重绘。
+- **G2D 命令上界**：重放后命令数超过 65536 时清空并告警一次，防忘记
+  `reset()` 时随绘制调用无界增长。
+
 # 0.6.2 — 2026-12-07
 ### 修复
 - **prop_meta writer 类型容错**：手写行 writer 与生成行 `typed_to_member`

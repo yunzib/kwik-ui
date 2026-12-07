@@ -180,6 +180,22 @@ enum class ImageSource {
     Url,       // 远程 URL (预留, 暂未实现)
 };
 /**
+ * @brief 64-bit FNV-1a 像素内容哈希（ImageProps::data 的内容标识）
+ *
+ * reconcile 每次 State 变更都会重解析整个 buffer；用 size + hash 判等，
+ * 避免对整幅像素做两遍深比较（structPropsEqual + reload 判定）。
+ * 解析期填一次、之后 O(1)；64 位碰撞概率对 UI 内容判定可忽略。
+ */
+inline std::uint64_t imageDataHash(const std::vector<std::uint8_t> &data) {
+    std::uint64_t h = 1469598103934665603ull;
+    for (std::uint8_t b : data) {
+        h ^= b;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+/**
  * @brief 图像属性 — Image 组件专有
  */
 struct ImageProps {
@@ -191,6 +207,10 @@ struct ImageProps {
     ImageSource source = ImageSource::File;
     ImageFit fit = ImageFit::Cover;
     float imageOpacity = 1.0f;    // 图像级透明度 (0.0-1.0)
+    // 像素内容哈希缓存：0 = 未计算（parseImageProps 填充；直接构造的
+    // ImageProps 由比较路径惰性回填）。mutable 供 const 比较缓存。
+    // 契约：data 变更须同步重算 dataHash（生产写入口只有 parseImageProps）。
+    mutable std::uint64_t dataHash = 0;
 };
 
 // ==================== 输入框属性 ====================

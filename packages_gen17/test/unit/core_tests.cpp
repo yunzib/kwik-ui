@@ -526,6 +526,29 @@ static void test_image_upload_receipt_loop() {
     frame2();                                  // 新像素重新入队
     CHECK(be.created.size() == 6);
 
+    // ⑥同内容 Buffer 重复 apply：size+hash 短路零动作（78；此前整幅深比较两次）
+    ImageProps sameIp;
+    sameIp.source = ImageSource::Buffer;
+    sameIp.bufferWidth = 2;
+    sameIp.bufferHeight = 2;
+    sameIp.data.assign(2 * 2 * 4, 200);
+    img2.applyImageProps(std::move(sameIp));
+    CHECK(be.destroyed.size() == 1);           // 未换纹
+    frame2();
+    CHECK(be.created.size() == 6);             // 未重传
+
+    // 同尺寸改一个字节 → 内容哈希不同，仍须换纹重传（哈希判等不吞真实变更）
+    ImageProps changedIp;
+    changedIp.source = ImageSource::Buffer;
+    changedIp.bufferWidth = 2;
+    changedIp.bufferHeight = 2;
+    changedIp.data.assign(2 * 2 * 4, 200);
+    changedIp.data[7] = 201;
+    img2.applyImageProps(std::move(changedIp));
+    CHECK(be.destroyed.size() == 2);
+    frame2();
+    CHECK(be.created.size() == 7);
+
     // 收尾摘键，防域残留影响后续测试
     mgr.destroyBackend(&be);
 }

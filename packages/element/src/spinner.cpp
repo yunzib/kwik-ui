@@ -56,8 +56,13 @@ void Spinner::onDraw(Graphics &graphics) {
     float dotR = sp_.strokeWidth * 0.5f;
     int N = 12;
 
-    // 每帧 0.08 rad ≈ 78 帧/圈 (≈1.3s @60fps)
-    float phase = static_cast<float>(frameCounter_) * 0.04f;
+    // 时间相位：固定 1.3s/圈，不随实际 FPS 漂移（原按帧计数，高刷屏转快、
+    // 掉帧转慢）。不可见时 draw() 在 onDraw 前早退，markDirty 不会空转。
+    const double now =
+        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (startTime_ < 0.0) startTime_ = now;
+    constexpr double kTurnSeconds = 1.3;
+    float phase = static_cast<float>(std::fmod((now - startTime_) * (2.0 * PI / kTurnSeconds), 2.0 * PI));
     float arcRad = sp_.arcLength * PI / 180.0f;
 
     for (int i = 0; i < N; i++) {
@@ -85,8 +90,7 @@ void Spinner::onDraw(Graphics &graphics) {
         graphics.drawRoundedRect(dot, dotR, c);
     }
 
-    frameCounter_++;
-    markDirty();
+    markDirty();    // 可见时持续出帧；不可见由 draw() 早退、此处不会被执行
 }
 
 void Spinner::resolveThemeDefaults() {

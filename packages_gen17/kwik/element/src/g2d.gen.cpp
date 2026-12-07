@@ -88,6 +88,18 @@ void G2D::onDraw(Graphics &graphics) {
 
     graphics.resetClip();
     graphics.restore();
+
+    // 防误用上界：逐帧动画契约是「reset() 后重录」（test/ui/g2d.js），若 JS
+    // 忘记 reset 而持续 push，命令列表随绘制调用无界增长且每帧重放越来越慢。
+    // 重放后超限 → 清空释放峰值内存并告警一次，下一帧重新录制。
+    if (drawList_.size() > kMaxCommands) {
+        if (!overflowWarned_) {
+            Log::warn("G2D 命令数超过上限 {}，已清空；逐帧动画请每帧 reset()", kMaxCommands);
+            overflowWarned_ = true;
+        }
+        drawList_.clear();
+        drawList_.shrink_to_fit();
+    }
 }
 
 // ============================================================================

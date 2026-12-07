@@ -78,12 +78,12 @@ template <> struct PropsMembers<DropdownProps> {
 };
 
 template <> struct PropsMembers<ImageProps> {
-    static constexpr std::size_t count = 8;
+    static constexpr std::size_t count = 9;
     template <typename F> static void each(F &&f, ImageProps &p) {
-        f("src", p.src), f("svg", p.svg), f("data", p.data), f("bufferWidth", p.bufferWidth), f("bufferHeight", p.bufferHeight), f("source", p.source), f("fit", p.fit), f("imageOpacity", p.imageOpacity);
+        f("src", p.src), f("svg", p.svg), f("data", p.data), f("bufferWidth", p.bufferWidth), f("bufferHeight", p.bufferHeight), f("source", p.source), f("fit", p.fit), f("imageOpacity", p.imageOpacity), f("dataHash", p.dataHash);
     }
     template <typename F> static void each2(F &&f, const ImageProps &a, const ImageProps &b) {
-        f("src", a.src, b.src), f("svg", a.svg, b.svg), f("data", a.data, b.data), f("bufferWidth", a.bufferWidth, b.bufferWidth), f("bufferHeight", a.bufferHeight, b.bufferHeight), f("source", a.source, b.source), f("fit", a.fit, b.fit), f("imageOpacity", a.imageOpacity, b.imageOpacity);
+        f("src", a.src, b.src), f("svg", a.svg, b.svg), f("data", a.data, b.data), f("bufferWidth", a.bufferWidth, b.bufferWidth), f("bufferHeight", a.bufferHeight, b.bufferHeight), f("source", a.source, b.source), f("fit", a.fit, b.fit), f("imageOpacity", a.imageOpacity, b.imageOpacity), f("dataHash", a.dataHash, b.dataHash);
     }
 };
 

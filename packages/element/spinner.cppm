@@ -56,5 +56,5 @@ protected:
 
 private:
     SpinnerProps sp_;
-    std::uint64_t frameCounter_ = 0;    /**< 帧计数器，递增驱动旋转角度 */
+    double startTime_ = -1.0;    /**< 首帧 steady_clock 秒（时间相位基准，转速与 FPS 解耦） */
 };

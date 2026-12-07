@@ -325,6 +325,8 @@ ImageProps parseImageProps(PropsExtractor &ex) {
             std::uint8_t *buf = JS_GetArrayBuffer(ctx, &byteLen, raw);
             if (buf && byteLen > 0) {
                 result.data.assign(buf, buf + byteLen);
+                // 内容哈希随解析一并算好：reconcile 判等 O(1)，不再整幅深比较
+                result.dataHash = imageDataHash(result.data);
                 result.source = ImageSource::Buffer;
             }
         }

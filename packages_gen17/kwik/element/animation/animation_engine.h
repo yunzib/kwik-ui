@@ -208,6 +208,10 @@ public:
     auto end() { return animations_.end(); }
 
 private:
+    /** @brief 启动动画（目标已解析为 View*，void* 保持引擎对 element 零依赖）：
+     *  start 与 startMulti 共用；后者按 viewId 批量缓存一次 findById */
+    AnimationHandle startResolved(const std::string& viewId, const AnimationDesc& desc, void* target);
+
     std::vector<std::unique_ptr<ActiveAnimation>> animations_;
     std::uint64_t nextId_ = 1;
 

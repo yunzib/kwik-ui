@@ -29,7 +29,6 @@ module;
 module kwik.element.image;
 import kwik.element.view;
 import kwik.core.props;
-import kwik.core.props_compare;    // structPropsEqual — P1a applyXxxProps 精准标脏
 import kwik.core.types;
 import kwik.core.constraints;
 import kwik.render.graphics;
@@ -43,6 +42,32 @@ bool isSvgExtension(const std::string &path) {
     if (path.size() < 4) return false;
     auto ext = path.substr(path.size() - 4);
     return ext == ".svg" || ext == ".SVG";
+}
+
+// 像素内容哈希：parseImageProps 已填；直接构造的 ImageProps 惰性回填一次
+std::uint64_t cachedDataHash(const ImageProps &p) {
+    if (p.dataHash == 0 && !p.data.empty()) p.dataHash = imageDataHash(p.data);
+    return p.dataHash;
+}
+
+// 内容标识判等（src/svg/data 按 source 取对应字段）：Buffer 只比
+// size + hash，不再整幅深比较
+bool sameImageContent(const ImageProps &a, const ImageProps &b) {
+    if (a.source != b.source) return false;
+    switch (a.source) {
+    case ImageSource::Buffer:
+        return a.bufferWidth == b.bufferWidth && a.bufferHeight == b.bufferHeight
+               && a.data.size() == b.data.size() && cachedDataHash(a) == cachedDataHash(b);
+    case ImageSource::File:
+    case ImageSource::Url: return a.src == b.src;
+    case ImageSource::SvgInline: return a.svg == b.svg;
+    default: return false;
+    }
+}
+
+// 视觉属性判等（内容 + fit/opacity）：全等零动作
+bool sameImageProps(const ImageProps &a, const ImageProps &b) {
+    return sameImageContent(a, b) && a.fit == b.fit && a.imageOpacity == b.imageOpacity;
 }
 } // namespace
 // ============================================================================
@@ -73,8 +98,9 @@ void Image::fireError() {
 // ============================================================================
 void Image::applyImageProps(ImageProps ip) {
     // P1a：与现值全等零动作（标题栏内联 SVG 图标随每轮 reconcile 解析同串，
-    // 全等短路免覆写；reload 判定保持既有磁盘解码防护语义）
-    if (structPropsEqual(ip, imageProps_)) return;
+    // 全等短路免覆写；reload 判定保持既有磁盘解码防护语义）。
+    // Buffer 源走 size + 内容哈希，避免每次 State 变更整幅像素深比较。
+    if (sameImageProps(ip, imageProps_)) return;
     bool reload;
     if (ip.source != imageProps_.source) {
         reload = true;
@@ -82,8 +108,8 @@ void Image::applyImageProps(ImageProps ip) {
         switch (ip.source) {
         case ImageSource::File: reload = ip.src != imageProps_.src; break;
         case ImageSource::Buffer:
-            reload = ip.bufferWidth != imageProps_.bufferWidth || ip.bufferHeight != imageProps_.bufferHeight
-                     || ip.data != imageProps_.data;
+            // 尺寸/字节数/内容哈希任一变化即重解码（hash 已在 parse/上次比较填好）
+            reload = !sameImageContent(ip, imageProps_);
             break;
         case ImageSource::SvgInline: reload = ip.svg != imageProps_.svg; break;
         case ImageSource::Url: reload = ip.src != imageProps_.src; break;

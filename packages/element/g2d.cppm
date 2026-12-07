@@ -194,6 +194,9 @@ private:
                                 StrokePathC, StrokeRingC, DrawImageC, FillTextC, TranslateC, RotateC, ScaleC,
                                 SaveC, RestoreC>;
     std::vector<G2DCmd> drawList_;
+    /** 单帧命令上界（防忘记 reset 的无界增长；重放后超限即清空并告警） */
+    static constexpr std::size_t kMaxCommands = 65536;
+    bool overflowWarned_ = false;    ///< 超限只告警一次，避免逐帧刷屏
 
     // ── 单弧路径追踪（stroke 快速路径：beginPath 后仅一次 arc → Ring SDF）──
     // pure=false 表示路径混入其他构建操作 / 已被 fill/stroke 消费
