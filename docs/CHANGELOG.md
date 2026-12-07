@@ -1,5 +1,15 @@
 # 更新日志
 
+# 0.6.1 — 2026-12-07
+### 修复
+- **pipeline_factory 外部 layout 双销毁**：传入 `externalLayout`（rect 的
+  stroke/shadow、backdrop 的 blurV 复用同一份 pipeline layout）时，若
+  `vkCreateGraphicsPipelines` 失败，工厂回收会销毁调用方借入的 layout，
+  调用方 `destroy()` 再销毁一次 → 双重销毁，并连累引用该 layout 的已建
+  管线。失败回收增加 `out.layout != d.externalLayout` 守卫，只销毁自建
+  对象；`PipeDesc` / `makePipeline` 注释固化“外部对象借入、工厂绝不销毁”
+  契约。
+
 # 0.6.0 — 2026-12-07
 ### 新增（HarmonyOS：ArkTS 薄壳 + XComponent + VK_OHOS_surface）
 - **窗口壳 `PlatformWindowHarmony`**：XComponent 回调桥（surface 创建/变化/

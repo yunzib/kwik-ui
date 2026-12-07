@@ -158,7 +158,11 @@ PipeBundle makePipeline(VkDevice device, VkPipelineCache cache, const PipeDesc &
 
     // ── ⑤ 创建 + 统一回收 ──
     if (vkCreateGraphicsPipelines(device, cache, 1, &ci, nullptr, &out.pipeline) != VK_SUCCESS) {
-        vkDestroyPipelineLayout(device, out.layout, nullptr);
+        // 只回收自建对象：externalLayout 是调用方借入的，销毁它会连累引用
+        // 它的已建管线（rect 的 fill / backdrop 的 blurH），调用方 destroy()
+        // 再销毁一次 → 双重销毁
+        if (out.layout != VK_NULL_HANDLE && out.layout != d.externalLayout)
+            vkDestroyPipelineLayout(device, out.layout, nullptr);
         if (out.setLayout != VK_NULL_HANDLE && out.setLayout != d.externalSetLayout)
             vkDestroyDescriptorSetLayout(device, out.setLayout, nullptr);
         vkDestroyShaderModule(device, vert, nullptr);

@@ -54,6 +54,8 @@ export struct PipeDesc {
     VkRenderPass renderPass = VK_NULL_HANDLE;
 
     // ── 可选：外部复用（多管线共享一份对象——rect 四条共用 layout 等）──
+    // 借入语义：外部对象生命周期归调用方；工厂（含失败回收）绝不销毁，
+    // 只把句柄原样带回 bundle
     VkDescriptorSetLayout externalSetLayout = VK_NULL_HANDLE;   // 空 = 工厂自建
     VkPipelineLayout externalLayout = VK_NULL_HANDLE;           // 传入 = 跳过自建，bundle 原样带回
 };
@@ -67,6 +69,7 @@ export struct PipeBundle {
 /**
  * @brief 创建一条图形管线。内部：shader module（用毕即毁）→ setLayout（可选）
  *    → pipelineLayout → 11 项状态结构（按 DS/blend/动态态枚举填值）→
- *    vkCreateGraphicsPipelines → 任一步失败统一回收已建对象返回空 bundle。
+ *    vkCreateGraphicsPipelines → 任一步失败统一回收**自建**对象（外部借入的
+ *    layout 不在回收范围）返回空 bundle。
  */
 export PipeBundle makePipeline(VkDevice device, VkPipelineCache cache, const PipeDesc &d);
