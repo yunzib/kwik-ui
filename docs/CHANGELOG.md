@@ -1,5 +1,29 @@
 # 更新日志
 
+# 0.6.7 — 2026-12-08
+### 新增（诊断）
+- **统一 JS 异常日志**：`js_exception_report` 拼接 `Error.toString()` 与
+  QuickJS `.stack`；事件适配、Channel on/resolve/reject、LazyList
+  itemBuilder、定时器/rAF、Chart/Video 扩展回调、模块加载/eval 全部
+  改走 `js_log_pending_exception`，回调异常可直接定位到 JS 文件行。
+- **属性诊断**：`PropsExtractor` 记录已消费属性，顶级组件析构时审计
+  未知键并用 Damerau-Levenshtein 给拼写建议；`getEnum` 未命中输出
+  “已用默认值”告警；均按文本进程内去重，重建不刷屏。补齐文档化枚举
+  别名（normal/left/top/nowrap/space-between/数值字重等）避免误报。
+### 修复
+- **Button `pressedScale` 解析断链**：文档与示例一直声明该属性，解析行
+  被注释导致自定义值无效；恢复解析（默认 0.95 仍由结构体兜底）。
+
+# 0.6.6 — 2026-12-08
+### 修复
+- **Input/TextArea 粘贴绕过 maxLength**：`insertAtCursor` 按剩余码点额度
+  截断，切在 UTF-8 边界；额度已满不插入、不触发 `onChange`；TextArea
+  换行也计入上限。
+- **State 嵌套变更不触发重建**：State 的嵌套对象/数组在读取时包装为
+  缓存 Proxy，`state.user.name = x`、`state.items.push(x)`、`delete`
+  转发原对象后通知重建；Proxy 按 target 缓存保证身份稳定；数组检测
+  `js_value_is_array` 穿透 Proxy（LazyList/Table/theme 同步修正）。
+
 # 0.6.5 — 2026-12-07
 ### 性能（纹理驻留）
 - **纹理像素记账 + 预算/LRU 回收**：`TextureManager` 按 backend 域记

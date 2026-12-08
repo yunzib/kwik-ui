@@ -35,6 +35,17 @@ static std::size_t utf8CharCount(const std::string &s) {
         if ((s[i] & 0xC0) != 0x80) ++n;
     return n;
 }
+/// @return 前 maxChars 个码点占用的字节数（不拆多字节序列）
+static std::size_t utf8PrefixBytes(const std::string &s, std::size_t maxChars) {
+    if (maxChars == 0) return 0;
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if ((s[i] & 0xC0) == 0x80) continue;    // 续字节：属于当前码点
+        if (count == maxChars) return i;
+        ++count;
+    }
+    return s.size();
+}
 // ════════════════════════════════════════════════════════
 // 辅助 — UTF-8 字节游标前进一个字符
 // ════════════════════════════════════════════════════════
@@ -109,11 +120,22 @@ Size TextArea::onMeasure(Constraints constraints) {
 // ════════════════════════════════════════════════════════
 // 编辑操作 (复用 Input 的 UTF-8 逻辑)
 // ════════════════════════════════════════════════════════
-void TextArea::insertAtCursor(const std::string &utf8) {
+bool TextArea::insertAtCursor(const std::string &utf8) {
     cursorBytePos_ = std::min(cursorBytePos_, text_.size());    // 越界光标防御（新-5）
-    text_.insert(cursorBytePos_, utf8);
-    cursorBytePos_ += utf8.size();
+    if (utf8.empty()) return false;
+    std::size_t bytes = utf8.size();
+    if (props_.maxLength > 0) {
+        // maxLength 按码点数：粘贴按剩余额度截断，且不拆 UTF-8 序列
+        const std::size_t used = utf8CharCount(text_);
+        const std::size_t limit = static_cast<std::size_t>(props_.maxLength);
+        const std::size_t remaining = used >= limit ? 0 : limit - used;
+        bytes = utf8PrefixBytes(utf8, remaining);
+    }
+    if (bytes == 0) return false;
+    text_.insert(cursorBytePos_, utf8, 0, bytes);
+    cursorBytePos_ += bytes;
     selectionStart_ = cursorBytePos_;    // 编辑即折叠选区
+    return true;
 }
 void TextArea::deleteBeforeCursor() {
     if (cursorBytePos_ == 0 || text_.empty()) return;
@@ -393,7 +415,7 @@ bool TextArea::onEvent(const DispatchEvent &event) {
         // 控制字符统一过滤（与 Input 同口径）：DEL 与 C1 区塑形成 notdef
         if ((cp < 0x20 && cp != '\n') || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F)) return false;
         if (cp != '\n' && props_.maxLength > 0 && utf8CharCount(text_) >= (std::size_t)props_.maxLength) return true;
-        insertAtCursor(cp == '\n' ? "\n" : codepointToUtf8(cp));
+        if (!insertAtCursor(cp == '\n' ? "\n" : codepointToUtf8(cp))) return true;    // 额度已满：消费但不改
         cursorVisible_ = true;
         lastBlinkTime_ =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -476,8 +498,7 @@ bool TextArea::onEvent(const DispatchEvent &event) {
                 if (auto *clip = clipOf(*this); clip && !props_.readOnly) {
                     std::string clipText;
                     if (clip->getText(clipText) && !clipText.empty()) {
-                        insertAtCursor(clipText);
-                        fireChange();
+                        if (insertAtCursor(clipText)) fireChange();
                     }
                 }
             }

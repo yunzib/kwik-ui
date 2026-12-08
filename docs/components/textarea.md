@@ -28,6 +28,9 @@ docsite: textarea（五节：非受控读写 / ref 绑定与 onChange / 外观�
 }
 ```
 
+> `maxLength` 按字符数（码点）计，换行也计入；粘贴超出剩余额度时按 UTF-8
+> 边界截断，额度已满不插入、不触发 `onChange`。
+
 ## 编辑与导航
 
 - Enter 换行；宽度感知软换行

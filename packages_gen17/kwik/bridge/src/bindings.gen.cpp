@@ -49,7 +49,14 @@ static JSClassID channel_class_id = 0;
 
 // ---------- State 内部数据结构 ----------
 struct StateData {
-    JSValue data;    // 持有的真实 JS 对象
+    JSValue data = JS_UNDEFINED;    // 持有的真实 JS 对象
+    JSValue handler = JS_UNDEFINED; // 嵌套 Proxy handler（持 State 引用）
+    std::unordered_map<JSObject *, JSValue> nestedProxies;    // 原始对象 → 缓存 Proxy
+    JSClassID plainObjectClassId = 0;    // 普通对象类 ID（只包 JSON 形对象/数组）
+
+    StateData() = default;
+    StateData(const StateData &) = delete;
+    StateData &operator=(const StateData &) = delete;
 };
 
 // ---------- Channel 内部数据结构 ----------
@@ -78,9 +85,9 @@ static void resolveRefProp(JSContext *ctx, JSValueConst props, const char *propN
     if (!propName || !JS_IsObject(props)) return;
 
     JSValue val = JS_GetPropertyStr(ctx, props, propName);
-    bool isArr = JS_IsArray(val);
+    bool isArr = js_value_is_array(ctx, val);
     // Log::debug("[ref] CHECK: prop='{}' isArray={}", propName, isArr);
-    if (JS_IsUndefined(val) || !JS_IsArray(val)) {
+    if (JS_IsUndefined(val) || !js_value_is_array(ctx, val)) {
         JS_FreeValue(ctx, val);
         return;
     }
@@ -179,7 +186,7 @@ static JSValue makeElement(JSContext *ctx, const char *type, JSValueConst props,
 
     if (JS_IsObject(props)) {
         JSValue tv = JS_GetPropertyStr(ctx, props, "text");
-        bool isArr = JS_IsArray(tv);
+        bool isArr = js_value_is_array(ctx, tv);
         // Log::debug("[ref] FINAL: type='{}' textIsArray={}", type, isArr);
         JS_FreeValue(ctx, tv);
     }
@@ -213,7 +220,7 @@ static JSValue collectChildren(JSContext *ctx, int argc, JSValueConst *argv, int
     JSValue arr = JS_NewArray(ctx);
     std::uint32_t n = 0;
     for (int i = first; i < argc; ++i) {
-        if (JS_IsArray(argv[i])) {
+        if (js_value_is_array(ctx, argv[i])) {
             JSValue lenVal = JS_GetPropertyStr(ctx, argv[i], "length");
             std::uint32_t len = 0;
             JS_ToUint32(ctx, &len, lenVal);
@@ -232,19 +239,115 @@ static JSValue collectChildren(JSContext *ctx, int argc, JSValueConst *argv, int
 
 /** @brief 首参是否配置对象（非数组、非已是元素描述符 {type:...} 的对象） */
 static bool isPropsArg(JSContext *ctx, JSValueConst v) {
-    if (!JS_IsObject(v) || JS_IsArray(v)) return false;
+    if (!JS_IsObject(v) || js_value_is_array(ctx, v)) return false;
     JSValue tv = JS_GetPropertyStr(ctx, v, "type");
     const bool hasType = !JS_IsUndefined(tv);
     JS_FreeValue(ctx, tv);
     return !hasType;
 }
 
+// ── State 嵌套 Proxy（111）──
+// State 顶层 set 由 exotic state_set_property 捕获；嵌套对象/数组的
+// `state.user.name = x` / `state.items.push(x)` 不经过顶层 trap。这里在
+// get 时把 JSON 形对象/数组包成 Proxy：set/delete 转发原 target 后通知
+// rebuildTree。只包普通对象与数组（Date/Map/函数等保持原样，避免破坏
+// 内部槽语义）。Proxy 按 target 缓存，保证 `state.user === state.user`。
+static JSValue state_proxy_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue state_proxy_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue state_proxy_delete(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+
+static bool state_should_wrap(JSContext *ctx, JSValueConst v, const StateData *sd) {
+    if (!JS_IsObject(v) || JS_IsFunction(ctx, v) || JS_IsProxy(v)) return false;
+    if (JS_IsArray(v)) return true;
+    return sd->plainObjectClassId != 0 && JS_GetClassID(v) == sd->plainObjectClassId;
+}
+
+static StateData *state_from_handler(JSContext *ctx, JSValueConst handler) {
+    JSValue stateObj = JS_GetPropertyStr(ctx, handler, "__kwik_state");
+    if (!JS_IsObject(stateObj)) {
+        JS_FreeValue(ctx, stateObj);
+        return nullptr;
+    }
+    auto *sd = static_cast<StateData *>(JS_GetOpaque(stateObj, state_class_id));
+    JS_FreeValue(ctx, stateObj);
+    return sd;
+}
+
+static void state_notify_nested(JSContext *ctx, JSValueConst handler) {
+    if (!state_from_handler(ctx, handler)) return;
+    if (auto renCb = get_render_callback()) renCb();
+}
+
+static JSValue state_wrap_nested(JSContext *ctx, StateData *sd, JSValueConst target) {
+    JSObject *key = static_cast<JSObject *>(JS_VALUE_GET_PTR(target));
+    auto it = sd->nestedProxies.find(key);
+    if (it != sd->nestedProxies.end()) return JS_DupValue(ctx, it->second);
+    if (JS_IsUndefined(sd->handler)) return JS_DupValue(ctx, target);    // 防御：未装 handler
+    JSValue proxy = JS_NewProxy(ctx, target, sd->handler);
+    if (JS_IsException(proxy)) return proxy;
+    sd->nestedProxies.emplace(key, JS_DupValue(ctx, proxy));    // 缓存持一份，身份稳定
+    return proxy;
+}
+
+static JSValue state_make_handler(JSContext *ctx, JSValueConst stateObj) {
+    JSValue h = JS_NewObject(ctx);
+    if (JS_IsException(h)) return h;
+    JS_SetPropertyStr(ctx, h, "get", JS_NewCFunction(ctx, state_proxy_get, "get", 3));
+    JS_SetPropertyStr(ctx, h, "set", JS_NewCFunction(ctx, state_proxy_set, "set", 4));
+    JS_SetPropertyStr(ctx, h, "deleteProperty", JS_NewCFunction(ctx, state_proxy_delete, "deleteProperty", 3));
+    // handler 持 State 引用：嵌套 Proxy 存活期间 StateData 不得回收
+    JS_SetPropertyStr(ctx, h, "__kwik_state", JS_DupValue(ctx, stateObj));
+    return h;
+}
+
+static JSValue state_proxy_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 2) return JS_EXCEPTION;
+    JSAtom atom = JS_ValueToAtom(ctx, argv[1]);
+    if (atom == JS_ATOM_NULL) return JS_EXCEPTION;
+    JSValue val = JS_GetProperty(ctx, argv[0], atom);
+    JS_FreeAtom(ctx, atom);
+    if (JS_IsException(val)) return val;
+    StateData *sd = state_from_handler(ctx, this_val);
+    if (sd && state_should_wrap(ctx, val, sd)) {
+        JSValue proxy = state_wrap_nested(ctx, sd, val);
+        JS_FreeValue(ctx, val);
+        return proxy;
+    }
+    return val;
+}
+
+static JSValue state_proxy_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 3) return JS_EXCEPTION;
+    JSAtom atom = JS_ValueToAtom(ctx, argv[1]);
+    if (atom == JS_ATOM_NULL) return JS_EXCEPTION;
+    int ret = JS_SetProperty(ctx, argv[0], atom, JS_DupValue(ctx, argv[2]));
+    JS_FreeAtom(ctx, atom);
+    if (ret < 0) return JS_EXCEPTION;
+    if (ret == 0) return JS_FALSE;
+    state_notify_nested(ctx, this_val);
+    return JS_TRUE;
+}
+
+static JSValue state_proxy_delete(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 2) return JS_EXCEPTION;
+    JSAtom atom = JS_ValueToAtom(ctx, argv[1]);
+    if (atom == JS_ATOM_NULL) return JS_EXCEPTION;
+    int ret = JS_DeleteProperty(ctx, argv[0], atom, 0);
+    JS_FreeAtom(ctx, atom);
+    if (ret < 0) return JS_EXCEPTION;
+    if (ret == 0) return JS_FALSE;
+    state_notify_nested(ctx, this_val);
+    return JS_TRUE;
+}
+
 static void state_gc_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func) {
     Log::debug("State gc_mark called");
     StateData *sd = static_cast<StateData *>(JS_GetOpaque(val, state_class_id));
     if (sd) {
-        // 告诉 GC：我持有 sd->data，请不要提前回收它
+        // 告诉 GC：我持有 data / handler / 缓存的嵌套 Proxy
         JS_MarkValue(rt, sd->data, mark_func);
+        if (!JS_IsUndefined(sd->handler)) JS_MarkValue(rt, sd->handler, mark_func);
+        for (auto &entry : sd->nestedProxies) JS_MarkValue(rt, entry.second, mark_func);
     }
 }
 
@@ -253,9 +356,11 @@ static void state_finalizer(JSRuntime *rt, JSValue val) {
     Log::debug("State finalizer called");
     StateData *sd = static_cast<StateData *>(JS_GetOpaque(val, state_class_id));
     if (sd) {
-        JS_FreeValueRT(rt, sd->data);
-        // 【修复】：必须改回 js_free_rt，与 js_mallocz 配对
-        js_free_rt(rt, sd);
+        if (!JS_IsUndefined(sd->data)) JS_FreeValueRT(rt, sd->data);
+        if (!JS_IsUndefined(sd->handler)) JS_FreeValueRT(rt, sd->handler);
+        for (auto &entry : sd->nestedProxies) JS_FreeValueRT(rt, entry.second);
+        sd->nestedProxies.clear();
+        delete sd;
     }
 }
 
@@ -265,7 +370,14 @@ static JSValue state_get_property(JSContext *ctx, JSValueConst obj, JSAtom atom,
     if (!sd) return JS_UNDEFINED;
 
     JSValue val = JS_GetProperty(ctx, sd->data, atom);
-    if (!JS_IsUndefined(val)) { return val; }
+    if (!JS_IsUndefined(val)) {
+        if (state_should_wrap(ctx, val, sd)) {
+            JSValue proxy = state_wrap_nested(ctx, sd, val);
+            JS_FreeValue(ctx, val);
+            return proxy;
+        }
+        return val;
+    }
 
     JSValue proto = JS_GetClassProto(ctx, state_class_id);
     if (JS_IsException(proto)) return JS_UNDEFINED;
@@ -343,7 +455,7 @@ static JSValue js_view(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
 static JSValue js_root(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     JSValue props = JS_UNDEFINED;
     int first = 0;
-    if (argc >= 1 && JS_IsObject(argv[0]) && !JS_IsArray(argv[0])) {
+    if (argc >= 1 && JS_IsObject(argv[0]) && !js_value_is_array(ctx, argv[0])) {
         JSValue tv = JS_GetPropertyStr(ctx, argv[0], "type");
         bool hasType = !JS_IsUndefined(tv);
         JS_FreeValue(ctx, tv);
@@ -352,7 +464,7 @@ static JSValue js_root(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     JSValue children = JS_NewArray(ctx);
     int n = 0;
     for (int i = first; i < argc; i++) {
-        if (JS_IsArray(argv[i])) {
+        if (js_value_is_array(ctx, argv[i])) {
             std::uint32_t len = 0;
             JSValue lenVal = JS_GetPropertyStr(ctx, argv[i], "length");
             JS_ToUint32(ctx, &len, lenVal);
@@ -687,13 +799,18 @@ static JSValue js_revealText(JSContext *ctx, JSValueConst this_val, int argc, JS
 
 static JSValue js_state_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv) {
     Log::info("Creating State instance");
-    StateData *sd;
+    StateData *sd = new (std::nothrow) StateData();
+    if (!sd) return JS_EXCEPTION;
     JSValue obj = JS_UNDEFINED;
     JSValue proto = JS_UNDEFINED;
+    JSValue plain = JS_UNDEFINED;
 
-    // 分配内存
-    sd = (StateData *)js_mallocz(ctx, sizeof(*sd));
-    if (!sd) return JS_EXCEPTION;
+    // 记录普通对象类 ID：嵌套 Proxy 只包 JSON 形对象/数组
+    plain = JS_NewObject(ctx);
+    if (JS_IsException(plain)) goto fail;
+    sd->plainObjectClassId = JS_GetClassID(plain);
+    JS_FreeValue(ctx, plain);
+    plain = JS_UNDEFINED;
 
     // 初始化内部 JS 对象
     if (argc > 0 && JS_IsObject(argv[0])) {
@@ -710,15 +827,23 @@ static JSValue js_state_constructor(JSContext *ctx, JSValueConst new_target, int
     obj = JS_NewObjectProtoClass(ctx, proto, state_class_id);
     if (JS_IsException(obj)) goto fail;
     JS_FreeValue(ctx, proto);    // ← 释放 proto 引用
-    // // 绑定内部数据
-    JS_SetOpaque(obj, sd);
+    proto = JS_UNDEFINED;
+
+    // 嵌套 Proxy handler（持 State 引用；成功后 StateData 才挂到 obj）
+    sd->handler = state_make_handler(ctx, obj);
+    if (JS_IsException(sd->handler)) goto fail;
+    if (JS_SetOpaque(obj, sd) < 0) goto fail;
 
     Log::info("State instance initialized");
     return obj;
 
 fail:
-    js_free(ctx, sd);
+    if (!JS_IsUndefined(plain)) JS_FreeValue(ctx, plain);
+    if (!JS_IsUndefined(proto)) JS_FreeValue(ctx, proto);
+    if (!JS_IsUndefined(sd->handler)) JS_FreeValue(ctx, sd->handler);
+    if (!JS_IsUndefined(sd->data)) JS_FreeValue(ctx, sd->data);
     JS_FreeValue(ctx, obj);
+    delete sd;
     return JS_EXCEPTION;
 }
 
@@ -903,7 +1028,7 @@ static JSValue js_animate(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     View *root = static_cast<View *>(qctx->getUserPointer());
 
     std::vector<View *> targets;
-    if (JS_IsArray(argv[0])) {
+    if (js_value_is_array(ctx, argv[0])) {
         // 数组形式：['id0', 'id1', 'id2']
         std::uint32_t arrLen = 0;
         JSValue lenVal = JS_GetPropertyStr(ctx, argv[0], "length");
@@ -959,7 +1084,7 @@ static JSValue js_animate(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         if (propSeen[static_cast<std::size_t>(prop)]) return;
         AnimProp ap;
         ap.prop = prop;
-        if (JS_IsArray(jsVal)) {
+        if (js_value_is_array(ctx, jsVal)) {
             std::uint32_t vLen = 0;
             JSValue lenVal = JS_GetPropertyStr(ctx, jsVal, "length");
             JS_ToUint32(ctx, &vLen, lenVal);
@@ -1053,7 +1178,7 @@ static JSValue js_animate(JSContext *ctx, JSValueConst this_val, int argc, JSVal
             const char *s = JS_ToCString(ctx, e);
             opts.easing = parseEasing(s);
             JS_FreeCString(ctx, s);
-        } else if (JS_IsArray(e)) {
+        } else if (js_value_is_array(ctx, e)) {
             // 检查数组长度
             std::uint32_t len = 0;
             JSValue lenVal = JS_GetPropertyStr(ctx, e, "length");
@@ -1117,7 +1242,7 @@ static JSValue js_animate(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         JS_FreeValue(ctx, dir);
 
         auto kf = JS_GetPropertyStr(ctx, argv[2], "keyframes");
-        if (JS_IsArray(kf)) {
+        if (js_value_is_array(ctx, kf)) {
             std::uint32_t len = 0;
             JSValue lenVal = JS_GetPropertyStr(ctx, kf, "length");
             JS_ToUint32(ctx, &len, lenVal);
@@ -1474,7 +1599,7 @@ static JSValue js_theme_provider(JSContext *ctx, JSValueConst this_val, int argc
     // 节点静默跳过 → 整组子元素丢失（docsite theme 页演示卡曾呈空）。
     JSValue props = JS_UNDEFINED;
     int first = 0;
-    if (argc > 0 && JS_IsObject(argv[0]) && !JS_IsArray(argv[0])) {
+    if (argc > 0 && JS_IsObject(argv[0]) && !js_value_is_array(ctx, argv[0])) {
         // 带 type 的是元素描述符（缺省 props 直传子元素），不是配置对象
         JSValue tv = JS_GetPropertyStr(ctx, argv[0], "type");
         bool hasType = !JS_IsUndefined(tv);
@@ -1484,7 +1609,7 @@ static JSValue js_theme_provider(JSContext *ctx, JSValueConst this_val, int argc
     JSValue children = JS_NewArray(ctx);
     int n = 0;
     for (int i = first; i < argc; i++) {
-        if (JS_IsArray(argv[i])) {
+        if (js_value_is_array(ctx, argv[i])) {
             std::uint32_t len = 0;
             JSValue lenVal = JS_GetPropertyStr(ctx, argv[i], "length");
             JS_ToUint32(ctx, &len, lenVal);
@@ -1576,11 +1701,7 @@ static std::shared_ptr<JSValueRef> takeTimerCallback(JSContext *ctx, int argc, J
 static void invokeTimerCallback(JSContext *ctx, const std::shared_ptr<JSValueRef> &h, const char *tag) {
     JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 0, nullptr);
     if (JS_IsException(ret)) {
-        JSValue exc = JS_GetException(ctx);
-        const char *s = JS_ToCString(ctx, exc);
-        Log::error("[{}] callback error: {}", tag, s ? s : "unknown");
-        JS_FreeCString(ctx, s);
-        JS_FreeValue(ctx, exc);
+        js_log_pending_exception(ctx, tag);
     }
     JS_FreeValue(ctx, ret);
 }
@@ -1652,7 +1773,7 @@ static JSValue js_setDragRegions(JSContext *ctx, JSValueConst, int argc, JSValue
     auto *w = jsWindow_();
     if (!w) return JS_UNDEFINED;
     std::vector<DragRegion> regions;
-    if (argc >= 1 && JS_IsArray(argv[0])) {
+    if (argc >= 1 && js_value_is_array(ctx, argv[0])) {
         JSValue lenV = JS_GetPropertyStr(ctx, argv[0], "length");
         std::int32_t n = 0;
         JS_ToInt32(ctx, &n, lenV);

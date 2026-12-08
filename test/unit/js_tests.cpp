@@ -2394,6 +2394,64 @@ static void test_slider_reflect_parse() {
     }
 }
 
+// 137：统一异常日志取 .stack（事件/Channel/定时器共用出口）
+static void test_js_exception_report() {
+    JSContext *c = g_ctx->getPtr();
+    const char code[] = "function probe(){\n  throw new Error('boom');\n}\nprobe();";
+    JSValue ret = JS_Eval(c, code, sizeof(code) - 1, "stack_probe.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_IsException(ret));
+    JSValue exc = JS_GetException(c);
+    std::string report = js_exception_report(c, exc);
+    CHECK(report.find("boom") != std::string::npos);
+    CHECK(report.find("stack_probe.js") != std::string::npos);    // 行号定位依赖文件名
+    JS_FreeValue(c, exc);
+    JS_FreeValue(c, ret);
+}
+
+// 137：未知属性拼写建议 + 未知枚举告警；文档化别名不得误报
+static void test_props_diagnostics() {
+    JSContext *c = g_ctx->getPtr();
+    {    // 未知属性给拼写建议；未知枚举值告警（默认值保留）
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "text", JS_NewString(c, "x"));
+        JS_SetPropertyStr(c, props, "fontSzie", JS_NewFloat64(c, 12));    // fontSize 换位
+        JS_SetPropertyStr(c, props, "textAlign", JS_NewString(c, "centerr"));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        parseViewProps(ex);
+        TextContent tc = parseTextContent(ex);
+        CHECK(tc.text == "x");
+        const auto &diag = ex.diagnose("Text");
+        bool typo = false, badEnum = false;
+        for (auto &w : diag) {
+            if (w.find("fontSzie") != std::string::npos && w.find("fontSize") != std::string::npos) typo = true;
+            if (w.find("centerr") != std::string::npos) badEnum = true;
+        }
+        CHECK(typo);
+        CHECK(badEnum);
+    }
+    {    // 文档化的 pressedScale 必须真正生效（137 告警暴露的解析断链）
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "pressedScale", JS_NewFloat64(c, 0.9));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ButtonStateProps bs = parseButtonState(ex);
+        CHECK(bs.pressedScale == 0.9f);
+    }
+    {    // 文档化别名（normal/left/top 等）不得误报
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "text", JS_NewString(c, "x"));
+        JS_SetPropertyStr(c, props, "fontWeight", JS_NewString(c, "normal"));
+        JS_SetPropertyStr(c, props, "textAlign", JS_NewString(c, "left"));
+        JS_SetPropertyStr(c, props, "verticalAlign", JS_NewString(c, "top"));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        parseViewProps(ex);
+        parseTextContent(ex);
+        CHECK(ex.diagnose("Text").empty());
+    }
+}
+
 int main() {
     g_ctx = std::make_unique<QuickJSContext>();
     // kwikui 模块注册通常由 KwikRuntime::init 完成；headless 夹具自行注册
@@ -2402,6 +2460,8 @@ int main() {
 
     test_t06_data_driven();
     test_slider_reflect_parse();         // 反射桥首批试点（Slider parse 等价/元数据/复用）
+    test_js_exception_report();          // 137：异常诊断统一取 .stack（文件名可定位）
+    test_props_diagnostics();            // 137：未知属性拼写建议 / 未知枚举告警 / 别名零误报
     test_dump_tree_observability();      // dumpTree 观测出口（F16 地基；须在 storm 前保纯净 VM）
     test_state_update_enumerates_string_keys();
     test_l1_illegal_input_no_crash();

@@ -5,6 +5,69 @@ module;
 
 module kwik.engine.js_value;
 
+import kwik.core.log;
+
+
+bool js_value_is_array(JSContext *ctx, JSValueConst v) {
+    if (!ctx) return false;
+    if (JS_IsArray(v)) return true;    // 热路径：普通数组零引用计数开销
+    if (!JS_IsProxy(v)) return false;
+    JSValue cur = JS_DupValue(ctx, v);
+    for (int depth = 0; depth < 32; ++depth) {
+        JSValue target = JS_GetProxyTarget(ctx, cur);
+        JS_FreeValue(ctx, cur);
+        if (JS_IsException(target)) {
+            JS_FreeValue(ctx, target);
+            return false;
+        }
+        if (JS_IsArray(target)) {
+            JS_FreeValue(ctx, target);
+            return true;
+        }
+        if (!JS_IsProxy(target)) {
+            JS_FreeValue(ctx, target);
+            return false;
+        }
+        cur = target;
+    }
+    JS_FreeValue(ctx, cur);
+    return false;
+}
+
+std::string js_exception_report(JSContext *ctx, JSValueConst exc) {
+    if (!ctx) return "unknown";
+    std::string out;
+    JSValue stackVal = JS_UNDEFINED;
+    const char *stack = nullptr;
+    if (JS_IsObject(exc)) {
+        stackVal = JS_GetPropertyStr(ctx, exc, "stack");
+        if (JS_IsException(stackVal)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));    // stack getter 抛错：清掉，回退 message
+            stackVal = JS_UNDEFINED;
+        } else if (JS_IsString(stackVal)) {
+            stack = JS_ToCString(ctx, stackVal);
+        }
+    }
+    const char *msg = JS_ToCString(ctx, exc);
+    out = msg ? msg : "unknown";
+    if (msg) JS_FreeCString(ctx, msg);
+    // QuickJS 的 stack 只有调用帧（首行不含 message），两者拼接才是完整诊断
+    if (stack && stack[0]) {
+        out += '\n';
+        out += stack;
+    }
+    if (stack) JS_FreeCString(ctx, stack);
+    JS_FreeValue(ctx, stackVal);
+    return out;
+}
+
+void js_log_pending_exception(JSContext *ctx, const char *tag) {
+    if (!ctx) return;
+    JSValue exc = JS_GetException(ctx);
+    std::string report = js_exception_report(ctx, exc);
+    Log::error("[{}] JS exception: {}", tag ? tag : "JS", report);
+    JS_FreeValue(ctx, exc);
+}
 
     float JSValueRef::toFloat() const {
         double d;

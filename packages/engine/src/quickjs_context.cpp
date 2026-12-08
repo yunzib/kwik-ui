@@ -220,6 +220,7 @@ bool QuickJSContext::extractDefaultExport(JSValue namespaceObj) {
     JSValue defaultExport = JS_GetPropertyStr(context, namespaceObj, "default");
     // Log::info("Default export obtained: {}", JS_IsUndefined(defaultExport) ? "undefined" : "defined");
     if (JS_IsException(defaultExport)) {    // ← 新增：module 在 TDZ 时返回异常值
+        js_log_pending_exception(context, "DefaultExport");
         JS_FreeValue(context, defaultExport);
         return false;
     }
@@ -233,16 +234,7 @@ bool QuickJSContext::extractDefaultExport(JSValue namespaceObj) {
     if (JS_IsFunction(context, rootView)) {
         expandedRoot = JS_Call(context, rootView, JS_UNDEFINED, 0, nullptr);
         if (JS_IsException(expandedRoot)) {
-            JSValue exc = JS_GetException(context);
-            const char *str = JS_ToCString(context, exc);
-            Log::error("Default export function threw: {}", str ? str : "unknown");
-            JSValue stk = JS_GetPropertyStr(context, exc, "stack");
-            const char *s = JS_ToCString(context, stk);
-            Log::error("Default export function threw: {}", s ? s : "unknown");
-            JS_FreeCString(context, s);
-            JS_FreeValue(context, stk);
-            JS_FreeCString(context, str);
-            JS_FreeValue(context, exc);
+            js_log_pending_exception(context, "DefaultExport");
             JS_FreeValue(context, expandedRoot);
             expandedRoot = JS_NULL;
             return false;
@@ -300,13 +292,10 @@ bool QuickJSContext::evalModule(const std::string &code, const std::string &name
         JS_Eval(context, code.c_str(), code.size(), name.c_str(), JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(func_val)) {
         JSValue exception = JS_GetException(context);
-        const char *err = JS_ToCString(context, exception);
-        Log::error("Eval JS Module Error:{}: {}", name, err ? err : "unknown");
-        if (err) {
-            std::string hint = suggestKwikUISymbol(err);
-            if (!hint.empty()) Log::error("{}", hint);
-        }
-        JS_FreeCString(context, err);
+        std::string report = js_exception_report(context, exception);
+        Log::error("Eval JS Module Error:{}: {}", name, report);
+        std::string hint = suggestKwikUISymbol(report.c_str());
+        if (!hint.empty()) Log::error("{}", hint);
         JS_FreeValue(context, exception);
         JS_FreeValue(context, func_val);
         return false;
@@ -319,19 +308,10 @@ bool QuickJSContext::evalModule(const std::string &code, const std::string &name
     JSValue exec_ret = JS_EvalFunction(context, func_val);
     if (JS_IsException(exec_ret)) {
         JSValue exception = JS_GetException(context);
-        const char *err = JS_ToCString(context, exception);
-        Log::error("Eval JS Module Error:{}: {}", name, err ? err : "unknown");
-        if (err) {
-            std::string hint = suggestKwikUISymbol(err);
-            if (!hint.empty()) Log::error("{}", hint);
-        }
-        // 提取 stack 行号信息
-        JSValue stackVal = JS_GetPropertyStr(context, exception, "stack");
-        const char *stack = JS_ToCString(context, stackVal);
-        if (stack && stack[0]) { Log::error("Module execution error: {}", stack); }
-        JS_FreeCString(context, stack);
-        JS_FreeValue(context, stackVal);
-        JS_FreeCString(context, err);
+        std::string report = js_exception_report(context, exception);
+        Log::error("Eval JS Module Error:{}: {}", name, report);
+        std::string hint = suggestKwikUISymbol(report.c_str());
+        if (!hint.empty()) Log::error("{}", hint);
         JS_FreeValue(context, exception);
         JS_FreeValue(context, exec_ret);
         return false;
@@ -358,11 +338,7 @@ bool QuickJSContext::evalModule(const std::string &code, const std::string &name
 bool QuickJSContext::evalScript(const std::string &code) {
     JSValue result = JS_Eval(context, code.c_str(), code.size(), "<script>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(result)) {
-        JSValue exception = JS_GetException(context);
-        const char *err = JS_ToCString(context, exception);
-        Log::error("[QuickJS Script Error] {}", err ? err : "unknown");
-        JS_FreeCString(context, err);
-        JS_FreeValue(context, exception);
+        js_log_pending_exception(context, "EvalScript");
         JS_FreeValue(context, result);
         return false;
     }
@@ -398,16 +374,7 @@ void QuickJSContext::expandRootView() {
         if (!JS_IsUndefined(expandedRoot)) { JS_FreeValue(context, expandedRoot); }
         expandedRoot = JS_Call(context, rootView, JS_UNDEFINED, 0, nullptr);
         if (JS_IsException(expandedRoot)) {
-            JSValue exc = JS_GetException(context);
-            const char *str = JS_ToCString(context, exc);
-            Log::error("expandRootView threw: {}", str ? str : "unknown");
-            JSValue stk = JS_GetPropertyStr(context, exc, "stack");
-            const char *s = JS_ToCString(context, stk);
-            Log::error("expandRootView threw: {}", s ? s : "unknown");
-            JS_FreeCString(context, s);
-            JS_FreeValue(context, stk);
-            JS_FreeCString(context, str);
-            JS_FreeValue(context, exc);
+            js_log_pending_exception(context, "expandRootView");
             JS_FreeValue(context, expandedRoot);
             expandedRoot = JS_NULL;
         }
@@ -431,11 +398,7 @@ bool QuickJSContext::evalBytecodeModule(const char *module_name) {
     JSValue obj = JS_ReadObject(context, it->second.first, it->second.second, JS_READ_OBJ_BYTECODE);
     if (JS_IsException(obj)) {
         // 手动提取错误信息（避免依赖 js_std_dump_error）
-        JSValue exception = JS_GetException(context);
-        const char *err = JS_ToCString(context, exception);
-        Log::error("[Bytecode] 反序列化失败: {}", err ? err : "unknown");
-        JS_FreeCString(context, err);
-        JS_FreeValue(context, exception);
+        js_log_pending_exception(context, "Bytecode:read");
         return false;
     }
 
@@ -448,11 +411,7 @@ bool QuickJSContext::evalBytecodeModule(const char *module_name) {
     // 执行模块（此时 obj 被 QuickJS 消费，但 m 指针依然有效）
     JSValue ret = JS_EvalFunction(context, obj);
     if (JS_IsException(ret)) {
-        JSValue exception = JS_GetException(context);
-        const char *err = JS_ToCString(context, exception);
-        Log::error("[Bytecode] 模块执行失败: {}", err ? err : "unknown");
-        JS_FreeCString(context, err);
-        JS_FreeValue(context, exception);
+        js_log_pending_exception(context, "Bytecode:eval");
         JS_FreeValue(context, ret);
         return false;
     }
@@ -524,6 +483,8 @@ JSModuleDef *QuickJSContext::moduleLoader(JSContext *ctx, const char *module_nam
         JS_Eval(ctx, source.c_str(), source.size(), filePath.c_str(), JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(func_val)) {
         Log::error("[KwiK Error] Module compile failed: {}", filePath);
+        js_log_pending_exception(ctx, "module:compile");
+        JS_FreeValue(ctx, func_val);
         return nullptr;
     }
 
@@ -579,11 +540,7 @@ bool QuickJSContext::runAnimationFrameCallbacks() {
     for (auto &[id, cb] : pending) {
         JSValue ret = JS_Call(context, cb->raw(), JS_UNDEFINED, 1, &ts);
         if (JS_IsException(ret)) {
-            JSValue exc = JS_GetException(context);
-            const char *s = JS_ToCString(context, exc);
-            Log::error("[rAF] callback error: {}", s ? s : "unknown");
-            JS_FreeCString(context, s);
-            JS_FreeValue(context, exc);
+            js_log_pending_exception(context, "rAF");
         }
         JS_FreeValue(context, ret);
     }
@@ -657,15 +614,6 @@ void QuickJSContext::dumpRootState() {
               JS_IsException(expandedRoot) ? 1 : 0);
     // 如果 rootView 是异常，转储错误信息
     if (JS_IsException(rootView)) {
-        JSValue exc = JS_GetException(context);
-        const char *str = JS_ToCString(context, exc);
-        JSValue stk = JS_GetPropertyStr(context, exc, "stack");
-        const char *s = JS_ToCString(context, stk);
-        Log::error("[diag] rootView 异常: {}", str ? str : "?");
-        Log::error("[diag] rootView 异常 stack: {}", s ? s : "?");
-        JS_FreeCString(context, s);
-        JS_FreeValue(context, stk);
-        JS_FreeCString(context, str);
-        JS_FreeValue(context, exc);
+        js_log_pending_exception(context, "diag:rootView");
     }
 }

@@ -229,11 +229,7 @@ static void chartAttachHandlers(View &view, const JSValueRef &props) {
 				JSValue raw = arg.raw();
 				JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 1, &raw);
 				if (JS_IsException(ret)) {
-					JSValue exc = JS_GetException(ctx);
-					const char *s = JS_ToCString(ctx, exc);
-					Log::error("[{}] event callback error: {}", name, s ? s : "unknown");
-					JS_FreeCString(ctx, s);
-					JS_FreeValue(ctx, exc);
+					js_log_pending_exception(ctx, name);
 				}
 				JS_FreeValue(ctx, ret);
 			};

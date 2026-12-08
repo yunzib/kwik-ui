@@ -210,7 +210,10 @@ if(KWIK_GOLDEN_TESTS AND TARGET example)
 endif()
 
 add_executable(kwik_unit_tests "${KWIK_GEN17}/test/unit/core_tests.cpp")
-target_link_libraries(kwik_unit_tests PRIVATE kwik_element kwik_core kwik_event kwik17_gen_deps)
+# kwik_bridge/kwik_engine：State 嵌套 Proxy 行为锁需要 QuickJSContext
+# 与 register_kwikui_module（与 cxx26 test/CMakeLists 同口径）
+target_link_libraries(kwik_unit_tests PRIVATE
+    kwik_element kwik_core kwik_event kwik_bridge kwik_engine kwik17_gen_deps)
 add_test(NAME core_tests COMMAND kwik_unit_tests)
 
 add_executable(path_fill_probe "${KWIK_GEN17}/test/unit/path_fill_probe.cpp")

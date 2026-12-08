@@ -33,6 +33,25 @@ static ClipboardService *clipOf(const View &v) {
     return static_cast<ClipboardService *>(v.treeService(View::kSvcClipboard));
 }
 
+// ── UTF-8 字符数 / 截断辅助（maxLength 按字符数；粘贴须切在码点边界）──
+static std::size_t utf8CharCount(const std::string &s) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < s.size(); ++i)
+        if ((s[i] & 0xC0) != 0x80) ++n;
+    return n;
+}
+/// @return 前 maxChars 个码点占用的字节数（不拆多字节序列）
+static std::size_t utf8PrefixBytes(const std::string &s, std::size_t maxChars) {
+    if (maxChars == 0) return 0;
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if ((s[i] & 0xC0) == 0x80) continue;    // 续字节：属于当前码点
+        if (count == maxChars) return i;
+        ++count;
+    }
+    return s.size();
+}
+
 // ── 光标点击定位辅助（纯函数族：合成字形可直测，免字体）──
 // 中点规则：x 落第 i 个字形前半 → 边界 i（字形之前）；后半 → 边界 i+1。
 // 越界：x ≤ 首字形前沿 → 0；x ≥ 全文宽 → count（末尾）。
@@ -468,8 +487,7 @@ bool Input::onEvent(const DispatchEvent &event) {
                 if (auto *clip = clipOf(*this); clip && !input_.readOnly) {
                     std::string clipText;
                     if (clip->getText(clipText) && !clipText.empty()) {
-                        insertAtCursor(clipText);
-                        fireChange();
+                        if (insertAtCursor(clipText)) fireChange();
                     }
                 }
             }
@@ -491,10 +509,22 @@ bool Input::onEvent(const DispatchEvent &event) {
 // ============================================================================
 // 私有方法
 // ============================================================================
-void Input::insertAtCursor(const std::string &utf8) {
-    text_.insert(cursorPos_, utf8);
-    cursorPos_ += utf8.size();
+bool Input::insertAtCursor(const std::string &utf8) {
+    if (utf8.empty()) return false;
+    std::size_t bytes = utf8.size();
+    if (input_.maxLength > 0) {
+        // maxLength 按码点数：粘贴按剩余额度截断，且不拆 UTF-8 序列
+        const std::size_t used = utf8CharCount(text_);
+        const std::size_t limit = static_cast<std::size_t>(input_.maxLength);
+        const std::size_t remaining = used >= limit ? 0 : limit - used;
+        bytes = utf8PrefixBytes(utf8, remaining);
+    }
+    if (bytes == 0) return false;
+    cursorPos_ = std::min(cursorPos_, text_.size());
+    text_.insert(cursorPos_, utf8, 0, bytes);
+    cursorPos_ += bytes;
     selectionStart_ = cursorPos_;    // 编辑即折叠选区
+    return true;
 }
 void Input::deleteBeforeCursor() {
     if (cursorPos_ == 0) return;

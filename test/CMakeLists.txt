@@ -81,7 +81,9 @@ if(KWIK_BUILD_EXAMPLES)
     # kwik_unit_tests — 纯逻辑单测（不依赖窗口/GPU）：Rect / PropMeta 一致性 / DisplayList / 事件代理对重组
     # enable_testing() 在顶层 CMakeLists（ctest 只发现顶层注册的用例）
     add_executable(kwik_unit_tests unit/core_tests.cpp)
-    target_link_libraries(kwik_unit_tests PRIVATE kwik_element kwik_core kwik_event)
+    # kwik_bridge/kwik_engine：State 嵌套 Proxy 行为锁需要 QuickJSContext
+    # 与 register_kwikui_module；仍不创建窗口/GPU。
+    target_link_libraries(kwik_unit_tests PRIVATE kwik_element kwik_core kwik_event kwik_bridge kwik_engine)
     add_test(NAME core_tests COMMAND kwik_unit_tests)
 
     # chart_hit_probe — Chart 命中几何探针（无窗口/GPU）：renderer hitTest 的

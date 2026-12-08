@@ -129,7 +129,8 @@ private:
     void scheduleBlinkTick();
 
     // ── 私有方法 ────────────────────────────────────
-    void insertAtCursor(const std::string &utf8);
+    /// @return true = 实际插入（maxLength 截断后可能为空）
+    bool insertAtCursor(const std::string &utf8);
     void deleteBeforeCursor();
     void deleteAfterCursor();
     void moveCursorLeft();

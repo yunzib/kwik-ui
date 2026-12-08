@@ -140,6 +140,11 @@ Color convertTo<Color>(const JSValueRef &v);
  *   - 不拥有 JSValueRef，生命周期由调用方（TypeCreator lambda）保证
  *   - TypedPropMap* 为可选参数，不传递时不记录绑定
  *   - EdgeInsets / Shadow / ArrayBuffer 等复杂类型通过 raw() 降级
+ *
+ * 诊断（137）：
+ *   - 未知枚举值 / 疑似拼错的属性名累积到 warnings()；
+ *   - 顶级提取器（带 meta）析构时自动审计并 Log::warn 输出，同一条
+ *     告警进程内只打印一次（重建不刷屏）；测试可提前调 diagnose()。
  */
 export class PropsExtractor {
 public:
@@ -149,6 +154,9 @@ public:
      * @param meta  TypedPropMap 指针，get<T>() 检测到绑定时写入
      */
     explicit PropsExtractor(const JSValueRef &props, TypedPropMap *meta = nullptr) : props_(props), meta_(meta) {}
+
+    /** @brief 析构时对顶级提取器补做未知属性审计并输出累积告警 */
+    ~PropsExtractor();
 
     /**
      * @brief 类型安全地读取属性值
@@ -168,6 +176,7 @@ public:
      */
     template <typename T>
     bool get(const char *name, T &out) {
+        markConsumed(name);
         if (!props_.hasProperty(name)) return false;
         auto val = props_.getProperty(name);
         if (val.isNull() || val.isUndefined()) return false;
@@ -207,9 +216,11 @@ public:
      *
      * 枚举字段在 JS 侧以字符串传递，此处统一做 string→enum 转换。
      * 绑定检测时 typeHint 记录为 PropType::String（因枚举源头是字符串）。
+     * 未命中时累积一条告警（默认值保留），由析构统一输出。
      */
     template <typename E>
     bool getEnum(const char *name, E &out, std::initializer_list<std::pair<const char *, E>> mapping) {
+        markConsumed(name);
         if (!props_.hasProperty(name)) return false;
         tryRecordBinding(name, PropType::String);
         std::string str = props_.getProperty(name).toString();
@@ -219,13 +230,35 @@ public:
                 return true;
             }
         }
+        warnEnum(name, str);
         return false;
     }
 
     /**
      * @brief 检查属性是否存在
      */
-    bool has(const char *name) const { return props_.hasProperty(name); }
+    bool has(const char *name) const {
+        markConsumed(name);
+        return props_.hasProperty(name);
+    }
+
+    /**
+     * @brief 记录一条“枚举值未识别”告警（手工枚举解析路径共用）
+     */
+    void warnEnum(const char *name, const std::string &value) const;
+
+    /**
+     * @brief 补做未知属性审计并返回累积告警
+     * @param component 组件名（空则取 element_parser 当前解析栈顶）
+     *
+     * 仅顶级提取器（meta_ 非空）或显式传 component 时审计；按对象自身
+     * 可枚举字符串键比对已消费集合，未知键给出“是否想用 X”建议。
+     * 幂等；析构自动调用一次。
+     */
+    const std::vector<std::string> &diagnose(const char *component = nullptr);
+
+    /** @brief 本次解析累积的诊断文本（枚举 + 未知属性） */
+    const std::vector<std::string> &warnings() const { return warnings_; }
 
     /**
      * @brief 获取原始 JSValueRef（用于复杂类型解析的降级路径）
@@ -247,8 +280,19 @@ public:
 private:
     const JSValueRef &props_;
     TypedPropMap *meta_;
+    /** @brief 已识别的属性名（未知属性审计基准；has/get/getEnum 自动登记） */
+    mutable std::vector<std::string> consumed_;
+    /** @brief 累积告警（同一提取器内去重） */
+    mutable std::vector<std::string> warnings_;
+    bool audited_ = false;
     /** @brief 本次解析遇到的 @ 前缀 token（propName → tokenName） */
     std::unordered_map<std::string, std::string> themeTokens_;
+
+    /** @brief 登记一个已知属性名（const：has() 也会登记） */
+    void markConsumed(const char *name) const;
+
+    /** @brief 追加一条告警（同一提取器内去重） */
+    void addWarning(std::string message) const;
 
     /**
      * @brief 检查并记录属性元数据（类型 + 绑定标志）
@@ -273,6 +317,15 @@ private:
         }
     }
 };
+
+// ============================================================================
+// 解析组件栈 — element_parser 在调用 TypeCreator 前后 push/pop，供
+// PropsExtractor 析构时给未知属性告警附上组件名。嵌套 parseNode 自然成栈。
+// ============================================================================
+
+export void props_push_component(const char *name);
+export void props_pop_component();
+export const char *props_current_component();
 
 // ============================================================================
 // 解析函数声明 — 全部改为 PropsExtractor& 参数

@@ -35,7 +35,7 @@ JsLazyListSource::~JsLazyListSource() {
 }
 
 int JsLazyListSource::itemCount() const {
-    if (JS_IsUndefined(items_) || JS_IsNull(items_) || !JS_IsArray(items_)) return 0;
+    if (JS_IsUndefined(items_) || JS_IsNull(items_) || !js_value_is_array(ctx_, items_)) return 0;
     JSValue lenVal = JS_GetPropertyStr(ctx_, items_, "length");
     int len = 0;
     if (JS_ToInt32(ctx_, &len, lenVal)) len = 0;
@@ -56,7 +56,7 @@ void unbindTree(BindingRegistry *reg, View *v) {
 
 std::unique_ptr<View> JsLazyListSource::buildItem(int index) {
     // 非法输入 → 空行占位（保证窗口索引对齐）
-    if (JS_IsUndefined(items_) || JS_IsNull(items_) || !JS_IsArray(items_)) { return std::make_unique<View>(); }
+    if (JS_IsUndefined(items_) || JS_IsNull(items_) || !js_value_is_array(ctx_, items_)) { return std::make_unique<View>(); }
     if (JS_IsUndefined(builder_) || JS_IsNull(builder_) || !JS_IsFunction(ctx_, builder_)) {
         return std::make_unique<View>();
     }
@@ -70,11 +70,7 @@ std::unique_ptr<View> JsLazyListSource::buildItem(int index) {
     JS_FreeValue(ctx_, arg);
 
     if (JS_IsException(ret)) {
-        JSValue exc = JS_GetException(ctx_);
-        const char *s = JS_ToCString(ctx_, exc);
-        Log::error("[LazyList] itemBuilder error: {}", s ? s : "unknown");
-        JS_FreeCString(ctx_, s);
-        JS_FreeValue(ctx_, exc);
+        js_log_pending_exception(ctx_, "LazyList:itemBuilder");
         JS_FreeValue(ctx_, ret);
         return std::make_unique<View>();
     }

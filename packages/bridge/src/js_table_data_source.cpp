@@ -13,6 +13,7 @@ module;
 module kwik.bridge.js_table_data_source;
 
 import kwik.element.table_data_source;
+import kwik.engine.js_value;    // js_value_is_array（State 嵌套数组为 Proxy）
 
 import std;
 
@@ -28,7 +29,7 @@ JsTableDataSource::~JsTableDataSource() {
 }
 
 int JsTableDataSource::rowCount() const {
-	if (JS_IsUndefined(data_) || JS_IsNull(data_) || !JS_IsArray(data_)) return 0;
+	if (JS_IsUndefined(data_) || JS_IsNull(data_) || !js_value_is_array(ctx_, data_)) return 0;
 	JSValue lenVal = JS_GetPropertyStr(ctx_, data_, "length");
 	int len = 0;
 	if (JS_ToInt32(ctx_, &len, lenVal)) len = 0;
@@ -37,7 +38,7 @@ int JsTableDataSource::rowCount() const {
 }
 
 std::string JsTableDataSource::cellText(int row, const std::string &colKey) const {
-	if (JS_IsUndefined(data_) || JS_IsNull(data_) || !JS_IsArray(data_)) return {};
+	if (JS_IsUndefined(data_) || JS_IsNull(data_) || !js_value_is_array(ctx_, data_)) return {};
 	JSValue rowObj = JS_GetPropertyUint32(ctx_, data_, row);
 	if (JS_IsUndefined(rowObj) || JS_IsNull(rowObj)) {
 		JS_FreeValue(ctx_, rowObj);
@@ -57,7 +58,7 @@ std::string JsTableDataSource::cellText(int row, const std::string &colKey) cons
 }
 
 JSValue JsTableDataSource::rowValueAt(int row) const {
-	if (JS_IsUndefined(data_) || JS_IsNull(data_) || !JS_IsArray(data_)) return JS_NULL;
+	if (JS_IsUndefined(data_) || JS_IsNull(data_) || !js_value_is_array(ctx_, data_)) return JS_NULL;
 	// JS_GetPropertyUint32 本身返回新引用, 调用方负责释放
 	return JS_GetPropertyUint32(ctx_, data_, row);
 }

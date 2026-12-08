@@ -12,6 +12,150 @@ import kwik.core.theme; // ThemeData::resolveToken — "@primary" token 解析
 import kwik.bridge.props_reflect;    // parseStructProps（C++26 反射通用解析）
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 属性诊断（137）— 未知属性 / 未知枚举
+//
+// 未知属性用 Damerau-Levenshtein（相邻换位算 1 次）在“本组件已消费属性”
+// 集合里找最近名，给出拼写建议；只审计顶级提取器（带 TypedPropMap），
+// 嵌套对象（表格列/富文本 run）只报枚举。告警按文本进程内去重，重建不刷屏。
+// ═══════════════════════════════════════════════════════════════════════════
+
+namespace {
+
+thread_local std::vector<const char *> g_componentStack;
+
+std::unordered_set<std::string> &loggedWarnings() {
+    static std::unordered_set<std::string> s;
+    return s;
+}
+
+/** @brief 最优串对齐距离（支持相邻换位），用于属性名拼写建议 */
+std::size_t editDistance(const std::string &a, const std::string &b) {
+    const std::size_t n = a.size(), m = b.size();
+    if (n == 0) return m;
+    if (m == 0) return n;
+    std::vector<std::size_t> prev2(m + 1, 0), prev(m + 1), curr(m + 1);
+    for (std::size_t j = 0; j <= m; ++j) prev[j] = j;
+    for (std::size_t i = 1; i <= n; ++i) {
+        curr[0] = i;
+        for (std::size_t j = 1; j <= m; ++j) {
+            const std::size_t cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+            curr[j] = std::min({prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost});
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+                curr[j] = std::min(curr[j], prev2[j - 2] + 1);
+            }
+        }
+        prev2.swap(prev);
+        prev.swap(curr);
+    }
+    return prev[m];
+}
+
+/** @brief 框架在解析器之外直接消费的键 / 事件与绑定隐藏键 */
+bool isReservedProp(const std::string &key) {
+    if (key == "type" || key == "children" || key == "key" || key == "header" || key == "footer" ||
+        key == "items" || key == "itemBuilder" || key == "data" || key == "theme") {
+        return true;
+    }
+    if (key.size() > 2 && key[0] == 'o' && key[1] == 'n' && key[2] >= 'A' && key[2] <= 'Z') return true;
+    if (key.rfind("__", 0) == 0) return true;    // __bind_* / __g2d_ptr 等内部键
+    return false;
+}
+
+}    // namespace
+
+void props_push_component(const char *name) {
+    g_componentStack.push_back(name ? name : "");
+}
+
+void props_pop_component() {
+    if (!g_componentStack.empty()) g_componentStack.pop_back();
+}
+
+const char *props_current_component() {
+    return g_componentStack.empty() ? nullptr : g_componentStack.back();
+}
+
+PropsExtractor::~PropsExtractor() {
+    diagnose(nullptr);
+    for (auto &w : warnings_) {
+        if (loggedWarnings().insert(w).second) Log::warn("{}", w);
+    }
+}
+
+void PropsExtractor::markConsumed(const char *name) const {
+    if (!name || !*name) return;
+    std::string key(name);
+    if (std::find(consumed_.begin(), consumed_.end(), key) == consumed_.end()) {
+        consumed_.push_back(std::move(key));
+    }
+}
+
+void PropsExtractor::addWarning(std::string message) const {
+    if (std::find(warnings_.begin(), warnings_.end(), message) == warnings_.end()) {
+        warnings_.push_back(std::move(message));
+    }
+}
+
+void PropsExtractor::warnEnum(const char *name, const std::string &value) const {
+    const char *comp = props_current_component();
+    std::string msg = comp && *comp ? std::string("[props] ") + comp + ": " : "[props] ";
+    msg += "属性 '";
+    msg += name ? name : "?";
+    msg += "' 的枚举值 '";
+    msg += value;
+    msg += "' 未识别，已用默认值";
+    addWarning(std::move(msg));
+}
+
+const std::vector<std::string> &PropsExtractor::diagnose(const char *component) {
+    if (audited_) return warnings_;
+    audited_ = true;
+    if (!meta_ && !component) return warnings_;    // 嵌套提取器只保留枚举告警
+    if (!props_.isObject()) return warnings_;
+    JSContext *ctx = props_.context();
+    if (!ctx) return warnings_;
+    const char *label = component ? component : props_current_component();
+    JSPropertyEnum *tab = nullptr;
+    std::uint32_t len = 0;
+    if (JS_GetOwnPropertyNames(ctx, &tab, &len, props_.raw(), JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) != 0) {
+        JS_FreeValue(ctx, JS_GetException(ctx));    // OOM 等失败：清 pending，防污染后续 JS
+        return warnings_;
+    }
+    for (std::uint32_t i = 0; i < len; ++i) {
+        const char *rawName = JS_AtomToCString(ctx, tab[i].atom);
+        std::string key = rawName ? rawName : "";
+        if (rawName) JS_FreeCString(ctx, rawName);
+        JS_FreeAtom(ctx, tab[i].atom);
+        if (key.empty() || isReservedProp(key)) continue;
+        if (std::find(consumed_.begin(), consumed_.end(), key) != consumed_.end()) continue;
+
+        const std::string *best = nullptr;
+        std::size_t bestDist = static_cast<std::size_t>(-1);
+        for (auto &known : consumed_) {
+            std::size_t d = editDistance(key, known);
+            if (d < bestDist) {
+                bestDist = d;
+                best = &known;
+            }
+        }
+        const std::size_t maxDist = key.size() >= 5 ? 2 : 1;
+        std::string msg = "[props] ";
+        msg += (label && *label) ? label : "?";
+        msg += ": 未知属性 '";
+        msg += key;
+        msg += "'";
+        if (best && bestDist <= maxDist) {
+            msg += "，是否想用 '";
+            msg += *best;
+            msg += "'？";
+        }
+        addWarning(std::move(msg));
+    }
+    js_free(ctx, tab);
+    return warnings_;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // parseEdgeInsets — 多重形态解析（数值/数组/对象）
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -201,20 +345,39 @@ TextContent parseTextContent(PropsExtractor &ex) {
     ex.get("color", result.textColor);
     ex.getEnum("fontWeight", result.fontWeight,
                {
-                   {"bold", FontWeight::Bold},
+                   {"thin", FontWeight::Thin},
+                   {"extralight", FontWeight::ExtraLight},
                    {"light", FontWeight::Light},
+                   {"normal", FontWeight::Normal},
                    {"medium", FontWeight::Medium},
+                   {"semibold", FontWeight::SemiBold},
+                   {"bold", FontWeight::Bold},
+                   {"extrabold", FontWeight::ExtraBold},
+                   {"black", FontWeight::Black},
+                   {"100", FontWeight::Thin},
+                   {"200", FontWeight::ExtraLight},
+                   {"300", FontWeight::Light},
+                   {"400", FontWeight::Normal},
+                   {"500", FontWeight::Medium},
+                   {"600", FontWeight::SemiBold},
+                   {"700", FontWeight::Bold},
+                   {"800", FontWeight::ExtraBold},
+                   {"900", FontWeight::Black},
                });
     ex.getEnum("fontStyle", result.fontStyle,
                {
+                   {"normal", FontStyle::Normal},
                    {"italic", FontStyle::Italic},
                    {"oblique", FontStyle::Oblique},
                });
     ex.getEnum("textAlign", result.textAlign,
                {
+                   {"left", TextAlign::Left},
                    {"center", TextAlign::Center},
                    {"right", TextAlign::Right},
                    {"justify", TextAlign::Justify},
+                   {"start", TextAlign::Start},
+                   {"end", TextAlign::End},
                });
     ex.get("wordWrap", result.wordWrap);
     ex.get("maxLines", result.maxLines);
@@ -222,6 +385,7 @@ TextContent parseTextContent(PropsExtractor &ex) {
     ex.get("lineHeight", result.lineHeight);
     ex.getEnum("verticalAlign", result.verticalAlign,
                {
+                   {"top", TextVerticalAlign::Top},
                    {"center", TextVerticalAlign::Center},
                    {"bottom", TextVerticalAlign::Bottom},
                });
@@ -238,7 +402,7 @@ ButtonStateProps parseButtonState(PropsExtractor &ex) {
     result.hasBackground = ex.has("background");    // 显式 background（含透明）= 用户自主选择，主题兜底让位
     ex.get("hoverBackground", result.hoverBackground);
     ex.get("pressedBackground", result.pressedBackground);
-    // ex.get("pressedScale", result.pressedScale);
+    ex.get("pressedScale", result.pressedScale);
     ex.get("hoverBorderColor", result.hoverBorderColor);
     ex.get("pressedBorderColor", result.pressedBorderColor);
     if (ex.has("hoverShadow")) result.hoverShadow = parseShadow(ex.raw().getProperty("hoverShadow").toString());
@@ -252,25 +416,42 @@ ButtonStateProps parseButtonState(PropsExtractor &ex) {
 
 ContainerProps parseContainerProps(PropsExtractor &ex) {
     ContainerProps result;
-    if (ex.has("direction"))
-        result.flexDirection =
-            (ex.raw().getProperty("direction").toString() == "column") ? FlexDirection::Column : FlexDirection::Row;
+    if (ex.has("direction")) {
+        std::string dir = ex.raw().getProperty("direction").toString();
+        if (dir == "column") {
+            result.flexDirection = FlexDirection::Column;
+        } else if (dir == "row") {
+            result.flexDirection = FlexDirection::Row;
+        } else {
+            ex.warnEnum("direction", dir);
+        }
+    }
     ex.getEnum("flexWrap", result.flexWrap,
                {
+                   {"nowrap", FlexWrap::NoWrap},
                    {"wrap", FlexWrap::Wrap},
                });
     ex.getEnum("justifyContent", result.mainAxisAlignment,
                {
+                   {"start", LayoutAlign::Start},
                    {"center", LayoutAlign::Center},
                    {"end", LayoutAlign::End},
+                   {"flex-start", LayoutAlign::Start},
+                   {"flex-end", LayoutAlign::End},
                    {"spaceBetween", LayoutAlign::SpaceBetween},
+                   {"space-between", LayoutAlign::SpaceBetween},
                    {"spaceAround", LayoutAlign::SpaceAround},
+                   {"space-around", LayoutAlign::SpaceAround},
                    {"spaceEvenly", LayoutAlign::SpaceEvenly},
+                   {"space-evenly", LayoutAlign::SpaceEvenly},
                });
     ex.getEnum("alignItems", result.crossAxisAlignment,
                {
+                   {"start", CrossAlign::Start},
                    {"center", CrossAlign::Center},
                    {"end", CrossAlign::End},
+                   {"flex-start", CrossAlign::Start},
+                   {"flex-end", CrossAlign::End},
                    {"stretch", CrossAlign::Stretch},
                });
     ex.get("gap", result.gap);
@@ -283,6 +464,7 @@ ContainerProps parseContainerProps(PropsExtractor &ex) {
     ex.get("rowGap", result.rowGap);
     ex.getEnum("scrollDirection", result.scrollDir,
                {
+                   {"vertical", ScrollDirection::Vertical},
                    {"horizontal", ScrollDirection::Horizontal},
                    {"both", ScrollDirection::Both},
                });
@@ -361,6 +543,7 @@ InputProps parseInputProps(PropsExtractor &ex) {
         std::string t = ex.raw().getProperty("type").toString();
         ip.isPassword = (t == "password");
         ip.isNumber   = (t == "number");
+        if (!ip.isPassword && !ip.isNumber && t != "text") ex.warnEnum("type", t);
     }
     // 数字模式约束 (optional, 未写则不生效)
     if (ex.has("min"))  ip.min  = ex.raw().getProperty("min").toFloat();
@@ -790,8 +973,12 @@ KeyboardProps parseKeyboardProps(PropsExtractor &ex) {
         result.layout = KeyboardLayout::Number;
     else if (layoutStr == "symbol")
         result.layout = KeyboardLayout::Symbol;
-    else
+    else if (layoutStr == "text" || layoutStr.empty())
         result.layout = KeyboardLayout::Text;    // 默认 text
+    else {
+        result.layout = KeyboardLayout::Text;
+        ex.warnEnum("layout", layoutStr);
+    }
     ex.get("keyHeight", result.keyHeight);
     ex.get("background", result.background);
     ex.get("keyBackground", result.keyBackground);
@@ -813,8 +1000,12 @@ KeyboardProps parseKeyboardProps(PropsExtractor &ex) {
     ex.get("dock", dockStr);
     if (dockStr == "floating")
         result.dock = KeyboardDock::Floating;
-    else
-        result.dock = KeyboardDock::Bottom;    // 默认 bottom（未知串同口径回退）
+    else if (dockStr == "bottom" || dockStr.empty())
+        result.dock = KeyboardDock::Bottom;    // 默认 bottom
+    else {
+        result.dock = KeyboardDock::Bottom;
+        ex.warnEnum("dock", dockStr);
+    }
     return result;
 }
 

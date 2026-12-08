@@ -47,11 +47,7 @@ bool callJs1(JSContext *ctx, const JsHandler &h, JSValue arg, const char *tag) {
     JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 1, &arg);
     JS_FreeValue(ctx, arg);
     if (JS_IsException(ret)) {
-        JSValue exc = JS_GetException(ctx);
-        const char *s = JS_ToCString(ctx, exc);
-        Log::error("[{}] event callback error: {}", tag, s ? s : "unknown");
-        JS_FreeCString(ctx, s);
-        JS_FreeValue(ctx, exc);
+        js_log_pending_exception(ctx, tag);
         JS_FreeValue(ctx, ret);
         return false;
     }
@@ -70,11 +66,7 @@ bool callJsBool(JSContext *ctx, const JsHandler &h, JSValue arg, const char *tag
     JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 1, &arg);
     JS_FreeValue(ctx, arg);
     if (JS_IsException(ret)) {
-        JSValue exc = JS_GetException(ctx);
-        const char *s = JS_ToCString(ctx, exc);
-        Log::error("[{}] event callback error: {}", tag, s ? s : "unknown");
-        JS_FreeCString(ctx, s);
-        JS_FreeValue(ctx, exc);
+        js_log_pending_exception(ctx, tag);
         JS_FreeValue(ctx, ret);
         return true;
     }
@@ -87,11 +79,7 @@ bool callJsBool(JSContext *ctx, const JsHandler &h, JSValue arg, const char *tag
 void callJs0(JSContext *ctx, const JsHandler &h, const char *tag) {
     JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 0, nullptr);
     if (JS_IsException(ret)) {
-        JSValue exc = JS_GetException(ctx);
-        const char *s = JS_ToCString(ctx, exc);
-        Log::error("[{}] event callback error: {}", tag, s ? s : "unknown");
-        JS_FreeCString(ctx, s);
-        JS_FreeValue(ctx, exc);
+        js_log_pending_exception(ctx, tag);
     }
     JS_FreeValue(ctx, ret);
 }
@@ -344,11 +332,7 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
         view.handlers.onClose = [ctx, h]() {
             JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 0, nullptr);
             if (JS_IsException(ret)) {
-                JSValue exc = JS_GetException(ctx);
-                const char *s = JS_ToCString(ctx, exc);
-                Log::error("[onClose] event callback error: {}", s ? s : "unknown");
-                JS_FreeCString(ctx, s);
-                JS_FreeValue(ctx, exc);
+                js_log_pending_exception(ctx, "onClose");
             }
             JS_FreeValue(ctx, ret);
         };
@@ -458,11 +442,7 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
                 JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 1, &evt);
                 JS_FreeValue(ctx, evt);
                 if (JS_IsException(ret)) {
-                    JSValue exc = JS_GetException(ctx);
-                    const char *s = JS_ToCString(ctx, exc);
-                    Log::error("[onKey] event callback error: {}", s ? s : "unknown");
-                    JS_FreeCString(ctx, s);
-                    JS_FreeValue(ctx, exc);
+                    js_log_pending_exception(ctx, "onKey");
                 }
                 JS_FreeValue(ctx, ret);
             };

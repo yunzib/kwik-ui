@@ -92,7 +92,7 @@ ThemeData parseTheme(JSContext* ctx, JSValue val) {
         // chartPalette: 颜色数组（图表系列调色板，空数组 = 用图表扩展内置默认板）
         // 数组项两种形态：字符串 "#RRGGBB" / 数组 [r,g,b(,a)]（对齐 convertTo<Color> 语义）
         JSValue pal = JS_GetPropertyStr(ctx, colors, "chartPalette");
-        if (JS_IsArray(pal)) {
+        if (js_value_is_array(ctx, pal)) {
             theme.colors.chartPalette.clear();
             JSValue lenVal = JS_GetPropertyStr(ctx, pal, "length");
             std::uint32_t len = 0;
@@ -104,7 +104,7 @@ ThemeData parseTheme(JSContext* ctx, JSValue val) {
                     const char* str = JS_ToCString(ctx, item);
                     if (str) theme.colors.chartPalette.push_back(parseColor(str));
                     if (str) JS_FreeCString(ctx, str);
-                } else if (JS_IsArray(item)) {
+                } else if (js_value_is_array(ctx, item)) {
                     // [r,g,b] / [r,g,b,a] 按通道取值，缺省 alpha=255
                     JSValue lenV = JS_GetPropertyStr(ctx, item, "length");
                     std::uint32_t n = 0;

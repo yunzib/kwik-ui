@@ -90,11 +90,7 @@ void attachToggleHandler(View &view, const JSValueRef &propsVal) {
             JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 1, &obj);
             JS_FreeValue(ctx, obj);
             if (JS_IsException(ret)) {
-                JSValue exc = JS_GetException(ctx);
-                const char *s = JS_ToCString(ctx, exc);
-                Log::error("[onToggle] event callback error: {}", s ? s : "unknown");
-                JS_FreeCString(ctx, s);
-                JS_FreeValue(ctx, exc);
+                js_log_pending_exception(ctx, "onToggle");
             }
             JS_FreeValue(ctx, ret);
         });

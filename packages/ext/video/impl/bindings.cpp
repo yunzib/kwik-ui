@@ -188,15 +188,7 @@ static void attachVideoHandlers(View &view, const JSValueRef &props) {
         if (!fn) return;
         JSValue ret = JS_Call(ctx, fn->raw(), JS_UNDEFINED, JS_IsUndefined(arg) ? 0 : 1, &arg);
         if (JS_IsException(ret)) {
-            JSValue ex = JS_GetException(ctx);
-            const char *msg = JS_ToCString(ctx, ex);
-            // 经 Log 而非 fprintf(stderr)：GCC16 模块语义下 import std 引入 std
-            // 模块收编的全局 ::fprintf binding，与文本 quickjs.h→stdio.h 同名声明
-            // 合并失败（语言链接冲突），任何 fprintf 名字查找都会触发——fprintf
-            // 禁用于模块 TU（g3d_gltf.cpp 同因同改）
-            Log::error("[video] media event handler threw: {}", msg ? msg : "?");
-            if (msg) JS_FreeCString(ctx, msg);
-            JS_FreeValue(ctx, ex);
+            js_log_pending_exception(ctx, "video:event");
         }
         JS_FreeValue(ctx, ret);
         JS_FreeValue(ctx, arg);

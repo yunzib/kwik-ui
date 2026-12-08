@@ -52,6 +52,8 @@
 #include "kwik/event/event.h"
 #include "kwik/render/graphics.h"
 #include "kwik/render/video_stream.h"
+#include "kwik/engine/quickjs_context.h"
+#include "kwik/bridge/bindings.h"
 
 #include "kwik/std_umbrella.h"
 
@@ -1869,6 +1871,101 @@ static void test_clipboard_wire() {
     tkey.modifiers = 0x01;
     tvb.onEvent(tkey);
     CHECK(clip.setCalls == 1);
+}
+
+// ── 行为锁: 粘贴 maxLength 截断（107）──
+// maxLength 按码点数；粘贴按剩余额度截断，不拆 UTF-8；额度已满不插入、
+// 不触发 onChange。Input 单行与 TextArea 多行同口径。
+static void test_paste_maxlength() {
+    RecordingClipboard clip;
+
+    InputProps ip;
+    ip.maxLength = 3;
+    Input in(ViewProps{}, ip);
+    in.setTreeService(View::kSvcClipboard, &clip);
+    int fires = 0;
+    in.handlers.onChange = [&](ChangeArgs) { ++fires; };
+    View &vb = in;
+    DispatchEvent focus;
+    focus.type = DispatchEvent::Type::FocusGained;
+    vb.onEvent(focus);
+    DispatchEvent ch;
+    ch.type = DispatchEvent::Type::CharInput;
+    ch.charCode = 'a';
+    vb.onEvent(ch);
+    ch.charCode = 'b';
+    vb.onEvent(ch);
+    CHECK(in.value() == "ab");
+
+    DispatchEvent key;
+    key.type = DispatchEvent::Type::KeyAction;
+    key.keyCode = 0x56;    // Ctrl+V
+    key.modifiers = 0x01;
+    clip.nextGet = "中c";    // 只剩 1 个码点额度
+    vb.onEvent(key);
+    CHECK(in.value() == "ab中");    // 截到码点边界，不拆 3 字节 UTF-8
+    const int afterPaste = fires;
+    clip.nextGet = "zz";
+    vb.onEvent(key);
+    CHECK(in.value() == "ab中");    // 已满：不插入
+    CHECK(fires == afterPaste);     // 也不触发 onChange
+
+    TextAreaProps tp;
+    tp.maxLength = 3;
+    TextArea ta(ViewProps{}, tp);
+    ta.setTreeService(View::kSvcClipboard, &clip);
+    int taFires = 0;
+    ta.handlers.onChange = [&](ChangeArgs) { ++taFires; };
+    View &tb = ta;
+    tb.onEvent(focus);
+    clip.nextGet = "中文字符";
+    tb.onEvent(key);
+    CHECK(ta.value() == "中文字");
+    const int taAfter = taFires;
+    clip.nextGet = "\n";
+    tb.onEvent(key);
+    CHECK(ta.value() == "中文字");    // 换行也计入 maxLength，已满不插入
+    CHECK(taFires == taAfter);
+}
+
+// ── 行为锁: State 嵌套变更（111）──
+// State 顶层 exotic set 只捕获 `s.key = v`；嵌套 `s.user.name = x` /
+// `s.items.push(x)` 经 get 时包装的 Proxy 转发并向重建回调发信号。
+// 同时锁：Proxy 身份稳定、Array.isArray 不丢、只读不触发重建。
+static void test_state_nested_reactivity() {
+    QuickJSContext q;
+    CHECK(register_kwikui_module(q));
+    CHECK(q.evalModule(
+        "import { State } from 'kwikui';"
+        "globalThis.s = new State({user:{name:'a'}, items:[1,2], deep:{n:0}});"
+        "if (s.user !== s.user) throw new Error('nested proxy identity');"
+        "if (!Array.isArray(s.items)) throw new Error('proxy array lost');"
+        "export default 0;",
+        "state_nested_init"));
+
+    q.clearRenderFlag();
+    CHECK(q.evalScript("void s.user.name; void s.items.length;"));
+    CHECK(!q.isRenderNeeded());
+
+    q.clearRenderFlag();
+    CHECK(q.evalScript("s.user.name = 'b'; if (s.user.name !== 'b') throw new Error('set');"));
+    CHECK(q.isRenderNeeded());
+
+    q.clearRenderFlag();
+    CHECK(q.evalScript("s.deep.n = 1;"));
+    CHECK(q.isRenderNeeded());
+
+    q.clearRenderFlag();
+    CHECK(q.evalScript("s.items.push(3); if (s.items.length !== 3) throw new Error('push');"));
+    CHECK(q.isRenderNeeded());
+
+    q.clearRenderFlag();
+    CHECK(q.evalScript("delete s.deep.n;"));
+    CHECK(q.isRenderNeeded());
+
+    q.clearRenderFlag();
+    CHECK(q.evalScript("s.user = {name:'c'};"));
+    CHECK(q.isRenderNeeded());
 }
 
 // ── 行为锁: 吞键收口 + Tab 放行 ──
@@ -4778,6 +4875,8 @@ int main() {
     test_line_relayout_and_ring_string_prop();
     test_tap_consume_and_group_sync();
     test_clipboard_wire();
+    test_paste_maxlength();
+    test_state_nested_reactivity();
     test_textview_undo_redo();
     test_textview_find_prev();
     test_component_reconcile_ctor_defaults();

@@ -9,6 +9,7 @@ module;
 
 module kwik.engine.channel;
 import kwik.core.log;
+import kwik.engine.js_value;    // js_log_pending_exception（统一异常栈日志）
 
 import std;
 
@@ -95,11 +96,7 @@ void Channel::flush(JSContext *ctx) {
             if (!JS_IsFunction(ctx, handler)) continue;
             JSValue ret = JS_Call(ctx, handler, JS_UNDEFINED, 1, &merged.data);
             if (JS_IsException(ret)) {
-                JSValue exc = JS_GetException(ctx);
-                const char *s = JS_ToCString(ctx, exc);
-                Log::error("[Channel] on handler error: {}", s ? s : "unknown");
-                JS_FreeCString(ctx, s);
-                JS_FreeValue(ctx, exc);
+                js_log_pending_exception(ctx, "Channel:on");
             }
             JS_FreeValue(ctx, ret);
         }
@@ -327,11 +324,7 @@ void Channel::resolveCall(std::uint64_t callId, JSValueConst result) {
     }
     JSValue ret = JS_Call(pc.ctx, pc.resolve, JS_UNDEFINED, 1, &result);
     if (JS_IsException(ret)) {
-        JSValue exc = JS_GetException(pc.ctx);
-        const char *s = JS_ToCString(pc.ctx, exc);
-        Log::error("[Channel] resolveCall error: {}", s ? s : "unknown");
-        JS_FreeCString(pc.ctx, s);
-        JS_FreeValue(pc.ctx, exc);
+        js_log_pending_exception(pc.ctx, "Channel:resolve");
     }
     JS_FreeValue(pc.ctx, ret);
     JS_FreeValue(pc.ctx, (JSValue)result);
@@ -352,11 +345,7 @@ void Channel::rejectCall(std::uint64_t callId, JSValueConst reason) {
     }
     JSValue ret = JS_Call(pc.ctx, pc.reject, JS_UNDEFINED, 1, &reason);
     if (JS_IsException(ret)) {
-        JSValue exc = JS_GetException(pc.ctx);
-        const char *s = JS_ToCString(pc.ctx, exc);
-        Log::error("[Channel] rejectCall error: {}", s ? s : "unknown");
-        JS_FreeCString(pc.ctx, s);
-        JS_FreeValue(pc.ctx, exc);
+        js_log_pending_exception(pc.ctx, "Channel:reject");
     }
     JS_FreeValue(pc.ctx, ret);
     JS_FreeValue(pc.ctx, (JSValue)reason);

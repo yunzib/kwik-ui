@@ -793,6 +793,12 @@ std::unique_ptr<View> ElementParser::parseNodeImpl(const JSValueRef &jsVal) {
     // ── 2. 获取 props JS 对象 ─────────────────────────────────────
     auto propsVal = jsVal.getProperty("props");
 
+    // 组件名入解析栈：PropsExtractor 析构时用它给未知属性告警定位
+    struct ComponentScope {
+        explicit ComponentScope(const char *n) { props_push_component(n); }
+        ~ComponentScope() { props_pop_component(); }
+    } componentScope(type.c_str());
+
     // ── 3. 查注册表分发创建 C++ 组件 ──────────────────────────
     std::unique_ptr<View> element;
     auto registry = creators();
@@ -1007,6 +1013,12 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     auto typeVal = jsVal.getProperty("type");
     std::string jsType = typeVal.toString();
     auto propsVal = jsVal.getProperty("props");
+
+    // 组件名入解析栈：PropsExtractor 析构时用它给未知属性告警定位
+    struct ComponentScope {
+        explicit ComponentScope(const char *n) { props_push_component(n); }
+        ~ComponentScope() { props_pop_component(); }
+    } componentScope(jsType.c_str());
 
     std::string_view newType = canonicalTypeName(jsType);
     std::string_view oldType = to_string(oldView->type());
