@@ -1,5 +1,17 @@
 # 更新日志
 
+# 0.6.8 — 2026-12-08
+### 新增（移动输入契约）
+- **`TextInputTraits` 扩展**：新增 `inputType`（Text/Password/Number）、
+  `returnKey`、`maxLength`、`text`（最终串）、`caretRect`（窗口逻辑坐标、
+  已扣祖先滚动偏移）、`selectionStart/End`（UTF-8 字节偏移，锚点/活动端
+  语义）。Input/TextArea 发布真实光标矩形与选区，密码模式按掩码字形宽度
+  计算。
+- **`PlatformWindow::ShowKeyboard(traits)` / `HideKeyboard()`**：系统 IME
+  平台入口，默认 no-op（桌面端应用内 Keyboard OSK 不受影响）。KwikRuntime
+  在焦点钩子即时发布、有脏变更的帧去重刷新；只读/失焦/运行时关闭自动收起。
+- 行为锁：单行/多行 traits、密码优先于数字、会话快照去重/光标移动通知/退订。
+
 # 0.6.7 — 2026-12-08
 ### 新增（诊断）
 - **统一 JS 异常日志**：`js_exception_report` 拼接 `Error.toString()` 与

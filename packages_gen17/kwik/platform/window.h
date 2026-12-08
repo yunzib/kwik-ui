@@ -3,6 +3,7 @@
 #include "kwik/std_umbrella.h"
 #include "kwik/event/event.h"
 #include "kwik/core/types.h"
+#include "kwik/core/input_session.h"
 
 /**
  * @brief 事件类型枚举
@@ -279,6 +280,33 @@ public:
      * @brief 设置窗口是否可调整大小
      */
     virtual void SetResizable(bool resizable) = 0;
+
+    // ==================== 系统输入法（移动端） ====================
+
+    /**
+     * @brief 请求显示/更新系统输入法（Android IME / HarmonyOS 输入法）
+     *
+     * traits 是当前聚焦编辑器的完整快照：光标矩形（窗口逻辑坐标，已扣
+     * 祖先滚动）、选区字节偏移、IME 类型、maxLength 等。平台实现应：
+     *   - 首次调用拉起键盘，后续调用按新快照同步文本/选区/光标位置
+     *     （候选窗跟随光标，输入法面板不重建）；
+     *   - readOnly 由调用方（KwikRuntime）过滤，平台可不判。
+     * 默认 no-op false：桌面端不使用系统 IME（应用内 Keyboard 仍走 OSK），
+     * 未接线平台保持既有行为。
+     *
+     * @return true = 已转交平台输入法；false = 平台无系统 IME / 未接线
+     */
+    virtual bool ShowKeyboard(const TextInputTraits &traits) {
+        (void)traits;
+        return false;
+    }
+
+    /**
+     * @brief 收起系统输入法（失焦/只读/运行时关闭时调用）
+     *
+     * 幂等；未显示键盘时为 no-op。
+     */
+    virtual void HideKeyboard() {}
 
     /**
      * @brief 读取剪贴板文本（UTF-8）

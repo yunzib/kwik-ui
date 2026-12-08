@@ -36,23 +36,84 @@ enum class InputMode : std::uint8_t {
 };
 
 /**
+ * @brief 系统 IME 键盘类型（TextInputTraits.inputType）
+ *
+ * `mode`/`password` 是内部键盘面判据；本枚举是给平台 IME 的合成视图：
+ * password 优先于 number（与 Input 的遮罩优先语义一致）。
+ */
+enum class TextInputType : std::uint8_t {
+    Text,       // 通用文本
+    Password,   // 密码（掩码）
+    Number      // 数字（允许符号/小数点）
+};
+
+/**
+ * @brief 系统 IME 回车键动作（TextInputTraits.returnKey）
+ *
+ * 平台映射：Android EditorInfo.imeOptions / Harmony enterKeyType。
+ * 当前由编辑器语义推导（单行 Done、多行 Default），暂无 JS 覆盖属性。
+ */
+enum class TextInputReturnKey : std::uint8_t {
+    Default,    // 默认（多行 = 换行）
+    Done,
+    Go,
+    Next,
+    Search,
+    Send
+};
+
+/**
+ * @brief 光标矩形（窗口逻辑坐标，设计稿 px）
+ *
+ * x/y 为光标左上角；已扣除祖先滚动容器偏移（scrollCompensationOf），
+ * 平台可直接用于候选窗/输入法面板锚定。宽高允许为 0（未布局时）。
+ */
+struct TextInputCaretRect {
+    float x = 0;
+    float y = 0;
+    float width = 0;
+    float height = 0;
+#if __cplusplus >= 202002L
+    constexpr bool operator==(const TextInputCaretRect &) const = default;
+#else
+    constexpr bool operator==(const TextInputCaretRect &o) const {
+        return x == o.x && y == o.y && width == o.width && height == o.height;
+    }
+#endif
+};
+
+/**
  * @brief 编辑器输入特征快照（会话中介数据载荷）
  *
  * 字段即编辑器公共约束的最小集：由 EventTarget::publishedTraits() 从
  * 编辑器 props（InputProps.isNumber/isPassword/readOnly 等）直映射。
+ * 前 4 个字段保持旧布局，新增字段一律带默认值（聚合初始化兼容）。
  */
 struct TextInputTraits {
     InputMode mode = InputMode::Text;      // 输入模式（键面选择判据）
     bool password = false;                 // 密码态
     bool readOnly = false;                 // 只读（编辑器自拒；键盘仍可开）
     bool multiline = false;                // 多行（TextArea 等；Enter=换行语义）
+
+    // ── 系统 IME 契约 ──
+    TextInputType inputType = TextInputType::Text;             // 平台键盘类型
+    TextInputReturnKey returnKey = TextInputReturnKey::Default; // 回车键动作
+    int maxLength = 0;                     // 最大码点数（0=不限；平台可截断）
+    std::string text;                      // 当前最终文本（不含组合串；平台镜像用）
+    TextInputCaretRect caretRect{};        // 光标矩形（窗口逻辑坐标、已扣滚动）
+    std::size_t selectionStart = 0;        // 选区锚点（UTF-8 字节偏移）
+    std::size_t selectionEnd = 0;          // 选区活动端（与 start 相等=折叠）
+
 #if __cplusplus >= 202002L
     constexpr bool operator==(const TextInputTraits &) const = default;
 #else
-    // cxx17：optional<Traits> 快照比较（input_session）需要成员级 ==
-    constexpr bool operator==(const TextInputTraits &o) const {
+    // cxx17：optional<Traits> 快照比较（input_session）需要成员级 ==；
+    // std::string 比较在 C++17 非 constexpr，此处不能标 constexpr
+    bool operator==(const TextInputTraits &o) const {
         return mode == o.mode && password == o.password && readOnly == o.readOnly &&
-               multiline == o.multiline;
+               multiline == o.multiline && inputType == o.inputType && returnKey == o.returnKey &&
+               maxLength == o.maxLength && text == o.text && caretRect == o.caretRect &&
+               selectionStart == o.selectionStart && selectionEnd == o.selectionEnd;
     }
 #endif
 };

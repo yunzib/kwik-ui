@@ -122,6 +122,7 @@ KwikRuntime::~KwikRuntime() { teardown(); }
 void KwikRuntime::teardown() {
     if (teardownDone_) return;
     teardownDone_ = true;
+    window_.HideKeyboard();    // 运行时关闭：先收系统输入法，避免面板悬留
     // ① 先停渲染线程：防止最后一帧回放与纹理销毁竞态（偶发退出段错误；
     //    ~RenderThread 到成员析构阶段才停止，太晚）
     renderThread_.stop(true);
@@ -316,6 +317,16 @@ bool KwikRuntime::init() {
         inputSession_.publish(snap);
     });
 
+    // 系统 IME 接线（移动端）：快照有值且非只读 → 拉起/更新键盘；无聚焦
+    // 编辑器或只读 → 收起。桌面平台 ShowKeyboard 默认 no-op，应用内
+    // Keyboard OSK 仍由 JS 显式控制，不受此链路影响。
+    inputSession_.addListener([this](const TextInputSession::Snapshot &snap) {
+        if (snap && !snap->readOnly)
+            window_.ShowKeyboard(*snap);
+        else
+            window_.HideKeyboard();
+    });
+
     // 生命周期: 首树挂载通知（前序遍历，仅新建节点触发 handlers.onMount）
     ElementParser::firePendingMounts(tree_.get());
 
@@ -330,11 +341,33 @@ bool KwikRuntime::init() {
 }
 
 // ============================================================================
+// refreshInputSession — 当前焦点编辑器快照同步（每帧去重发布）
+//
+// 焦点钩子只在焦点切换时发布；光标移动/选区变化/滚动导致 caretRect 变化
+// 需要持续刷新。快照相等时 TextInputSession::publish 直接返回，不做通知，
+// 因此每帧调用只承担一次 publishedTraits() 取值成本。
+// ============================================================================
+void KwikRuntime::refreshInputSession() {
+    if (errorPageMode_) {
+        inputSession_.publish(std::nullopt);
+        return;
+    }
+    if (!tree_) return;
+    // 只有本帧可能有光标/选区/文本/滚动变化时才重取快照：这些变更都会
+    // markDirty；静止帧跳过可避免每帧复制整段文本。
+    if (!needsRedraw_ && !tree_->hasDirtySubtree()) return;
+    std::optional<TextInputTraits> snap;
+    if (EventTarget *t = eventRouter_.focusManager().focused()) snap = t->publishedTraits();
+    inputSession_.publish(snap);
+}
+
+// ============================================================================
 // tick — 一帧的树内处理（原 Application::run 主循环树内段平移）
 // 返回值：true=本帧渲染了（调用方勿休眠）；false=静止（可短休眠）
 // ============================================================================
 bool KwikRuntime::tick(bool hotReloadEnabled) {
     jsCtx_.resetExecWatchdog();    // 本帧全部 JS（dispatch/rAF/微任务/工厂）共享 1s 预算，防死循环冻结
+    refreshInputSession();         // 焦点编辑器快照（光标/选区随事件更新）
     // Debug 热重载：JS 文件轮询（内部 300ms 节流；此前从未接线，HMR 不可达）。
     // 错误页降级模式下也跑——修补后的文件经 HMR 成功路径接管错误页
     if (hotReloadEnabled) pollHotReload();

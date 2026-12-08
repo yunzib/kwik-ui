@@ -247,7 +247,7 @@ static bool isPropsArg(JSContext *ctx, JSValueConst v) {
     return !hasType;
 }
 
-// ── State 嵌套 Proxy（111）──
+// ── State 嵌套 Proxy ──
 // State 顶层 set 由 exotic state_set_property 捕获；嵌套对象/数组的
 // `state.user.name = x` / `state.items.push(x)` 不经过顶层 trap。这里在
 // get 时把 JSON 形对象/数组包成 Proxy：set/delete 转发原 target 后通知

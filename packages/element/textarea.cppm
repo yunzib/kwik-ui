@@ -63,10 +63,23 @@ public:
      * @brief 会话快照发布（TextInputSession 数据源，会话中介批次）
      *
      * 多行编辑器：Text + multiline（Enter=换行语义）；readOnly 自 props。
-     * 键盘只消费此快照不认识 TextArea 类型。
+     * 附带光标矩形（窗口逻辑坐标、已扣祖先滚动）、选区字节偏移、IME 类型、
+     * 回车键与最大长度——平台据此锚定候选窗并同步选区。
      */
     std::optional<TextInputTraits> publishedTraits() const override {
-        return TextInputTraits{InputMode::Text, false, props_.readOnly, true};
+        TextInputTraits t;
+        t.mode = InputMode::Text;
+        t.password = false;
+        t.readOnly = props_.readOnly;
+        t.multiline = true;
+        t.inputType = TextInputType::Text;
+        t.returnKey = TextInputReturnKey::Default;    // 多行 Enter=换行
+        t.maxLength = props_.maxLength;
+        t.text = text_;
+        t.caretRect = caretRect();
+        t.selectionStart = selectionStart_;
+        t.selectionEnd = cursorBytePos_;
+        return t;
     }
 
     /** @brief tap 点击定位行（纯函数，合成字形可直测）：y → visual line 索引
@@ -122,8 +135,11 @@ private:
     float lastTapX_ = 0;
     float lastTapY_ = 0;
     // ── 排版结果（元素自己持有，无全局缓存） ─────────
-    std::shared_ptr<TextLayoutResult> textResult_;
+    mutable std::shared_ptr<TextLayoutResult> textResult_;
     std::shared_ptr<TextLayoutResult> placeholderResult_;
+
+    /** @brief 当前光标矩形（窗口逻辑坐标；已扣祖先滚动容器偏移） */
+    TextInputCaretRect caretRect() const;
 
     CoreTimer::Id blinkTimerId_ = 0;
     void scheduleBlinkTick();

@@ -60,6 +60,7 @@ public:
         cursorPos_ = val.length();
         selectionStart_ = cursorPos_;    // 换值选区失效（偏移随旧文本作废）
         textDirty_ = false;    // 外部权威写入（State notify / setProp）覆盖待回写标记
+        markDirty();           // 文本/光标已变：驱动重绘并让会话快照刷新
     }
     bool isFocused() const { return focused_; }
 
@@ -68,12 +69,25 @@ public:
     /**
      * @brief 会话快照发布（TextInputSession 数据源，会话中介批次）
      *
-     * props 直映射为特征快照：type:"number"→Number、isPassword、readOnly。
-     * 键盘只消费此快照不认识 Input 类型——新编辑组件同样覆写即可接入。
+     * props 直映射为特征快照：type:"number"→Number、isPassword、readOnly；
+     * 附带光标矩形（窗口逻辑坐标、已扣祖先滚动）、选区字节偏移、
+     * IME 类型/回车键/最大长度——平台据此锚定候选窗与同步选区。
      */
     std::optional<TextInputTraits> publishedTraits() const override {
-        return TextInputTraits{input_.isNumber ? InputMode::Number : InputMode::Text,
-                               input_.isPassword, input_.readOnly, false};
+        TextInputTraits t;
+        t.mode = input_.isNumber ? InputMode::Number : InputMode::Text;
+        t.password = input_.isPassword;
+        t.readOnly = input_.readOnly;
+        t.multiline = false;
+        t.inputType = input_.isPassword ? TextInputType::Password
+                                       : (input_.isNumber ? TextInputType::Number : TextInputType::Text);
+        t.returnKey = TextInputReturnKey::Done;
+        t.maxLength = input_.maxLength;
+        t.text = text_;
+        t.caretRect = caretRect();
+        t.selectionStart = selectionStart_;
+        t.selectionEnd = cursorPos_;
+        return t;
     }
 
     void focus();
@@ -137,6 +151,11 @@ private:
 
     std::shared_ptr<TextLayoutResult> textResult_;           // 文字排版结果
     std::shared_ptr<TextLayoutResult> placeholderResult_;    // 占位符排版结果
+    /** @brief 密码掩码排版缓存（onDraw 光标与 publishedTraits 光标矩形共用） */
+    mutable std::shared_ptr<TextLayoutResult> maskedResult_;
+
+    /** @brief 当前光标矩形（窗口逻辑坐标；已扣祖先滚动容器偏移） */
+    TextInputCaretRect caretRect() const;
 
     CoreTimer::Id blinkTimerId_ = 0;
     void scheduleBlinkTick();

@@ -1873,7 +1873,7 @@ static void test_clipboard_wire() {
     CHECK(clip.setCalls == 1);
 }
 
-// ── 行为锁: 粘贴 maxLength 截断（107）──
+// ── 行为锁: 粘贴 maxLength 截断 ──
 // maxLength 按码点数；粘贴按剩余额度截断，不拆 UTF-8；额度已满不插入、
 // 不触发 onChange。Input 单行与 TextArea 多行同口径。
 static void test_paste_maxlength() {
@@ -1928,7 +1928,7 @@ static void test_paste_maxlength() {
     CHECK(taFires == taAfter);
 }
 
-// ── 行为锁: State 嵌套变更（111）──
+// ── 行为锁: State 嵌套变更 ──
 // State 顶层 exotic set 只捕获 `s.key = v`；嵌套 `s.user.name = x` /
 // `s.items.push(x)` 经 get 时包装的 Proxy 转发并向重建回调发信号。
 // 同时锁：Proxy 身份稳定、Array.isArray 不丢、只读不触发重建。
@@ -4844,6 +4844,93 @@ static void test_command_queue_wake_protocol() {
     }
 }
 
+// ── 行为锁: 输入会话快照（光标矩形/选区/IME 类型/maxLength） ──
+static void test_input_traits_contract() {
+    ViewProps vp;
+    {    // 单行文本：Done 回车、非多行、光标矩形落在 frame 内
+        InputProps ip;
+        ip.value = "ab";
+        ip.maxLength = 12;
+        Input in(vp, ip);
+        in.frame = {100, 50, 200, 30};
+        auto t = in.publishedTraits();
+        CHECK(t.has_value());
+        if (t) {
+            CHECK(t->mode == InputMode::Text);
+            CHECK(!t->password && !t->readOnly && !t->multiline);
+            CHECK(t->inputType == TextInputType::Text);
+            CHECK(t->returnKey == TextInputReturnKey::Done);
+            CHECK(t->maxLength == 12);
+            CHECK(t->text == "ab");
+            CHECK(t->selectionStart == 0 && t->selectionEnd == 0);    // 构造后尚未定位光标
+            CHECK(t->caretRect.x >= 100.0f && t->caretRect.x <= 300.0f);
+            CHECK(t->caretRect.width > 0.0f && t->caretRect.height > 0.0f);
+        }
+    }
+    {    // 密码优先于数字（与遮罩优先语义一致）
+        InputProps ip;
+        ip.isPassword = true;
+        ip.isNumber = true;
+        Input in(vp, ip);
+        auto t = in.publishedTraits();
+        CHECK(t && t->password && t->inputType == TextInputType::Password);
+    }
+    {    // 数字模式
+        InputProps ip;
+        ip.isNumber = true;
+        ip.value = "12";
+        Input in(vp, ip);
+        auto t = in.publishedTraits();
+        CHECK(t && t->mode == InputMode::Number && t->inputType == TextInputType::Number);
+    }
+    {    // 多行：Default 回车（换行语义）、maxLength 透传
+        TextAreaProps tp;
+        tp.value = "a\nb";
+        tp.maxLength = 7;
+        TextArea ta(vp, tp);
+        ta.frame = {0, 0, 120, 80};
+        auto t = ta.publishedTraits();
+        CHECK(t.has_value());
+        if (t) {
+            CHECK(t->multiline && !t->password && !t->readOnly);
+            CHECK(t->inputType == TextInputType::Text);
+            CHECK(t->returnKey == TextInputReturnKey::Default);
+            CHECK(t->maxLength == 7);
+            CHECK(t->text == "a\nb");
+            CHECK(t->caretRect.width > 0.0f && t->caretRect.height > 0.0f);
+        }
+    }
+}
+
+// ── 行为锁: TextInputSession 发布去重与退订 ──
+static void test_input_session_snapshot() {
+    TextInputSession s;
+    int n = 0;
+    TextInputSession::Snapshot last;
+    auto id = s.addListener([&](const TextInputSession::Snapshot &snap) {
+        last = snap;
+        ++n;
+    });
+    TextInputTraits t;
+    t.mode = InputMode::Number;
+    t.text = "12";
+    t.caretRect = {1, 2, 3, 4};
+    t.selectionStart = 2;
+    t.selectionEnd = 5;
+    s.publish(t);
+    CHECK(n == 1 && last && last->caretRect.x == 1.0f && last->selectionEnd == 5);
+    s.publish(t);    // 相同快照不通知（每帧刷新依赖此去重）
+    CHECK(n == 1);
+    t.caretRect.x = 9;
+    s.publish(t);    // 光标移动 → 通知
+    CHECK(n == 2 && last && last->caretRect.x == 9.0f);
+    s.publish(std::nullopt);
+    CHECK(n == 3 && !last);
+    s.removeListener(id);
+    s.publish(t);
+    CHECK(n == 3);
+}
+
 int main() {
     test_t07a_event_focus();
     test_text_layout_wrap_rules();
@@ -4877,6 +4964,8 @@ int main() {
     test_clipboard_wire();
     test_paste_maxlength();
     test_state_nested_reactivity();
+    test_input_traits_contract();       // 会话快照：光标矩形/选区/IME 类型/maxLength
+    test_input_session_snapshot();      // 快照去重/光标移动通知/退订
     test_textview_undo_redo();
     test_textview_find_prev();
     test_component_reconcile_ctor_defaults();

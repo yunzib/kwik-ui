@@ -161,6 +161,8 @@ private:
     void handleResize(int width, int height);
     void syncTextDpiScale();
     void preloadImageTextures(View *root);
+    /** @brief 把当前焦点目标的输入快照同步到 TextInputSession（每帧去重发布） */
+    void refreshInputSession();
     float renderScale();
     Size layoutSize();
     void onHotReloadTriggered(const std::string &path);

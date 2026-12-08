@@ -2394,7 +2394,7 @@ static void test_slider_reflect_parse() {
     }
 }
 
-// 137：统一异常日志取 .stack（事件/Channel/定时器共用出口）
+// 统一异常日志取 .stack（事件/Channel/定时器共用出口）
 static void test_js_exception_report() {
     JSContext *c = g_ctx->getPtr();
     const char code[] = "function probe(){\n  throw new Error('boom');\n}\nprobe();";
@@ -2408,7 +2408,7 @@ static void test_js_exception_report() {
     JS_FreeValue(c, ret);
 }
 
-// 137：未知属性拼写建议 + 未知枚举告警；文档化别名不得误报
+// 未知属性拼写建议 + 未知枚举告警；文档化别名不得误报
 static void test_props_diagnostics() {
     JSContext *c = g_ctx->getPtr();
     {    // 未知属性给拼写建议；未知枚举值告警（默认值保留）
@@ -2430,7 +2430,7 @@ static void test_props_diagnostics() {
         CHECK(typo);
         CHECK(badEnum);
     }
-    {    // 文档化的 pressedScale 必须真正生效（137 告警暴露的解析断链）
+    {    // 文档化的 pressedScale 必须真正生效（告警暴露的解析断链）
         JSValue props = JS_NewObject(c);
         JS_SetPropertyStr(c, props, "pressedScale", JS_NewFloat64(c, 0.9));
         JSValueRef ref(c, props);
@@ -2460,8 +2460,8 @@ int main() {
 
     test_t06_data_driven();
     test_slider_reflect_parse();         // 反射桥首批试点（Slider parse 等价/元数据/复用）
-    test_js_exception_report();          // 137：异常诊断统一取 .stack（文件名可定位）
-    test_props_diagnostics();            // 137：未知属性拼写建议 / 未知枚举告警 / 别名零误报
+    test_js_exception_report();          // 异常诊断统一取 .stack（文件名可定位）
+    test_props_diagnostics();            // 未知属性拼写建议 / 未知枚举告警 / 别名零误报
     test_dump_tree_observability();      // dumpTree 观测出口（F16 地基；须在 storm 前保纯净 VM）
     test_state_update_enumerates_string_keys();
     test_l1_illegal_input_no_crash();

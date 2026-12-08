@@ -141,7 +141,7 @@ Color convertTo<Color>(const JSValueRef &v);
  *   - TypedPropMap* 为可选参数，不传递时不记录绑定
  *   - EdgeInsets / Shadow / ArrayBuffer 等复杂类型通过 raw() 降级
  *
- * 诊断（137）：
+ * 诊断：
  *   - 未知枚举值 / 疑似拼错的属性名累积到 warnings()；
  *   - 顶级提取器（带 meta）析构时自动审计并 Log::warn 输出，同一条
  *     告警进程内只打印一次（重建不刷屏）；测试可提前调 diagnose()。

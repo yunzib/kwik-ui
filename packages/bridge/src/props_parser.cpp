@@ -12,7 +12,7 @@ import kwik.core.theme; // ThemeData::resolveToken — "@primary" token 解析
 import kwik.bridge.props_reflect;    // parseStructProps（C++26 反射通用解析）
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 属性诊断（137）— 未知属性 / 未知枚举
+// 属性诊断 — 未知属性 / 未知枚举
 //
 // 未知属性用 Damerau-Levenshtein（相邻换位算 1 次）在“本组件已消费属性”
 // 集合里找最近名，给出拼写建议；只审计顶级提取器（带 TypedPropMap），

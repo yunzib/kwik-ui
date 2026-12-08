@@ -166,14 +166,12 @@ void Input::onDraw(Graphics &graphics) {
     Rect inner = {frame.x + props.padding.left, frame.y + props.padding.top, frame.width - props.padding.horizontal(),
                   frame.height - props.padding.vertical()};
 
+    // 密码掩码排版缓存（成员：onDraw 光标定位与 publishedTraits 光标矩形共用）
     auto &pipe = TextRenderPipeline::instance();
     float fs = input_.fontSize <= 0 ? 16.0f : input_.fontSize;
     FontId fid = pipe.activeFont();
     TextLayoutConfig cfg;
     cfg.maxWidth = inner.width;
-
-    // 密码掩码排版结果（提升到函数级，供光标定位复用；空文本时保持 null）
-    std::shared_ptr<TextLayoutResult> maskedResult;
 
     graphics.save();
 
@@ -216,12 +214,17 @@ void Input::onDraw(Graphics &graphics) {
 
         if (input_.isPassword) {
             // ── 密码模式（掩码串构造与 Tap 点击定位共用 buildMaskedText）──
-            maskedResult = pipe.layoutText(buildMaskedText(text_), fid, fs, cfg);
-            pipe.ensureGlyphs(*maskedResult);
-            graphics.save();
-            graphics.translate(inner.x, textY);
-            if (maskedResult) graphics.drawTextCached(maskedResult->glyphs, input_.textColor);
-            graphics.restore();
+            std::string masked = buildMaskedText(text_);
+            if (!maskedResult_ || !maskedResult_->matchesKey(masked, fid, fs, cfg)) {
+                maskedResult_ = pipe.layoutText(masked, fid, fs, cfg);
+            }
+            if (maskedResult_) {
+                pipe.ensureGlyphs(*maskedResult_);
+                graphics.save();
+                graphics.translate(inner.x, textY);
+                graphics.drawTextCached(maskedResult_->glyphs, input_.textColor);
+                graphics.restore();
+            }
         } else {
             // ── 选区高亮（贴字形墨迹带；密码模式无选区；几何复用 Text 纯函数）──
             if (selectionStart_ != cursorPos_ && !textResult_->lines.empty()) {
@@ -244,10 +247,10 @@ void Input::onDraw(Graphics &graphics) {
         if (!text_.empty()) {
             if (input_.isPassword) {
                 // 密码：按掩码 ● 的实际宽度累加（与绘制一致）
-                if (maskedResult) {
+                if (maskedResult_) {
                     std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos_);
-                    for (std::size_t i = 0; i < glyphIdx && i < maskedResult->glyphs.size(); i++)
-                        cx += maskedResult->glyphs[i].advanceX;
+                    for (std::size_t i = 0; i < glyphIdx && i < maskedResult_->glyphs.size(); i++)
+                        cx += maskedResult_->glyphs[i].advanceX;
                 }
             } else if (textResult_) {
                 std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos_);
@@ -264,6 +267,57 @@ void Input::onDraw(Graphics &graphics) {
 
     graphics.resetClip();
     graphics.restore();
+}
+
+// ============================================================================
+// caretRect — 当前光标矩形（窗口逻辑坐标；已扣祖先滚动容器偏移）
+//
+// 与 onDraw 光标绘制同口径：文本按实际字形 advanceX 累加，密码按掩码 ●
+// 宽度累加；frame/inner 是未滚动内容域，减去 scrollCompensationOf 即得
+// 平台候选窗可直接使用的视口坐标。
+// ============================================================================
+TextInputCaretRect Input::caretRect() const {
+    Rect inner = {frame.x + props.padding.left, frame.y + props.padding.top, frame.width - props.padding.horizontal(),
+                  frame.height - props.padding.vertical()};
+    Point comp = scrollCompensationOf(*this);
+    if (inner.width <= 0 || inner.height <= 0) {
+        return {inner.x - comp.x, inner.y - comp.y, 0, 0};
+    }
+
+    auto &pipe = TextRenderPipeline::instance();
+    float fs = input_.fontSize <= 0 ? 16.0f : input_.fontSize;
+    FontId fid = pipe.activeFont();
+    TextLayoutConfig cfg;
+    cfg.maxWidth = inner.width;
+
+    float cx = inner.x;
+    if (!text_.empty()) {
+        if (input_.isPassword) {
+            std::string masked = buildMaskedText(text_);
+            if (!maskedResult_ || !maskedResult_->matchesKey(masked, fid, fs, cfg)) {
+                maskedResult_ = pipe.layoutText(masked, fid, fs, cfg);
+            }
+            if (maskedResult_) {
+                std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos_);
+                for (std::size_t i = 0; i < glyphIdx && i < maskedResult_->glyphs.size(); i++)
+                    cx += maskedResult_->glyphs[i].advanceX;
+            }
+        } else {
+            std::shared_ptr<TextLayoutResult> result = textResult_;
+            if (result && !result->matchesKey(text_, fid, fs, cfg)) result.reset();
+            if (!result) result = pipe.layoutText(text_, fid, fs, cfg);
+            if (result) {
+                std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos_);
+                for (std::size_t i = 0; i < glyphIdx && i < result->glyphs.size(); i++)
+                    cx += result->glyphs[i].advanceX;
+            }
+        }
+    }
+    cx = std::max(cx, inner.x);
+    cx = std::min(cx, inner.x + inner.width - 1.5f);
+    float cursorH = fs * 1.4f;
+    float cy = inner.y + (inner.height - cursorH) * 0.5f;
+    return {cx - comp.x, cy - comp.y, 1.5f, cursorH};
 }
 
 // ============================================================================

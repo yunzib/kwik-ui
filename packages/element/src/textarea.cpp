@@ -628,8 +628,50 @@ void TextArea::onDraw(Graphics &graphics) {
 }
 
 // ════════════════════════════════════════════════════════
-// updateCursorBlink — ~530ms 周期闪烁
+// caretRect — 当前光标矩形（窗口逻辑坐标；已扣祖先滚动容器偏移）
+//
+// 与 onDraw 光标绘制同口径：lineForByte 定位行、行内按字形 advanceX
+// 累加、y 为前序行高累加；frame/inner 是未滚动内容域，减去
+// scrollCompensationOf 即得平台候选窗可直接使用的视口坐标。
 // ════════════════════════════════════════════════════════
+TextInputCaretRect TextArea::caretRect() const {
+    Rect inner = frame.inset(props.padding.left, props.padding.top, props.padding.right, props.padding.bottom);
+    Point comp = scrollCompensationOf(*this);
+    float lh = lineHeight();
+    if (inner.width <= 0 || inner.height <= 0) {
+        return {inner.x - comp.x, inner.y - comp.y, 0, 0};
+    }
+
+    auto &pipe = TextRenderPipeline::instance();
+    float fs = props_.fontSize <= 0 ? 16.0f : props_.fontSize;
+    FontId fid = pipe.activeFont();
+    TextLayoutConfig cfg;
+    cfg.maxWidth = std::max(inner.width, 1.0f);
+    cfg.wrap = WrapMode::WordWrap;
+    if (!text_.empty() && (!textResult_ || !textResult_->matchesKey(text_, fid, fs, cfg))) {
+        textResult_ = pipe.layoutText(text_, fid, fs, cfg);
+    }
+
+    float cx = inner.x;
+    float cy = inner.y;
+    float caretH = lh;
+    if (textResult_ && !textResult_->lines.empty()) {
+        int lineIdx = lineForByte(cursorBytePos_);
+        if (lineIdx >= 0) {
+            auto &sl = textResult_->lines[lineIdx];
+            for (std::uint32_t j = 0; j < sl.glyphCount; ++j) {
+                auto &g = textResult_->glyphs[sl.glyphStart + j];
+                if (g.cluster < cursorBytePos_) cx += g.advanceX;
+            }
+            cy = inner.y;
+            for (int k = 0; k < lineIdx; ++k) cy += textResult_->lines[k].height;
+            if (sl.height > 0) caretH = sl.height;
+        }
+    }
+    cx = std::min(cx, inner.x + inner.width);
+    return {cx - comp.x, cy - comp.y, 1.5f, caretH};
+}
+
 bool TextArea::updateCursorBlink() {
     auto now =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
