@@ -2,7 +2,7 @@
 // 输入发送 + 系统返回（侧滑/BACK → WindowBack → 根 onBack 返回上一级）。
 // 尺寸口径：逻辑像素 dp（物理 ÷ density），宽度按 getWindowSize 自适应。
 // 图标：内联 SVG（随 JS 字节码进包，零外部资产）。
-import { Root, View, Text, Flex, ScrollView, Input, Button, Image, State, getWindowSize } from 'kwikui';
+import { Root, View, Text, Flex, ScrollView, Input, Button, Image, State, getWindowSize, getSafeArea, setProp } from 'kwikui';
 
 // ── 微信配色 ──
 const C = {
@@ -15,6 +15,11 @@ const C = {
 
 // 窗口宽（dp）——列表行 / 气泡内容宽以此为准
 const winW = Math.max(320, getWindowSize().width);
+// 安全区（dp）：状态栏/刘海/手势条由平台下发，桌面为 0；键盘遮挡由
+// 框架布局视口自动扣除，这里只用安全区做顶部/底部让位
+const safe = getSafeArea() || { top: 0, right: 0, bottom: 0, left: 0 };
+const safeTop = Math.max(0, Number(safe.top) || 0);
+const safeBottom = Math.max(0, Number(safe.bottom) || 0);
 
 // ── 会话数据（demo 内存态；发送后 tick 触发整树重建）──
 const chats = [
@@ -81,6 +86,7 @@ function send(chat) {
     chat.preview = text;
     chat.time = "刚刚";
     draft = "";
+    setProp("chat-input", "value", "");    // 未受控即时清空（value 字面量已不变，reconcile 不回放）
     nav.tick = nav.tick + 1;    // 写 State 触发重建（消息已入数组）
 }
 
@@ -111,13 +117,13 @@ const I = {
 };
 
 // ── 公共件 ──
-const StatusSpace = () => View({ height: 40 });    // 状态栏让位（沉浸覆盖区）
+const StatusSpace = () => View({ height: safeTop });    // 状态栏让位（沉浸覆盖区）
 
-// 微信导航栏：状态栏 40 + 栏 48 + 分割线 1。back = 左返回箭头；
+// 微信导航栏：状态栏 + 栏 48 + 分割线 1。back = 左返回箭头；
 // action = 右侧按钮（JSX 元素或 undefined）
 const NavBar = (title, opts) => {
     const o = opts || {};
-    return View({ height: 89, width: winW, background: C.nav }, [
+    return View({ height: safeTop + 49, width: winW, background: C.nav }, [
         StatusSpace(),
         Flex({ direction: "row", height: 48, alignItems: "center" }, [
             Flex({ width: 88, height: 48, alignItems: "center", justifyContent: "center" }, [
@@ -290,7 +296,7 @@ const TabBtn = (t) => {
 const TabBar = () => View({ width: winW, background: C.bar }, [
     View({ height: 1, background: C.line }),
     Flex({ direction: "row", height: 56 }, TABS.map((t) => TabBtn(t))),
-    View({ height: 16 }),    // 底部手势区让位
+    View({ height: safeBottom }),    // 底部手势区让位（安全区下发）
 ]);
 
 const TAB_TITLE = { chats: "微信", contacts: "通讯录", discover: "发现" };
@@ -335,6 +341,7 @@ const InputBar = (chat) => View({ background: C.bar }, [
     View({ height: 1, background: C.line }),
     Flex({ direction: "row", height: 52, alignItems: "center", padding: [8, 10, 8, 10] }, [
         Input({
+            id: "chat-input",
             flexGrow: 1, height: 36, fontSize: 15, background: C.card, borderRadius: 6,
             padding: [8, 10, 8, 10], placeholder: "发送消息…", value: draft,
             onChange: (v) => { draft = String(v || ""); },
@@ -346,7 +353,7 @@ const InputBar = (chat) => View({ background: C.bar }, [
             onClick: () => send(chat),
         }),
     ]),
-    View({ height: 16 }),    // 底部手势区让位
+    View({ height: safeBottom }),    // 底部手势区让位（安全区下发）
 ]);
 
 const ChatPage = (chat) => Flex({ direction: "column", heightPct: 1.0, background: C.pageBg }, [

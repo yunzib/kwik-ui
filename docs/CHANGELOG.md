@@ -1,5 +1,28 @@
 # 更新日志
 
+# 0.6.9 — 2026-12-09
+### 新增（鸿蒙系统输入法）
+- **IMEKit native 接入**：`PlatformWindowHarmony` 经
+  `OH_InputMethodController_Attach` + `TextEditorProxy` 接系统输入法，
+  覆盖文本/密码/数字/多行类型、光标矩形上报（候选窗锚定）、选区通知、
+  左右移光标、全选、取光标左右文本；组合串走 preview（框架只镜像最终
+  串/选区），`InsertText` 提交后经事件泵回送 `applyImeText`。
+- **单行回车动作**：键盘 Done/Go/Search/Send 回送 `CharInput('\n')`，
+  与桌面同链路触发 `onEnter`/失焦/收键盘；BACK 先收键盘再返回页面。
+- HAP 链接 `libohinputmethod.so`；行为锁覆盖快照/选区/UTF-16 偏移换算。
+
+### 新增（移动 insets / 安全区）
+- **`PlatformWindow::WindowInsets`**（`top/right/bottom/left/keyboard`，
+  逻辑像素）+ `GetInsets()` / `SetInsetsCallback()`：安全区与键盘高度
+  由平台壳注入，框架线程派发。
+- **键盘避让不重建 surface**：运行时把布局视口高度减去键盘高度后重排，
+  surface 保持全屏；鸿蒙壳监听 `keyboardHeightChange`/`avoidAreaChange`，
+  换算 vp 后 `entry.setInsets(...)`，并关掉系统页面缩放避让
+  （`KeyboardAvoidMode.NONE`）。
+- **JS `getSafeArea()`**：返回 `{top,right,bottom,left,keyboard}`（桌面
+  全零）；交互控件按安全区让位，键盘遮挡由框架自动处理。
+- 行为锁：`getSafeArea` 未挂窗全零/挂窗直出两口径。
+
 # 0.6.8 — 2026-12-08
 ### 新增（移动输入契约）
 - **`TextInputTraits` 扩展**：新增 `inputType`（Text/Password/Number）、

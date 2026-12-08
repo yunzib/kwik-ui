@@ -292,6 +292,25 @@ public:
     virtual std::optional<TextInputTraits> publishedTraits() const { return std::nullopt; }
 
     /**
+     * @brief 系统 IME 最终文本/选区回送（平台→焦点编辑器，默认 no-op）
+     *
+     * 与 publishedTraits 反向：平台隐藏编辑视图在组合结束后把最终串与
+     * 选区送回，编辑器替换自身文本并触发 onChange。组合中的中间串不回送
+     * （原生持有组合态，框架只镜像最终文本）。
+     * @param text UTF-8 最终文本
+     * @param selectionStart 选区锚点（UTF-8 字节偏移）
+     * @param selectionEnd 选区活动端（UTF-8 字节偏移）
+     * @param textChanged true=文本变更（触发 onChange）；false=仅移动光标/选区
+     */
+    virtual void applyImeText(const std::string &text, std::size_t selectionStart, std::size_t selectionEnd,
+                              bool textChanged = true) {
+        (void)text;
+        (void)selectionStart;
+        (void)selectionEnd;
+        (void)textChanged;
+    }
+
+    /**
      * @brief 是否可滚动 (ListLayout 等)
      */
     virtual bool scrollable() const { return false; }

@@ -1495,6 +1495,7 @@ static void test_incremental_ref_raw_wire() {
 //       hitTest），载荷经位置参数 x/y 传新宽/高，JS 收 {width, height}。
 class StubWindow : public PlatformWindow {
 public:
+    WindowInsets insets;    // getSafeArea 夹具（默认全零 = 桌面口径）
     bool Create(const std::string &, int, int) override { return false; }
     void Destroy() override {}
     void Show() override {}
@@ -1502,6 +1503,7 @@ public:
     void GetSize(int *w, int *h) const override { *w = 432; *h = 300; }
     float GetDpiScale() const override { return 1.0f; }
     void GetScreenWorkArea(int *w, int *h) override { *w = 968; *h = 1040; }
+    WindowInsets GetInsets() const override { return insets; }
     bool LockBackBuffer(void **, int *) override { return false; }
     void UnlockBackBuffer() override {}
     void Present() override {}
@@ -1585,6 +1587,37 @@ static void test_window_viewport_surface() {
                       "export default null;\n"));
     CHECK(jsGlobalStr(c, "__w") == "undefined");
 
+    teardown_callbacks();
+}
+
+// ── 行为锁: getSafeArea 查询面（安全区四边 + 键盘高度）──
+// 未挂窗也返回全零对象（insets 的零值是合法答案，JS 侧免判空）；挂窗后
+// 按 GetInsets 直出五字段。JS 侧以逻辑像素（vp/dp）消费，与 getWindowSize
+// 同口径。
+static void test_safe_area_surface() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    CHECK(eval_module("safe_probe_a.mjs",
+                      "import {getSafeArea} from 'kwikui';\n"
+                      "globalThis.__s = JSON.stringify(getSafeArea());\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__s") == "{\"top\":0,\"right\":0,\"bottom\":0,\"left\":0,\"keyboard\":0}");
+
+    StubWindow win;
+    win.insets.top = 40.0f;
+    win.insets.right = 0.0f;
+    win.insets.bottom = 16.0f;
+    win.insets.left = 0.0f;
+    win.insets.keyboard = 300.0f;
+    setRegisteredWindow(&win);
+    CHECK(eval_module("safe_probe_b.mjs",
+                      "import {getSafeArea} from 'kwikui';\n"
+                      "globalThis.__s = JSON.stringify(getSafeArea());\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__s") == "{\"top\":40,\"right\":0,\"bottom\":16,\"left\":0,\"keyboard\":300}");
+
+    setRegisteredWindow(nullptr);
     teardown_callbacks();
 }
 
@@ -2498,6 +2531,7 @@ int main() {
     test_scrollview_ensure_visible();     // ScrollView ensureVisible 最小位移/边界收口（纯几何，无 VM）
     test_incremental_ref_raw_wire();
     test_window_viewport_surface();
+    test_safe_area_surface();
     test_textview_draw_ink_in_box();       // 置末段：真字体（加载后不再有文本度量类测试）
     test_reveal_text_scroll_lock();        // 置末段：真字体 + JS revealText 端到端
     test_dropdown_menu_width_autofit();    // 置末段：真字体 + Dropdown 菜单宽度自适应

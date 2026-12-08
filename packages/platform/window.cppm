@@ -68,6 +68,29 @@ export struct WindowOptions {
 };
 
 /**
+ * @brief 窗口 insets（逻辑像素）——安全区四边 + 软键盘遮挡高度
+ *
+ * 安全区来自系统 UI（状态栏/刘海/挖孔/手势条/导航栏），内容可画在其下，
+ * 交互控件应避让；keyboard 是软键盘当前遮挡高度（含底部安全区，收起为 0）。
+ * 移动端布局视口 = 窗口高 − keyboard：底部输入区随键盘抬起，surface 保持
+ * 全屏不重建（键盘动画只影响布局）。桌面平台恒为默认零值。
+ */
+export struct WindowInsets {
+    float top = 0.0f;         ///< 顶部安全区（状态栏/刘海）
+    float right = 0.0f;       ///< 右侧安全区（挖孔/横屏手势区）
+    float bottom = 0.0f;      ///< 底部安全区（手势条/三键导航）
+    float left = 0.0f;        ///< 左侧安全区（挖孔/横屏手势区）
+    float keyboard = 0.0f;    ///< 软键盘高度（含底部安全区；0 = 收起）
+#if __cplusplus >= 202002L
+    bool operator==(const WindowInsets &) const = default;
+#else
+    bool operator==(const WindowInsets &o) const {
+        return top == o.top && right == o.right && bottom == o.bottom && left == o.left && keyboard == o.keyboard;
+    }
+#endif
+};
+
+/**
  * @brief 平台窗口抽象接口
  *
  * 提供跨平台的窗口创建、事件处理和渲染接口
@@ -301,11 +324,41 @@ public:
     }
 
     /**
+     * @brief 注册系统 IME 最终文本回送（平台→框架；焦点编辑器消费）
+     *
+     * Android/HarmonyOS 的隐藏编辑视图在组合结束后把最终文本与选区回送；
+     * 框架按当前焦点目标派发（EventTarget::applyImeText）。未接线的平台
+     * 无需实现（默认空）。
+     */
+    using ImeTextCallback = std::function<void(const std::string &text, std::size_t selectionStart,
+                                               std::size_t selectionEnd, bool textChanged)>;
+    virtual void SetImeTextCallback(ImeTextCallback callback) { (void)callback; }
+
+    /**
      * @brief 收起系统输入法（失焦/只读/运行时关闭时调用）
      *
      * 幂等；未显示键盘时为 no-op。
      */
     virtual void HideKeyboard() {}
+
+    // ==================== 窗口 insets（移动端安全区/键盘） ====================
+
+    /**
+     * @brief 当前 insets（逻辑像素；桌面平台默认零值）
+     *
+     * 由平台壳注入（ArkTS/Java 侧把安全区与键盘高度换算成 vp/dp 后下传）；
+     * JS 侧经 getSafeArea() 读取，运行时经 SetInsetsCallback 感知变化。
+     */
+    virtual WindowInsets GetInsets() const { return {}; }
+
+    /**
+     * @brief 注册 insets 变化回调（平台→框架；框架线程派发）
+     *
+     * 键盘弹出/收起、旋转、分屏都会触发。运行时据此收缩布局视口并重排，
+     * 不重建 surface。未接线平台无需实现（默认空）。
+     */
+    using InsetsCallback = std::function<void(const WindowInsets &)>;
+    virtual void SetInsetsCallback(InsetsCallback callback) { (void)callback; }
 
     /**
      * @brief 读取剪贴板文本（UTF-8）

@@ -1866,6 +1866,22 @@ static JSValue js_getViewport(JSContext *ctx, JSValueConst this_val, int argc, J
     return obj;
 }
 
+// 移动端 insets（逻辑像素 vp/dp）：安全区四边供交互控件让位（状态栏/刘海/
+// 手势条），keyboard 为当前键盘遮挡高度——布局视口已扣除该高度，JS 可用
+// getWindowSize().height - keyboard 得到实际可用高度。桌面全零。
+static JSValue js_getSafeArea(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    auto *w = static_cast<PlatformWindow *>(getRegisteredWindow());
+    WindowInsets in{};
+    if (w) in = w->GetInsets();
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "top", JS_NewFloat64(ctx, in.top));
+    JS_SetPropertyStr(ctx, obj, "right", JS_NewFloat64(ctx, in.right));
+    JS_SetPropertyStr(ctx, obj, "bottom", JS_NewFloat64(ctx, in.bottom));
+    JS_SetPropertyStr(ctx, obj, "left", JS_NewFloat64(ctx, in.left));
+    JS_SetPropertyStr(ctx, obj, "keyboard", JS_NewFloat64(ctx, in.keyboard));
+    return obj;
+}
+
 // ── 剪贴板出口（复制代码卡等 JS 场景）──
 // 服务由 KwikRuntime::init 挂上（teardown 清）；未挂（headless/极早期）
 // 返回 false，调用方自行处理失败面。
@@ -1969,6 +1985,7 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JS_CFUNC_DEF("isWindowMaximized", 0, js_isWindowMaximized),
         JS_CFUNC_DEF("setWindowIcon", 1, js_setWindowIcon),
         JS_CFUNC_DEF("getViewport", 0, js_getViewport),
+        JS_CFUNC_DEF("getSafeArea", 0, js_getSafeArea),
         JS_CFUNC_DEF("frameStats", 0, js_frameStats),
         JS_CFUNC_DEF("setClipboardText", 1, js_setClipboardText),
         JS_CFUNC_DEF("focus", 1, js_focus),

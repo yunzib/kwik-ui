@@ -327,6 +327,19 @@ bool KwikRuntime::init() {
             window_.HideKeyboard();
     });
 
+    // 系统 IME 最终文本回送（Android/HarmonyOS 隐藏编辑视图 → 焦点编辑器）。
+    // 平台在自身事件泵线程调用，与本运行时 tick 同线程（Android PollEvents）。
+    window_.SetImeTextCallback([this](const std::string &text, std::size_t selStart, std::size_t selEnd,
+                                      bool textChanged) {
+        if (EventTarget *t = eventRouter_.focusManager().focused())
+            t->applyImeText(text, selStart, selEnd, textChanged);
+    });
+
+    // 平台 insets（安全区/键盘高度）→ 布局视口收缩重排（surface 不重建）。
+    // 回调经平台事件泵在本线程派发；初值由壳在首帧前注入，这里取一次兜底。
+    window_.SetInsetsCallback([this](const WindowInsets &in) { applyInsets(in); });
+    applyInsets(window_.GetInsets());
+
     // 生命周期: 首树挂载通知（前序遍历，仅新建节点触发 handlers.onMount）
     ElementParser::firePendingMounts(tree_.get());
 
@@ -856,6 +869,18 @@ float KwikRuntime::renderScale() {
     return sw < sh ? sw : sh;
 }
 
+void KwikRuntime::applyInsets(const WindowInsets &in) {
+    if (insets_ == in) return;
+    insets_ = in;
+    if (!tree_) return;
+    // 视口高度变了：文字换行/滚动边界/底部锚定全部重算；surface 不重建，
+    // 键盘遮挡区在布局视口之外（被键盘覆盖，无需重绘）
+    tree_->markAllMeasureDirty();
+    relayoutTree(layoutSize());
+    tree_->markAllDirty();
+    needsRedraw_ = true;
+}
+
 Size KwikRuntime::layoutSize() {
     // 布局空间=设计稿坐标系（px=设计稿像素）。客户区逻辑尺寸由平台窗口
     // 出口 GetSize（物理 ÷ 屏固有系数 S₀）动态跟随窗口：resize → 逻辑
@@ -863,7 +888,11 @@ Size KwikRuntime::layoutSize() {
     // designWidth_，resize 后布局/事件载荷恒为初始值 → 内容锚定旧尺寸不跟窗
     int dw, dh;
     window_.GetSize(&dw, &dh);
-    return Size{static_cast<float>(dw), static_cast<float>(dh)};
+    // 移动端：键盘遮挡高度从布局视口扣除（surface 保持全屏，底部输入区
+    // 随键盘抬起）；安全区四边不扣——内容可画到状态栏/手势条下，
+    // 交互控件由 JS 经 getSafeArea() 自行让位
+    float usableH = std::max(0.0f, static_cast<float>(dh) - std::max(0.0f, insets_.keyboard));
+    return Size{static_cast<float>(dw), usableH};
 }
 
 void KwikRuntime::preloadImageTextures(View *view) {

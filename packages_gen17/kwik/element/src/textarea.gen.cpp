@@ -703,6 +703,33 @@ void TextArea::fireChange() {
     if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{text_}}); }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// applyImeText — 系统 IME 最终文本回送（组合结束/上屏）
+//
+// 平台隐藏编辑视图只在最终提交时回送；maxLength 按码点截断、UTF-8 边界
+// 钳制后替换全文并触发一次 onChange。
+// ═══════════════════════════════════════════════════════════════════════════
+void TextArea::applyImeText(const std::string &text, std::size_t selectionStart, std::size_t selectionEnd,
+                            bool textChanged) {
+    if (!focused_ || props_.readOnly) return;
+
+    std::string clean = text;
+    if (props_.maxLength > 0) {
+        clean = clean.substr(0, utf8PrefixBytes(clean, static_cast<std::size_t>(props_.maxLength)));
+    }
+
+    text_ = std::move(clean);
+    cursorBytePos_ = clampToUtf8Boundary(text_, std::min(selectionEnd, text_.size()));
+    selectionStart_ = clampToUtf8Boundary(text_, std::min(selectionStart, text_.size()));
+    cursorVisible_ = true;
+    lastBlinkTime_ =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    markDirty();
+    if (textChanged) fireChange();
+    if (blinkTimerId_ == 0) scheduleBlinkTick();
+}
+
 // ════════════════════════════════════════════════════════
 // getProperty / setProperty — 属性总线
 // ════════════════════════════════════════════════════════

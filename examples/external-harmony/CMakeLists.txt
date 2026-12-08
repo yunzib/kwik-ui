@@ -48,8 +48,9 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/Bytecode.cmake")
 # libace_napi.z.so：napi 模块注册（nm_modname="entry"）
 # libace_ndk.z.so ：OH_NativeXComponent_*（回调/尺寸/触摸）
 # libhilog_ndk.z.so：框架 Log 的 hilog 出口（kwik_core）
+# libohinputmethod.so：系统输入法 IMEKit native C API（API 12+）
 add_library(entry SHARED main.cpp)
-target_link_libraries(entry PRIVATE kwik libace_napi.z.so libace_ndk.z.so libhilog_ndk.z.so)
+target_link_libraries(entry PRIVATE kwik libace_napi.z.so libace_ndk.z.so libhilog_ndk.z.so ohinputmethod)
 
 # JS 字节码嵌入（Release 态生效；Debug 态 reg.cpp 编译为空壳）
 kwik_js(entry ENTRY "${CMAKE_CURRENT_SOURCE_DIR}/js/main.js")

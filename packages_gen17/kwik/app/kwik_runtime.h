@@ -152,6 +152,7 @@ private:
     bool closeRequested_ = false;
     bool errorPageMode_ = false;         // 加载失败降级模式（JS 面全停，静态错误页）
     bool teardownDone_ = false;         // teardown 幂等防护
+    WindowInsets insets_{};              // 平台 insets（安全区 + 键盘高度；布局视口收缩用）
     std::chrono::steady_clock::time_point lastFileCheck_;    // HMR 上次轮询时间戳
     std::unordered_map<std::string, std::filesystem::file_time_type> fileWatchCache_;    // HMR 文件时间戳缓存
 
@@ -162,6 +163,8 @@ private:
     void handleResize(int width, int height);
     void syncTextDpiScale();
     void preloadImageTextures(View *root);
+    /** @brief 平台 insets 变化：收缩视口重排（surface 不重建） */
+    void applyInsets(const WindowInsets &in);
     /** @brief 把当前焦点目标的输入快照同步到 TextInputSession（每帧去重发布） */
     void refreshInputSession();
     float renderScale();

@@ -232,9 +232,18 @@ struct Index {
 
 ```ts
 export const setDensity: (dpi: number) => void;
+export const setInsets: (top: number, right: number, bottom: number, left: number, keyboard: number) => void;
 export const back: () => boolean;
 export const setBackUnconsumedCallback: (cb: () => void) => void;
 ```
+
+移动端壳还须把安全区与键盘高度下传（模板已实现）：`setDensity` 之后用
+`window.getLastWindow()` 监听 `keyboardHeightChange` / `avoidAreaChange`，
+把状态栏/刘海/手势条与键盘高度按 `px × 160 / dpi` 换算成 vp 调
+`entry.setInsets(...)`；同时
+`uiContext.setKeyboardAvoidMode(KeyboardAvoidMode.NONE)` 关掉系统页面缩放
+避让——键盘遮挡由框架布局视口收缩处理，surface 不重建。JS 侧
+`getSafeArea()` 读取同一组值。
 
 native 侧入口（`main.cpp`）要点：
 

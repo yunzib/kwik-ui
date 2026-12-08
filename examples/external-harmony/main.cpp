@@ -84,6 +84,22 @@ napi_value SetDensity(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
+// insets（安全区四边 + 键盘高度，逻辑像素 vp；ArkTS 侧按密度换算后下传）
+napi_value SetInsets(napi_env env, napi_callback_info info) {
+    std::size_t argc = 5;
+    napi_value args[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    double v[5] = {0, 0, 0, 0, 0};
+    for (std::size_t i = 0; i < 5 && i < argc; ++i) {
+        if (args[i] == nullptr || napi_get_value_double(env, args[i], &v[i]) != napi_ok) v[i] = 0;
+    }
+    if (g_window) {
+        g_window->setInsets(static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]),
+                            static_cast<float>(v[3]), static_cast<float>(v[4]));
+    }
+    return nullptr;
+}
+
 // 同步返回 true：把系统返回键完全交给框架（树逐级消费；根级未消费 →
 // EventRouter → CloseWindow → setBackUnconsumedCallback 的 ArkTS 回调退出应用）
 napi_value Back(napi_env env, napi_callback_info /*info*/) {
@@ -199,6 +215,7 @@ napi_value Init(napi_env env, napi_value exports) {
     }
     napi_property_descriptor desc[] = {
         {"setDensity", nullptr, SetDensity, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setInsets", nullptr, SetInsets, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"back", nullptr, Back, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setBackUnconsumedCallback", nullptr, SetBackUnconsumed, nullptr, nullptr, nullptr, napi_default, nullptr},
     };

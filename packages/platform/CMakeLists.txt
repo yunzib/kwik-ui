@@ -78,9 +78,9 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "android")
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "harmony")
     set(KWIK_PLATFORM_MODULE_FILE "window_harmony.cppm")
     set(KWIK_PLATFORM_SOURCE_FILE "src/window_harmony.cpp")
-    # 骨架占位不依赖 OHOS SDK 头文件；接线时经 OHOS 工具链链接
-    # libnative_window/libvulkan（VK_OHOS_surface）
-    set(KWIK_PLATFORM_LIBS "")
+    # 系统输入法走 IMEKit native C API（libohinputmethod.so，API 12+）；
+    # surface/Vulkan 由壳（entry）链接
+    set(KWIK_PLATFORM_LIBS ohinputmethod)
 
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "cocoa")
     # macOS 后端（需要额外处理，原函数未完整，这里补充基本框架）

@@ -83,6 +83,10 @@ public:
         return t;
     }
 
+    /** @brief 系统 IME 最终文本回送：替换文本并同步选区 */
+    void applyImeText(const std::string &text, std::size_t selectionStart, std::size_t selectionEnd,
+                      bool textChanged = true) override;
+
     /** @brief tap 点击定位行（纯函数，合成字形可直测）：y → visual line 索引
      *
      * 行高单调累加（与 onDraw/光标绘制步进同源）；y 落第 i 行底边 → 归属下方行；

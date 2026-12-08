@@ -688,6 +688,38 @@ void Input::fireChange() {
     if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{text_}}); }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// applyImeText — 系统 IME 最终文本回送（组合结束/上屏）
+//
+// 平台隐藏编辑视图持有组合串，只在最终提交时回送；此处按框架语义清洗：
+// 单行去换行、maxLength 按码点截断、UTF-8 边界钳制，然后触发一次 onChange。
+// 密码/数字模式同样替换（数字白名单由平台 inputType 约束）。
+// ═══════════════════════════════════════════════════════════════════════════
+void Input::applyImeText(const std::string &text, std::size_t selectionStart, std::size_t selectionEnd,
+                         bool textChanged) {
+    if (!focused_ || input_.readOnly) return;
+
+    std::string clean;
+    clean.reserve(text.size());
+    for (char c : text) {
+        if (c != '\n' && c != '\r') clean += c;    // 单行：IME 偶发换行直接丢弃
+    }
+    if (input_.maxLength > 0) {
+        clean = clean.substr(0, utf8PrefixBytes(clean, static_cast<std::size_t>(input_.maxLength)));
+    }
+
+    text_ = std::move(clean);
+    cursorPos_ = clampToUtf8Boundary(text_, std::min(selectionEnd, text_.size()));
+    selectionStart_ = clampToUtf8Boundary(text_, std::min(selectionStart, text_.size()));
+    cursorVisible_ = true;
+    lastBlinkTime_ =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    markDirty();
+    if (textChanged) fireChange();
+    if (blinkTimerId_ == 0) scheduleBlinkTick();
+}
+
 // ── commitNumber — 数字模式提交校验 ──
 // 规则: 空值→"0"; 解析失败→"0"; 按 step 对齐 (以 min 为基准) 后统一 clamp;
 // 回写文本并同步双向绑定 + onChange, 保证 State 与 UI 一致。

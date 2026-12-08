@@ -80,12 +80,22 @@ public:
     void SetResizable(bool resizable) override;
     /** 根级返回未消费 → 壳关闭应用（EventRouter 默认链的终点） */
     void CloseWindow() override;
+    // 系统 IME（IMEKit native 接口；实现见 window_harmony.cpp）
+    bool ShowKeyboard(const TextInputTraits &traits) override;
+    void HideKeyboard() override;
+    void SetImeTextCallback(ImeTextCallback callback) override;
+    // 窗口 insets（壳注入：安全区 + 键盘高度，逻辑像素 vp）
+    void setInsets(float top, float right, float bottom, float left, float keyboard);
+    WindowInsets GetInsets() const override;
+    void SetInsetsCallback(InsetsCallback callback) override;
 
 private:
     void enqueue(const RawEvent &ev);    // 入队 + 唤醒（任意线程可调）
 
     void *xcomponent_ = nullptr;    // OH_NativeXComponent*（壳注入）
     void *nativeWindow_ = nullptr;  // OHNativeWindow*（surface 回调下发）
+    void *ime_ = nullptr;           // HarmonyIme*（IMEKit 代理；首次 ShowKeyboard 构造）
+    ImeTextCallback imeCallback_ = nullptr;    // 平台→框架最终文本回送
     std::atomic<int> width_{0};
     std::atomic<int> height_{0};
     std::atomic<float> densityDpi_{160.0f};
@@ -96,5 +106,10 @@ private:
     std::deque<RawEvent> queue_;
     RawEventCallback rawCallback_ = nullptr;
     std::function<void()> closeHandler_ = nullptr;    // 壳注入（napi 线程安全回调）
+    // insets：壳（ArkUI 线程）写、框架线程 PollEvents 派发
+    mutable std::mutex insetsMutex_;
+    WindowInsets insets_{};
+    bool insetsDirty_ = false;
+    InsetsCallback insetsCallback_ = nullptr;
 };
 #endif // KWIK_PLATFORM_WINDOW_HARMONY_H

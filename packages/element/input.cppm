@@ -89,6 +89,10 @@ public:
         return t;
     }
 
+    /** @brief 系统 IME 最终文本回送：替换文本并同步选区（密码/数字同样适用） */
+    void applyImeText(const std::string &text, std::size_t selectionStart, std::size_t selectionEnd,
+                      bool textChanged = true) override;
+
     void focus();
     void blur();
 
