@@ -1922,6 +1922,19 @@ static JSValue js_setClipboardText(JSContext *ctx, JSValueConst this_val, int ar
     return ok ? JS_TRUE : JS_FALSE;
 }
 
+// ── 剪贴板读取出口（与 setClipboardText 对称）──
+// 服务未挂（headless/极早期）或剪贴板无文本数据 → null；成功返回 UTF-8 字符串。
+static JSValue js_getClipboardText(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    auto *svc = static_cast<ClipboardService *>(getRegisteredClipboard());
+    if (!svc) return JS_NULL;
+    std::string text;
+    if (!svc->getText(text)) return JS_NULL;
+    return JS_NewStringLen(ctx, text.data(), text.size());
+}
+
 // ── 帧统计出口（性能打点：EMA 帧毫秒/帧数/掉帧/键入→渲染提交延迟）──
 // 统计源由 KwikRuntime::init 挂上（teardown 清）；未挂（headless/极早期）
 // 返回 undefined，调用方自行回退。
@@ -2014,6 +2027,7 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JS_CFUNC_DEF("getSafeArea", 0, js_getSafeArea),
         JS_CFUNC_DEF("frameStats", 0, js_frameStats),
         JS_CFUNC_DEF("setClipboardText", 1, js_setClipboardText),
+        JS_CFUNC_DEF("getClipboardText", 0, js_getClipboardText),
         JS_CFUNC_DEF("focus", 1, js_focus),
         JS_CFUNC_DEF("refreshItems", 1, js_refresh_items),
         JS_CFUNC_DEF("blur", 1, js_blur),

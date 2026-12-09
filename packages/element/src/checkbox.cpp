@@ -122,10 +122,6 @@ void Checkbox::onDraw(Graphics &graphics) {
     Color fillColor = check_.checked ? check_.checkedFillColor : Color::white();
     graphics.drawRoundedRect(boxRect, check_.borderRadius, fillColor);
 
-    Log::info("[Checkbox] draw box rect=({},{},{}x{}) checked={} fillColor=({},{},{},{})",
-        boxX, boxY, check_.boxSize, check_.boxSize, check_.checked,
-        fillColor.r, fillColor.g, fillColor.b, fillColor.a);           
-
     // 方框边框
     Color borderColor = check_.checked ? check_.checkedColor : check_.uncheckedColor;
     graphics.drawRoundedRectStroke(boxRect, check_.borderRadius, borderColor, check_.ringWidth);

@@ -28,7 +28,9 @@ std::atomic<int> *Log::error_count() {
     return &inst;
 }
 
-std::atomic<LogLevel> Log::current_level_{LogLevel::Debug};
+// 默认 Info：Debug 级热路径日志（逐事件/逐帧）须显式 set_level(Debug) 才输出。
+// 之前默认 Debug 会让输入/渲染每帧格式化并写 stdout，Release 下也生效。
+std::atomic<LogLevel> Log::current_level_{LogLevel::Info};
 bool Log::color_enabled_ = true;
 
 void Log::set_level(LogLevel level) noexcept {

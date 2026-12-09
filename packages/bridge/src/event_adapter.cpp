@@ -286,6 +286,24 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     bindPointer("onPanMove", view.handlers.onPanMove);
     bindPointer("onPanEnd", view.handlers.onPanEnd);
 
+    // ── onKeyDown: 键盘按下（全局快捷键/祖先观察面）──
+    // KeyAction 载荷走 x=keyCode / y=modifiers 位置参数通道（与 resize 同约定）；
+    // 无焦点时 EventRouter 投根，聚焦控件未消费时沿祖先链冒泡。返回 true=消费。
+    if (auto h = dupHandler(ctx, props, "onKeyDown")) {
+        view.handlers.onKeyDown = [ctx, h](const PointerArgs &a) {
+            const auto keyCode = static_cast<std::uint32_t>(a.x);
+            const auto mods = static_cast<std::uint32_t>(a.y);
+            JSValue evt = JS_NewObject(ctx);
+            JS_SetPropertyStr(ctx, evt, "keyCode", JS_NewUint32(ctx, keyCode));
+            JS_SetPropertyStr(ctx, evt, "modifiers", JS_NewUint32(ctx, mods));
+            JS_SetPropertyStr(ctx, evt, "ctrlKey", JS_NewBool(ctx, (mods & 0x01) != 0));
+            JS_SetPropertyStr(ctx, evt, "shiftKey", JS_NewBool(ctx, (mods & 0x02) != 0));
+            JS_SetPropertyStr(ctx, evt, "altKey", JS_NewBool(ctx, (mods & 0x04) != 0));
+            JS_SetPropertyStr(ctx, evt, "metaKey", JS_NewBool(ctx, (mods & 0x08) != 0));
+            return callJsBool(ctx, h, evt, "onKeyDown");
+        };
+    }
+
     // ── onWindowResize: 窗口尺寸变化（载荷 {width, height}）──
     // dispatch 以根为唯一预设目标——仅根声明生效；位置参数 x/y 即新宽/高
     if (auto h = dupHandler(ctx, props, "onWindowResize")) {

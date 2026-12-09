@@ -10,7 +10,7 @@ import std;
  * 接线），不依赖 Cocoa 头文件，全平台可编译。真实实现需要 Objective-C++
  * （.mm 翻译单元），接线时由 CMake 引入。
  *
- * 落地路径（待接，对应任务清单 T4-61）：
+ * 落地路径（待接）：
  * - 窗口：NSWindow/NSView（AppKit 主线程），resize 经
  *   windowDidResize: 代理回调；SetDecoration 映射 NSWindowStyleMask
  * - 呈现：Vulkan 经 **MoltenVK**——VK_EXT_metal_surface（CAMetalLayer），

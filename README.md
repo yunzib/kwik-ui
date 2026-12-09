@@ -360,7 +360,7 @@ C:\software\Huawei\command-line-tools\bin\hvigorw.bat --mode module -p module=en
 
 # 冒烟测试（在 build/test 目录运行）：遍历示例逐个跑 N 帧自动退出 + 扫描错误输出
 cd build/test
-python ../../test/tools/smoke.py                    # 全部 44 示例，默认 40 帧
+python ../../test/tools/smoke.py                    # 全部 47 示例，默认 40 帧
 python ../../test/tools/smoke.py glass layer car    # 只跑指定示例
 python ../../test/tools/smoke.py --frames 400       # 加长帧数（动画路径压测）
 python ../../test/tools/smoke.py --validation       # 开 Vulkan 验证层抓规格违规

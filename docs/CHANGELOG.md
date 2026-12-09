@@ -1,5 +1,21 @@
 # 更新日志
 
+# 0.6.13 — 2026-12-09
+### 新增（全局键盘钩子与剪贴板读取）
+- **Root `onKeyDown`**：无焦点 KeyAction 投根；聚焦控件未消费的 KeyAction
+  沿祖先链冒泡，Ctrl+S 等全局快捷键在编辑器聚焦时同样可达。载荷
+  `{keyCode, modifiers, ctrlKey, shiftKey, altKey, metaKey}`，返回 true=消费；
+  Tab 焦序与 ESC 浮层优先不变。
+- **`getClipboardText()`**：与 `setClipboardText` 对称；未挂服务或无文本数据
+  返回 null，成功返回 UTF-8 字符串。
+
+### 优化（日志与清理）
+- 日志默认级别 Debug→Info：逐帧/逐事件 debug 日志默认不再格式化输出；
+  删除 Checkbox 每次重绘的 info 日志与 Vulkan acquire 每帧 debug 日志。
+- 清理失效文档引用与空实现 API（`Graphics::drawText`、
+  `G2D::fillStyle/strokeStyle`），修正 TextStyle 斜体/字重注释；
+  README/SKILL 冒烟示例数 44→47。
+
 # 0.6.12 — 2026-12-09
 ### 新增（指针命中选择与光标）
 - **`pointerEvents`**：`auto`（默认）/ `none`（自身与子树整体放行）/

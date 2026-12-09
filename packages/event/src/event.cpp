@@ -580,12 +580,14 @@ bool EventDispatcher::dispatch(EventTarget *root, const DispatchEvent &event) {
             }
             return true;
         }
-        // 点击/拖动类手势(Tap/LongPress/Pan 族): 最深目标未消费 → 沿祖先链
-        // 冒泡。pan 冒泡是 JS 容器级 onPan 的前提——按下落在深层子级时祖先
-        // 仍可接拖；Slider/滚动条/文本拖选等组件消费即止，抑制祖先语义不变
+        // 点击/拖动类手势(Tap/LongPress/Pan 族)+KeyAction: 最深目标未消费
+        // → 沿祖先链冒泡。pan 冒泡是 JS 容器级 onPan 的前提——按下落在深层
+        // 子级时祖先仍可接拖；KeyAction 冒泡让根 onKeyDown 收到聚焦控件未
+        // 消费的全局快捷键（CharInput 不冒泡，文本输入不触发全局钩子）；
+        // Slider/滚动条/文本拖选等组件消费即止，抑制祖先语义不变
         if (event.type == DispatchEvent::Type::Tap || event.type == DispatchEvent::Type::LongPress
             || event.type == DispatchEvent::Type::PanBegin || event.type == DispatchEvent::Type::PanMove
-            || event.type == DispatchEvent::Type::PanEnd) {
+            || event.type == DispatchEvent::Type::PanEnd || event.type == DispatchEvent::Type::KeyAction) {
             for (EventTarget *v = event.presetTarget->parent(); v; v = v->parent()) {
                 if (fireOnTarget(v, event)) { return true; }
             }
@@ -697,8 +699,8 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
         }
         keyboardHandler_.process(scaled, events);
         // （TEMP DBG 已撤）
-        // H6 键盘投递修正：无焦点丢弃 Key/Char（原无 presetTarget 落
-        // hitTest(0,0) 误投左上角元素）；ESC 显式查询优先于聚焦控件——
+        // 键盘投递：无焦点时 KeyAction 投根（全局快捷键），CharInput
+        // 仍丢弃（文本输入无落点不喂根）；ESC 显式查询优先于聚焦控件——
         // 自顶层浮层（LayerStack 图层）下探 acceptsEscape 消费者
         for (auto it = events.begin(); it != events.end();) {
             bool isKey = (it->type == DispatchEvent::Type::KeyAction || it->type == DispatchEvent::Type::CharInput);
@@ -720,6 +722,13 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
             }
             if (EventTarget *focused = focusManager_.focused()) {
                 it->presetTarget = focused;
+                ++it;
+                continue;
+            }
+            // 无焦点 KeyAction → 根（LayerStack 转发 base 树根 onKeyDown）；
+            // CharInput 无焦点仍丢弃（无编辑器落点）
+            if (it->type == DispatchEvent::Type::KeyAction && rootTarget_) {
+                it->presetTarget = rootTarget_;
                 ++it;
                 continue;
             }

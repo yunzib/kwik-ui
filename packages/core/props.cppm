@@ -452,12 +452,13 @@ export struct TableProps {
  * @brief 文本段样式
  *
  * 每个 TextRun 的视觉呈现参数，用于 HarfBuzz + FreeType 排版管线。
- * italic 为留位字段，当前渲染阶段暂不做斜体变换（伪斜体待后续扩展 FontManager）。
+ * Italic/Oblique 走栅格化伪斜体剪切（text_layout 置 glyph.italic，
+ * text_cache 按此键区分字形缓存），FontManager 不选独立斜体字面。
  */
 export struct TextStyle {
     float fontSize = 16.0f;                        ///< 字号（像素）
-    FontWeight fontWeight = FontWeight::Normal;    ///< 字重 Normal / Bold
-    FontStyle fontStyle = FontStyle::Normal;       ///< 字形（留位）
+    FontWeight fontWeight = FontWeight::Normal;    ///< 字重（Thin…Black 9 档；当前伪粗体仅 Bold 绘制）
+    FontStyle fontStyle = FontStyle::Normal;       ///< 字形（Normal / Italic / Oblique；后两者伪斜体）
     Color textColor{0, 0, 0, 255};                 ///< 文字颜色
     bool underline = false;                        ///< 下划线
     bool strikethrough = false;                    ///< 删除线

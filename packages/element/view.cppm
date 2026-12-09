@@ -154,6 +154,7 @@ export struct ViewEventHandlers {
     std::function<bool(const PointerArgs &)> onWindowResize;  ///< 窗口尺寸变化（位置参数 x=width/y=height；dispatch 以根为唯一预设目标，仅根声明生效）
     std::function<bool(const PointerArgs &)> onWindowStateChange;  ///< 窗口状态翻转（x=0普通/1最大化/2最小化；根直投）
     std::function<bool(const PointerArgs &)> onBack;          ///< 系统返回（Android 侧滑/BACK 合成；根直投，返回 true=消费防系统默认行为）
+    std::function<bool(const PointerArgs &)> onKeyDown;       ///< 键盘按下（x=keyCode / y=modifiers；焦点未消费沿祖先冒泡，根声明即全局快捷键）
     std::function<void(const ChangeArgs &)> onChange;         ///< 值变更 (Input/Checkbox/Slider/...)
     std::function<void()> onClose;                            ///< Dialog 关闭
     std::function<void(const RowArgs &)> onRowClick;          ///< Table 行点击
@@ -669,7 +670,7 @@ protected:
      */
     virtual void onDraw(Graphics &graphics);
 
-    // ── 保留式显示清单（清单挂载阶段，方案见 当前优化任务清单.md §1.6）──
+    // ── 保留式显示清单（清单挂载阶段）──
     //
     // onDraw 被包装：listDirty_ 时 Graphics 先 pushSink(&pendingList_)，
     // 现有绘制代码原样跑、命令落入本节点清单；编码完 popSink 并把
@@ -689,7 +690,7 @@ public:
      *  同时置 listDirty_，重新可见/激活时强制重编 */
     void publishEmptyList(Graphics &graphics);
 
-    // ── 树级服务槽（多呈现，清单 §十四）──
+    // ── 树级服务槽（多呈现）──
     // 每棵 UI 树一份的服务（LayerStack/AnimationEngine）经根节点接线，
     // 组件沿 parent_ 链上行访问。View 基类只存不透明指针——服务类型对
     // 本模块不可见（LayerStack 依赖 View，反向 import 即循环）；

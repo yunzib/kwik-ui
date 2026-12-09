@@ -18,7 +18,7 @@ export using DrawCommand = std::variant<ClearCmd, FillRectCmd, FillRoundedRectCm
  *
  * 各 View 持有各自清单（编码草稿 pendingList_），仅视觉变化时重编码，
  * 发布为不可变快照供 render 线程读取；render 线程经 FrameSubmit 的
- * 复合根清单嵌套回放。发布约定（当前优化任务清单.md §1.6）：
+ * 复合根清单嵌套回放。发布约定：
  *   - UI 线程写草稿 pendingList_，发布时拷贝为不可变快照供 render 线程读取
  *   - 快照一经发布只读；子清单更新后父清单沿变更链重发布重固化
  *   - 快照生命周期由 FrameSubmit 槽位的 shared_ptr 托底，槽释放即回收

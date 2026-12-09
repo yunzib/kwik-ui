@@ -128,9 +128,10 @@ compatibility: opencode
 - backdropBlur 是语义 effect 契约（按命令流顺序生效，实现手段后端自决）；
   Vulkan 实现 = 中断主 pass→捕获/离屏模糊→恢复→合成（vulkan_backend.cpp），
   实现细节注释写在实现处，勿把 Vulkan 机制写进 backend.cppm 接口注释。
-- 后端侧已知高危（正确性修复池，勿在其上叠加新依赖）：主线程纹理上传与
-  渲染线程并发共用 VkQueue（UB）；descPool 第 257 张图 reset 悬空全部纹理
-  descSet；TextCache 跨线程 uploads_ 竞争。详见 docs/当前优化任务清单.md §九/§十二。
+- 后端侧三项历史高危已收口：纹理上传改
+  渲染线程串行（vulkan_image_renderer.cpp）；descPool 满后扩容新池、不再
+  reset 悬空（同文件）；TextCache uploads_ 已加互斥（text_cache.cpp）。
+  再改这些路径时沿用现有串行/分池/加锁边界。
 
 ## 双构建与快照纪律（0.4.0 起）
 
@@ -249,7 +250,7 @@ compatibility: opencode
 - **已知边界**：IME/软键盘未接入（输入框可聚焦无系统键盘）；多点触控取主
   指针；surface 销毁 = WindowClose（退出语义）；仅 arm64-v8a。
 
-## 验证门禁（提交前必跑，见 docs/当前优化任务清单.md §七）
+## 验证门禁（提交前必跑）
 
 1. `cmake --build build -j`——零新增警告
 2. `ctest --test-dir build`——秒级纯逻辑单测；**改过渲染/布局/绘制路径**时
@@ -259,8 +260,8 @@ compatibility: opencode
    `KWIK_FORCE_SCALE=1` 固定渲染比例；基线随有意视觉变更更新
    `cd build/test && python ../../test/tools/golden.py --update`。Linux CI
    需 wayland 合成器（weston headless）+ lavapipe，基线按固定驱动生成
-3. `cd build/test && python ../../test/tools/smoke.py`——44 示例自动退出 +
-   错误扫描；再跑 `--validation`（Vulkan 验证层）——两模式均须 44/44
+3. `cd build/test && python ../../test/tools/smoke.py`——47 示例自动退出 +
+   错误扫描；再跑 `--validation`（Vulkan 验证层）——两模式均须 47/47
 4. **改过 packages/ 或 scripts/kwik_transpile.py 时加跑**：
    `python scripts/kwik_transpile_selftest.py`（12 样本）+
    `python scripts/kwik_sync17.py`（快照同步）+
@@ -268,7 +269,7 @@ compatibility: opencode
    门禁 6/6（含 golden）；smoke 用 `--exclude g3d,docs,video_stream,video_media`）
 5. 视觉相关改动：`cd build/test && ./example.exe <demo>` 目视复验
    （glass/car/animation 等，JS 示例在 test/ui/*.js）
-- 文档纪律：完成任务勾选 docs/当前优化任务清单.md 对应项（含完成日期与
+- 文档纪律：完成任务勾选 TODO.md 对应项（含完成日期与
   定案理由），docs/CHANGELOG.md 顶部加条目。CHANGELOG 只写做了什么：
   ### 修复 下每项一行（问题：改动），按现有条目风格；不写测试/复现锁/
   门禁过程内容。CHANGELOG 与提交日志均不引用任务清单内容（T0/§/批次号
@@ -326,8 +327,8 @@ compatibility: opencode
              packages/render/vulkan/（context / pipeline_factory / 6 渲染器 / clip_manager）
              packages/render/src/render_thread.cpp（回放调度）
 - 运行时:     packages/app/kwik_runtime.cppm + packages/app/src/kwik_runtime.cpp（一窗一树）
-- 任务清单:   docs/当前优化任务清单.md（v0.1 冲刺单一任务清单，按紧急度
-             T0-T4 排序）
+- 任务清单:   TODO.md（当前待办，按功能面分组；历史台账/定案/已完成归档
+             在文末附录）
              docs/CHANGELOG.md（每批次改动记录）
 
 ## 新增组件检查清单

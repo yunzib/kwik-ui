@@ -1895,10 +1895,11 @@ public:
     int panMoves = 0;
     int pointerCancels = 0;
     bool escapeConsumer = false;
+    bool consumeKeys = true;    // false → KeyAction 不消费，验证祖先冒泡
     bool acceptsEscape() const override { return escapeConsumer; }
     bool onEvent(const DispatchEvent &event) override {
         switch (event.type) {
-        case DispatchEvent::Type::KeyAction: ++keyActions; return true;
+        case DispatchEvent::Type::KeyAction: ++keyActions; return consumeKeys;
         case DispatchEvent::Type::PanBegin: ++panBegins; return true;
         case DispatchEvent::Type::PanMove: ++panMoves; return true;
         case DispatchEvent::Type::PointerCancel: ++pointerCancels; return true;
@@ -1908,13 +1909,14 @@ public:
 };
 
 static void feed(EventRouter &router, RawEvent::Device dev, RawEvent::Action act, float x, float y, std::uint32_t key = 0,
-                 std::uint64_t ts = 0) {
+                 std::uint64_t ts = 0, std::uint32_t mods = 0) {
     RawEvent raw;
     raw.device = dev;
     raw.action = act;
     raw.x = x;
     raw.y = y;
     raw.keyCode = key;
+    raw.modifiers = mods;
     raw.timestamp = ts;
     router.feedRawEvent(raw);
 }
@@ -1930,9 +1932,17 @@ static void test_t07a_event_focus() {
         CHECK(fm.focused() == nullptr);
     }
 
-    // ②③ H6 + Gesture Cancel（EventRouter 全程）
+    // ②③ 键盘投递 + KeyAction 投根 + Gesture Cancel（EventRouter 全程）
     EventRouter router;
     View tree;
+    std::uint32_t rootKey = 0, rootMods = 0;
+    int rootKeyActions = 0;
+    tree.handlers.onKeyDown = [&](const PointerArgs &a) {
+        ++rootKeyActions;
+        rootKey = static_cast<std::uint32_t>(a.x);
+        rootMods = static_cast<std::uint32_t>(a.y);
+        return true;
+    };
     auto escProbe = std::make_unique<EventProbeView>();
     escProbe->layout(Rect{0, 0, 100, 400});
     auto normal = std::make_unique<EventProbeView>();
@@ -1942,22 +1952,33 @@ static void test_t07a_event_focus() {
     tree.addChild(std::move(normal));
     router.setRootTarget(&tree);
 
-    // 无焦点：普通 KeyAction 丢弃（原落 hitTest(0,0) 误投 escProbe）
+    // 无焦点：KeyAction 投根（全局快捷键）；不落 hitTest(0,0) 误投子节点
     feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 'A');
+    CHECK(rootKeyActions == 1 && rootKey == 'A');
     CHECK(nP->keyActions == 0 && escP->keyActions == 0);
 
-    // 无焦点 + ESC + 浮层消费者 → 显式查询路由至浮层（优先于聚焦控件）
+    // 无焦点 + ESC + 浮层消费者 → 显式查询路由至浮层（优先于根）
     escP->escapeConsumer = true;
     feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 27);
     CHECK(escP->keyActions == 1);    // ESC 达浮层消费者
-    CHECK(nP->keyActions == 0);
+    CHECK(rootKeyActions == 1);      // 浮层已消费，根不收
 
-    // 有焦点：普通 KeyAction 至聚焦控件；ESC 仍优先路由浮层
+    // 有焦点：普通 KeyAction 至聚焦控件；聚焦控件消费 → 根不收
     router.focusManager().focus(nP);
     feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 'B');
     CHECK(nP->keyActions == 1);
+    CHECK(rootKeyActions == 1);
+
+    // 聚焦控件未消费 → 沿祖先冒泡至根（编辑器聚焦时 Ctrl+S 仍可达）
+    nP->consumeKeys = false;
+    feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 'S', 400, 0x1);
+    CHECK(nP->keyActions == 2);
+    CHECK(rootKeyActions == 2 && rootKey == 'S' && rootMods == 0x1);
+    nP->consumeKeys = true;
+
+    // ESC 仍优先路由浮层（浮层优先级不变）
     feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 27);
-    CHECK(escP->keyActions == 2 && nP->keyActions == 1);
+    CHECK(escP->keyActions == 2 && nP->keyActions == 2 && rootKeyActions == 2);
 
     // ③ Gesture Cancel：pan 中被夺 → PointerCancel 透传 + pan 状态清零，
     //    同 pointerId 再拖可重新 PanBegin（原残留 PanMove 永无 PanBegin）

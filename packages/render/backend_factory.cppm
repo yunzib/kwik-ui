@@ -9,6 +9,6 @@ import kwik.render.backend;
 
 import std;
 
-/** @brief 按类型创建渲染后端。Software/OpenGL/Metal 尚未实现（随 §十四
- *         多呈现目标落地），返回 nullptr 由调用方报错。 */
+/** @brief 按类型创建渲染后端。Software/OpenGL/Metal 尚未实现（后续扩展），
+ *         返回 nullptr 由调用方报错。 */
 export std::unique_ptr<RenderBackend> createBackend(BackendType type);

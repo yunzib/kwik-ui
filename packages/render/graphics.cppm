@@ -109,8 +109,6 @@ public:
     void drawSegment(float ax, float ay, float bx, float by, float halfW, const Color &color);
     void drawRoundedRectStroke(const Rect &rect, float radius, const Color &color, float strokeWidth);
     void drawShadow(const Rect &rect, float radius, const Shadow &shadow);
-    void drawText(const std::string &fontPath, const std::string &text, float fontSize, float x, float y,
-                  const Color &color);
     void drawTextCached(const std::vector<ShapedGlyph> &glyphs, const Color &color);
     void drawImage(std::uint32_t textureId, const Rect &rect, float opacity = 1.0f, float cornerRadius = 0.0f);
     /** @brief 带 UV 源窗口绘图像（20 号 ImageFit 裁剪语义）：

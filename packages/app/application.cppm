@@ -2,7 +2,7 @@
 // 模块: kwik.app
 // 用途: Application —— 进程级：运行时（KwikRuntime）集合 + 主循环 + 线程池
 //
-//       多呈现目标支持（当前优化任务清单 §十四）：createRuntime() 创建
+//       多呈现目标支持：createRuntime() 创建
 //       运行时（一个窗口/一棵 UI 树一份），主循环逐树驱动。
 //       用法：Application app; auto& rt = app.createRuntime(window, cfg); app.run();
 // ============================================================================

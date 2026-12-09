@@ -9,7 +9,7 @@ import std;
  * 现状：按 PlatformWindow 现接口占位——Create() 返回 false（KMS/GBM 未接线），
  * 不依赖 libdrm/GBM/EGL 头文件（CMake 依赖探测已降为可选），全平台可编译。
  *
- * 落地路径（待接，对应任务清单 T4-61）：
+ * 落地路径（待接）：
  * - 窗口：/dev/dri/cardN 打开 → drmModeGetResources → KMS connector/mode
  *   （全屏接管，无标题栏语义；SetDecoration/SetShape 为天然 no-op）
  * - 呈现：GBM surface + drmModeAtomicCommit 页翻转；GPU 路径走 Vulkan

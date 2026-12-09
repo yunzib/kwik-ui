@@ -36,6 +36,7 @@ bool ViewEventHandlers::dispatch(int code, float localX, float localY, float glo
     case 6: slot = &onPanMove; break;       // PanMove（拖动中）
     case 7: slot = &onPanEnd; break;        // PanEnd（拖动结束）
     case 28: slot = &onContextMenu; break;  // ContextMenu（与 dispatchEventTypeToCode 码 28 同源）
+    case 20: slot = &onKeyDown; break;      // KeyAction（x=keyCode / y=modifiers；焦点未消费沿祖先冒泡）
     case 26: slot = &onWindowResize; break; // WindowResize（载荷=尺寸，X/Y 传递统一位置参数约定）
     case 29: slot = &onWindowStateChange; break; // WindowStateChanged（x=0/1/2 普通/最大化/最小化）
     case 30: slot = &onBack; break;         // WindowBack（系统返回；根声明消费防系统默认）
@@ -251,7 +252,7 @@ void View::onLayout() {
 }
 
 // ============================================================================
-// View::draw — 保留式清单路径（唯一渲染路径，方案见 当前优化任务清单.md §1.6）
+// View::draw — 保留式清单路径（唯一渲染路径）
 //
 //   自身脏/首帧   → encodeList：三明治内跑完整 onDraw（自身图元 + 子级引用
 //                  挂入本清单），发布不可变快照，伤害 = lastPaintBounds_∪新bounds

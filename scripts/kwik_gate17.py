@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """kwik 双模式一键门禁（126 阶段 5 常态化）。
 
-门禁口径（docs/当前优化任务清单.md §126）：
+门禁口径（TODO.md §126）：
   双 std 各跑 build+ctest+smoke，install diff 校验 cxx26 SDK 面零变化。
 
 步骤：

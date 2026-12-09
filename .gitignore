@@ -5,7 +5,7 @@ build/
 .cache/
 CMakeFiles/
 .opencode/package-lock.json
-docs/当前优化任务清单.md
+TODO.md
 .acl-recovery/
 .dsh-research/
 .workbuddy/

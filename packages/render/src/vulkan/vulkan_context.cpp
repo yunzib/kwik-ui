@@ -592,7 +592,6 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
     // ── ② 获取 swapchain 图像 ──
     VkResult r = vkAcquireNextImageKHR(vkDevice_, swapchain_, std::numeric_limits<std::uint64_t>::max(), imageAvailableSemaphores_[frameIndex_],
                                        VK_NULL_HANDLE, &currentImageIndex_);
-    Log::debug("[Ctx] acquire result={} image={}", static_cast<int>(r), currentImageIndex_);
 
     // ── swapchain out-of-date → 重建后跳过当前帧 ──
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {

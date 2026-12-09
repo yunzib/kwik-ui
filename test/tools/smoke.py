@@ -26,7 +26,7 @@ DEMOS = [
     "docs", "expansion", "video_stream", "video_media",
 ]
 # 已知不稳定(退出段错误,非确定性): image —— 退出竞态待查(可用 llvm-mingw 的 lldb 取栈),
-# 修复前不进默认集,详见 docs/当前优化任务清单.md §七
+# 修复前不进默认集,详见 TODO.md §七
 ERROR_PAT = re.compile(r"\[Error\]|failed: -4|Assertion|DEVICE_LOST")
 ANSI_PAT = re.compile(r"\[[0-9;]*m")
 

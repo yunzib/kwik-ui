@@ -29,6 +29,7 @@ import kwik.element.button;         // Button（运行期底色→hover 派生�
 import kwik.element.scroll_view;    // ScrollView（ensureVisible 最小位移/边界收口锁）
 import kwik.element.theme_provider; // ThemeProvider（运行时换主题行为锁读 themeData）
 import kwik.element.keyboard;       // Keyboard（延迟激活行为锁）
+import kwik.element.clipboard_service; // ClipboardService（getClipboardText 往返锁）
 import kwik.bridge.g2d;             // registerG2DElement（G2D 句柄存活校验行为锁）
 import kwik.element.expansion;      // Expansion（可展开容器三锁直驱）
 import kwik.bridge.expansion;       // registerExpansionElement（spec 自注册首例）
@@ -1528,6 +1529,93 @@ static std::string jsGlobalStr(JSContext *c, const char *name) {
     return r;
 }
 
+// ── 行为锁: 根 onKeyDown JS 槽 ──
+// KeyAction 载荷走 x=keyCode / y=modifiers；适配层展开为 {keyCode, modifiers,
+// ctrlKey/shiftKey/altKey/metaKey}，返回 true=消费。
+static void test_root_onkeydown_js_surface() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    CHECK(eval_module("key_cb.mjs",
+                      "globalThis.__key = '';\n"
+                      "globalThis.__cb = function(e) {\n"
+                      "  globalThis.__key = e.keyCode + ',' + e.modifiers + ',' +\n"
+                      "                    (e.ctrlKey ? 1 : 0) + ',' + (e.shiftKey ? 1 : 0);\n"
+                      "  return true;\n"
+                      "};\n"
+                      "export default null;\n"));
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue cb = JS_GetPropertyStr(c, global, "__cb");
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "onKeyDown", cb);    // SetPropertyStr 消费 cb 引用
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "View"));
+    JS_SetPropertyStr(c, node, "props", props);      // 消费 props
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    JSValueRef ref(c, node);    // 接管 node 所有权（析构释放）
+    auto v = ElementParser::parseNode(ref);
+    CHECK(v && v->type() == ElementType::View);
+    CHECK(v->handlers.onKeyDown != nullptr);    // 挂接成立
+
+    DispatchEvent evt;
+    evt.type = DispatchEvent::Type::KeyAction;
+    evt.keyCode = 0x53;                // 'S'
+    evt.modifiers = 0x1 | 0x2;         // Ctrl + Shift
+    evt.presetTarget = v.get();
+    JS_FreeValue(c, global);
+    CHECK(v->onEvent(evt));
+    CHECK(jsGlobalStr(c, "__key") == "83,3,1,1");
+    teardown_callbacks();
+}
+
+// ── 行为锁: 剪贴板读写往返 ──
+// 未挂服务 → get 返回 null；挂服务后 set→get 往返；空文本按无数据返回 null。
+namespace {
+struct JsMockClipboard : ClipboardService {
+    std::string text;
+    bool getText(std::string &out) override {
+        if (text.empty()) return false;
+        out = text;
+        return true;
+    }
+    bool setText(const std::string &t) override {
+        text = t;
+        return true;
+    }
+};
+}    // namespace
+
+static void test_clipboard_js_roundtrip() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    // 未挂服务：读返回 null（写返回 false 由 set 的既有 fail-soft 面覆盖）
+    CHECK(eval_module("clip_none.mjs",
+                      "import {getClipboardText} from 'kwikui';\n"
+                      "globalThis.__none = getClipboardText() === null;\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__none") == "true");
+
+    JsMockClipboard clip;
+    setRegisteredClipboard(&clip);
+    CHECK(eval_module("clip_round.mjs",
+                      "import {setClipboardText, getClipboardText} from 'kwikui';\n"
+                      "globalThis.__set = setClipboardText('hello');\n"
+                      "globalThis.__get = getClipboardText();\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__set") == "true");
+    CHECK(jsGlobalStr(c, "__get") == "hello");
+
+    clip.text.clear();
+    CHECK(eval_module("clip_empty.mjs",
+                      "import {getClipboardText} from 'kwikui';\n"
+                      "globalThis.__empty = getClipboardText() === null;\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__empty") == "true");
+    setRegisteredClipboard(nullptr);
+    teardown_callbacks();
+}
+
 static void test_window_viewport_surface() {
     reset_callbacks();
     JSContext *c = g_ctx->getPtr();
@@ -2611,6 +2699,8 @@ int main() {
     test_component_state_machine_guards();
     test_scrollview_ensure_visible();     // ScrollView ensureVisible 最小位移/边界收口（纯几何，无 VM）
     test_incremental_ref_raw_wire();
+    test_root_onkeydown_js_surface();
+    test_clipboard_js_roundtrip();
     test_window_viewport_surface();
     test_safe_area_surface();
     test_pointer_cursor_parse();
