@@ -357,6 +357,7 @@ void Keyboard::injectKey(const KeyDef &key) {
 // ============================================================================
 EventTarget *Keyboard::hitTest(Point p) {
     if (!props.visible || !registered_ || !frame.contains(p)) return nullptr;
+    if (!hitTestSelfAllowed()) return nullptr;    // pointerEvents: none/box-none → 面板放行
     return this;
 }
 

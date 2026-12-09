@@ -21,7 +21,7 @@ DEMOS = [
     "input", "textarea", "dropdown", "radiobutton", "checkbox", "slider",
     "progress", "switch", "line", "spinner", "tabs", "table", "textview",
     "theme", "layer", "animation", "transition", "rotate", "scrollview",
-    "lazylist", "scroll_events", "form_keyboard", "gauge", "progressring", "spinbox", "glass", "timer",
+    "lazylist", "scroll_events", "form_keyboard", "pointer_cursor", "gauge", "progressring", "spinbox", "glass", "timer",
     "chart", "datepicker", "car", "g2d", "g3d", "example", "selectable",
     "docs", "expansion", "video_stream", "video_media",
 ]

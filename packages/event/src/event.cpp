@@ -678,6 +678,11 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
             gestureRecognizer_.process(rootTarget_, pointerTracker_, scaled, events);
             pointerTracker_.update(scaled);
         }
+        // 鼠标移动/按下：悬停链取最近 cursor 声明下发平台（形状未变不重复）
+        if (scaled.device == RawEvent::Device::Mouse
+            && (scaled.action == RawEvent::Action::Move || scaled.action == RawEvent::Action::Down)) {
+            updateCursor();
+        }
         break;
     }
     case RawEvent::Device::Keyboard: {
@@ -810,6 +815,27 @@ void EventRouter::feedWindowResize(int width, int height) {
     evt.resizeHeight = height;
     evt.presetTarget = rootTarget_;    // 根直投（阶段①）：不 hitTest、不冒泡
     dispatcher_.dispatch(rootTarget_, evt);
+}
+
+// ============================================================================
+// updateCursor — 悬停命中链解析指针形状（鼠标移动/按下后）
+//
+// 从最深 hover 目标沿 parent 链上溯，取第一个非 Default 的 cursorShape
+// （子级覆盖祖先）；形状变化才回调平台，静止移动零重复下发。
+// ============================================================================
+void EventRouter::updateCursor() {
+    if (!cursorHook_) return;
+    CursorShape shape = CursorShape::Default;
+    for (EventTarget *t = gestureRecognizer_.hoverTarget(); t; t = t->parent()) {
+        CursorShape c = t->cursorShape();
+        if (c != CursorShape::Default) {
+            shape = c;
+            break;
+        }
+    }
+    if (shape == lastCursor_) return;
+    lastCursor_ = shape;
+    cursorHook_(shape);
 }
 
 void EventRouter::poll() {

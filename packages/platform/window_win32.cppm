@@ -65,6 +65,7 @@ public:
     void SetShape(const std::vector<std::pair<int, int>> &polygon) override;
     void SetShapeMask(const std::uint8_t *maskData, int width, int height) override;
     void SetResizable(bool resizable) override;
+    void SetCursorShape(CursorShape shape) override;
 
     void SetRawEventCallback(PlatformWindow::RawEventCallback callback) override;
 
@@ -95,6 +96,7 @@ private:
     HDC hdc_ = nullptr;             // 设备上下文
     HBITMAP bitmap_ = nullptr;      // 位图缓冲区
     void *bitmapBits_ = nullptr;    // 位图像素数据
+    CursorShape cursorShape_ = CursorShape::Default;    // 当前鼠标指针形状（框架下发）
     int width_ = 0;                 // 窗口宽度
     int height_ = 0;                // 窗口高度
     PlatformWindow::ModalLoopPump modalPump_;    // 拖动/缩放模态循环精简泵

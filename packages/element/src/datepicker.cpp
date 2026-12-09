@@ -194,6 +194,7 @@ protected:
     /** 全屏命中：开启期间吞下所有点击/键盘（原生 select 语义） */
     EventTarget *hitTest(Point) override {
         if (!registered_ || !props.visible) return nullptr;
+        if (!hitTestSelfAllowed()) return nullptr;    // pointerEvents 放行（浮层不吞点）
         return this;
     }
 

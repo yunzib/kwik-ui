@@ -12,6 +12,15 @@ export enum class BorderStyle {
     Dashed    // 虚线
 };
 
+/**
+ * @brief 指针命中选择（CSS pointer-events 对应物）
+ *
+ * Auto    = 自身与子树都参与命中（默认，行为不变）；
+ * None    = 自身与子树整体不命中（纯装饰层放行）；
+ * BoxNone = 仅自身不命中，子节点照常（透明容器只让内部控件可交互）。
+ */
+export enum class PointerEvents { Auto, None, BoxNone };
+
 export enum class FontWeight { Thin, ExtraLight, Light, Normal, Medium, SemiBold, Bold, ExtraBold, Black };
 export enum class FontStyle { Normal, Italic, Oblique };
 export enum class TextAlign { Left, Center, Right, Justify, Start, End };
@@ -71,6 +80,8 @@ export struct ViewProps {
     bool visible = true;
     float opacity = 1.0f;
     float transitionDuration = 0.0f;   ///< 隐式过渡时长（秒，0=关闭）：ref 数据绑定更新时自动补间
+    PointerEvents pointerEvents = PointerEvents::Auto;    ///< 指针命中选择（auto/none/box-none）
+    CursorShape cursor = CursorShape::Default;            ///< 鼠标指针形状（桌面悬停）
     std::optional<Shadow> shadow;
     /** @brief 液态玻璃背板模糊半径（像素；0=关闭，零路径）。>0 时该元素就地模糊其下层内容作为底色。 */
     float backdropBlur = 0.0f;

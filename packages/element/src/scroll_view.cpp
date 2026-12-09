@@ -174,10 +174,12 @@ void ScrollView::onDraw(Graphics &g) {
 // ============================================================================
 EventTarget *ScrollView::hitTest(Point p) {
     if (!props.visible) return nullptr;
+    if (hitTestNone()) return nullptr;    // pointerEvents:none → 整体放行
     if (!frame.contains(p)) return nullptr;
 
     // ① 滚动条条带（滑块 + 轨道）→ 自身接管（拖拽 / 点轨道跳转）
-    if (sp_.showScrollbar) {
+    //    box-none：自身不参与命中，滚动条一并放行
+    if (sp_.showScrollbar && hitTestSelfAllowed()) {
         if ((hasVBar() && vThumb_.contains(p)) || (hasHBar() && hThumb_.contains(p))) return this;
         if ((hasVBar() && vTrack().contains(p)) || (hasHBar() && hTrack().contains(p))) return this;
     }
@@ -207,7 +209,7 @@ EventTarget *ScrollView::hitTest(Point p) {
             if (auto *hit = (*it)->hitTest(eff)) return hit;
         }
     }
-    return this;    // 视口内空白 → 自身（保证滚轮可滚）
+    return hitTestSelfAllowed() ? this : nullptr;    // 视口内空白 → 自身（box-none 放行）
 }
 
 // ============================================================================

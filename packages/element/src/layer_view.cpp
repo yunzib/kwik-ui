@@ -185,6 +185,7 @@ void LayerView::onDraw(Graphics &g) {
 // ── hitTest：modal 阻断 / transparent 穿透 / children 优先 ──
 EventTarget *LayerView::hitTest(Point p) {
     if (!lp_.active || !props.visible) return nullptr;
+    if (hitTestNone()) return nullptr;    // pointerEvents:none → 整层放行（同 transparent 语义）
     bool needSort = false;
     for (auto &c : children)
         if (c->props.z != 0) {
@@ -202,6 +203,8 @@ EventTarget *LayerView::hitTest(Point p) {
             if (auto *hit = (*it)->hitTest(p)) return hit;
     }
     // 仅 modal 拦截（命中容器=this，阻断 base）；非 modal 一律穿透（只让具体 children 命中）
+    // box-none：自身不参与（modal 拦截一并关闭，子节点照常）
+    if (!hitTestSelfAllowed()) return nullptr;
     if (lp_.transparent) return nullptr;
     if (isContainerMode()) return lp_.modal ? this : nullptr;
     return nullptr;

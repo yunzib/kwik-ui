@@ -41,6 +41,8 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
     "margin": "14 | [12,8] | {top,right,bottom,left}",   // 外边距
     "visible": "boolean",              // 是否可见 (默认 true)
     "opacity": "0.0-1.0",              // 透明度 (默认 1.0)
+    "pointerEvents": "\"auto\" | \"none\" | \"box-none\"",  // 指针命中 (默认 auto；见下节)
+    "cursor": "\"default\" | \"pointer\" | \"text\" | \"move\" | \"ew-resize\" | \"ns-resize\" | \"not-allowed\"",  // 桌面悬停指针 (默认 default)
     "transitionDuration": "number",    // 隐式过渡时长(秒, 默认 0=关闭)
     "rotate": "number",                // 独立旋转度数(绕中心, 可 ref 绑定自动补间)
     "translateY": "number",            // 独立垂直位移 px (可 ref 绑定自动补间)
@@ -135,6 +137,52 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
 单边阴影要点：`offsetY > |spread|`（否则底边也收没了），且 `|spread|` 要够大
 （≈ blur 量级）才能把上/左/右三边的高斯尾压到不可见；负 spread 同时收缩
 圆角（radius − |spread|，钳 0）。
+
+## pointerEvents 指针命中
+
+控制元素是否参与指针命中（点击 / 滚轮 / 悬停 / 焦点点击同一套 hitTest）：
+
+| 取值 | 语义 |
+|------|------|
+| `"auto"`（默认） | 自身与子树正常命中 |
+| `"none"` | 自身与整棵子树**完全放行**——如同不存在，命中去往更下层元素 |
+| `"box-none"` | **仅自身**不命中，子节点照常命中；自身空白区放行到下层 |
+
+典型用法：透明遮罩 / 悬浮装饰层设 `none`，不挡下层按钮与滚动；
+覆盖容器的外壳设 `box-none`，让容器空白区可点到背后内容，同时保留内部子控件。
+
+```js
+// 遮罩不挡下层按钮：点击穿透到 under（test/ui/pointer_cursor.js）
+View({ id: "under", x: 0, y: 0, width: 220, height: 48, /* Button */ }),
+View({ x: 80, y: 20, width: 260, height: 112,
+       background: "rgba(66,133,244,0.18)", pointerEvents: "none" }),
+
+// 容器空白区放行、子按钮照常命中
+View({ width: 364, height: 160, pointerEvents: "box-none" }, [
+    Button({ x: 20, y: 40, width: 200, height: 48 }),
+])
+```
+
+## cursor 鼠标指针
+
+桌面平台鼠标悬停时的指针形状；移动端无鼠标，属性被忽略。
+
+取值：`default` / `pointer` / `text` / `move` / `ew-resize`（亦接受 `resize-h`）/
+`ns-resize`（`resize-v`）/ `not-allowed`；另接受 `col-resize` → `ew-resize`、
+`row-resize` → `ns-resize` 别名。
+
+解析规则：从**悬停链最近声明**开始向上找，第一个非 `default` 的值生效；
+自绘控件（Button/Slider/Input 等）未显式声明时保持 `default`，由使用方按需声明。
+形状仅在**变化时**下发平台（每次移动不做冗余系统调用）。悬停链与点击命中共用
+`pointerEvents` 过滤后的 hitTest，因此 `none` 层上的 `cursor` 不会生效。
+
+```js
+Button({ text: "可点击", cursor: "pointer" })        // 手型
+View({ width: 120, height: 44, cursor: "move" })     // 移动十字
+Input({ cursor: "text" })                            // 输入框按需声明文本光标
+```
+
+示例：`example.exe pointer_cursor`（左侧点击穿透 + 右侧各形状色块）。
 
 ## transform 统一变换
 

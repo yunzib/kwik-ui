@@ -1,5 +1,15 @@
 # 更新日志
 
+# 0.6.12 — 2026-12-09
+### 新增（指针命中选择与光标）
+- **`pointerEvents`**：`auto`（默认）/ `none`（自身与子树整体放行）/
+  `box-none`（仅自身放行、子节点照常命中）。点击/滚轮/悬停/焦点点击
+  共用同一套 hitTest，View / ScrollView / LazyList / LayerView 全通路生效。
+- **`cursor`**：桌面悬停指针形状（pointer / text / move / ew-resize /
+  ns-resize / not-allowed，另收 resize-h/resize-v 与 col/row-resize 别名）。
+  悬停链自最近声明向上取第一个非 default 值，形状变化才下发平台；
+  Win32 经 WM_SETCURSOR 映射系统光标，移动端忽略。
+
 # 0.6.11 — 2026-12-09
 ### 新增（键盘焦点闭环）
 - **焦序覆盖表单控件**：`View::acceptsFocus` 从“仅编辑器”扩到 Button /

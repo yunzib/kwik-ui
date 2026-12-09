@@ -341,6 +341,10 @@ bool KwikRuntime::init() {
     window_.SetInsetsCallback([this](const WindowInsets &in) { applyInsets(in); });
     applyInsets(window_.GetInsets());
 
+    // 桌面悬停指针形状：EventRouter 沿命中链取最近 cursor 声明 → 平台下发
+    //（移动端 SetCursorShape 默认 no-op，触屏无指针形状语义）
+    eventRouter_.setCursorHook([this](CursorShape shape) { window_.SetCursorShape(shape); });
+
     // 生命周期: 首树挂载通知（前序遍历，仅新建节点触发 handlers.onMount）
     ElementParser::firePendingMounts(tree_.get());
 

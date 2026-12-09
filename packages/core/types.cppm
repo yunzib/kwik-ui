@@ -3,6 +3,22 @@ export module kwik.core.types;
 import std;
 
 /**
+ * @brief 鼠标指针形状（桌面平台；移动端忽略）
+ *
+ * 元素声明 cursor 后，悬停命中链取最近声明值下发平台；Default 表示
+ * 不声明（沿用平台默认箭头）。
+ */
+export enum class CursorShape : std::uint8_t {
+    Default,        // 不声明（平台默认箭头）
+    Pointer,        // 可点击（手型）
+    Text,           // 文本输入（I 型）
+    Move,           // 可移动
+    ResizeH,        // 水平调整（列宽/分隔条）
+    ResizeV,        // 垂直调整（行高/分隔条）
+    NotAllowed,     // 不可用
+};
+
+/**
  * @brief 尺寸结构体
  */
 export struct Size {

@@ -1621,6 +1621,39 @@ static void test_safe_area_surface() {
     teardown_callbacks();
 }
 
+// ── 行为锁: pointerEvents / cursor 解析（ViewProps 命中与指针形状）──
+// 字符串枚举经 parseViewProps 落到 ViewProps：box-none 自身不命中、none
+// 整树放行；cursor 别名（ew-resize→ResizeH）与 canonical 值同源。
+static void test_pointer_cursor_parse() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    auto parseView = [&](const char *pe, const char *cur) {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "pointerEvents", JS_NewString(c, pe));
+        JS_SetPropertyStr(c, props, "cursor", JS_NewString(c, cur));
+        JSValue node = JS_NewObject(c);
+        JS_SetPropertyStr(c, node, "type", JS_NewString(c, "View"));
+        JS_SetPropertyStr(c, node, "props", props);
+        JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+        JSValueRef ref(c, node);
+        return ElementParser::parseNode(ref);
+    };
+
+    auto v1 = parseView("box-none", "pointer");
+    CHECK(v1 && !v1->hitTestNone() && !v1->hitTestSelfAllowed());
+    CHECK(v1 && v1->cursorShape() == CursorShape::Pointer);
+
+    auto v2 = parseView("none", "ew-resize");
+    CHECK(v2 && v2->hitTestNone() && !v2->hitTestSelfAllowed());
+    CHECK(v2 && v2->cursorShape() == CursorShape::ResizeH);
+
+    auto v3 = parseView("auto", "default");
+    CHECK(v3 && !v3->hitTestNone() && v3->hitTestSelfAllowed());
+    CHECK(v3 && v3->cursorShape() == CursorShape::Default);
+
+    teardown_callbacks();
+}
+
 // ── 行为锁: onScroll/onReachEnd JS 槽（滚动观察面）──
 // 声明即绑定；载荷 {x,y,contentWidth,contentHeight,viewportWidth,viewportHeight}
 // （逻辑像素）；同位置去重，进入末尾阈值通报一次、离阈后重新武装。
@@ -2580,6 +2613,7 @@ int main() {
     test_incremental_ref_raw_wire();
     test_window_viewport_surface();
     test_safe_area_surface();
+    test_pointer_cursor_parse();
     test_scroll_events_js_surface();
     test_textview_draw_ink_in_box();       // 置末段：真字体（加载后不再有文本度量类测试）
     test_reveal_text_scroll_lock();        // 置末段：真字体 + JS revealText 端到端

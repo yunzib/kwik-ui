@@ -568,6 +568,35 @@ void PlatformWindowWin32::SetResizable(bool resizable) {
 }
 
 // ============================================================================
+// SetCursorShape — 框架悬停链下发的指针形状（客户端区生效）
+//
+// Default 交回系统默认箭头（WM_SETCURSOR 走 DefWindowProc）；其余立即
+// SetCursor 并把形状记入 cursorShape_，后续 WM_SETCURSOR 持续应用
+// （系统每次移动都会重置光标，必须每帧消息内重设）。
+// ============================================================================
+namespace {
+HCURSOR sysCursor(LPCSTR id) { return LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(id)); }    // 资源 ID 宏为窄字符指针
+HCURSOR cursorHandleFor(CursorShape shape) {
+    switch (shape) {
+    case CursorShape::Pointer: return sysCursor(IDC_HAND);
+    case CursorShape::Text: return sysCursor(IDC_IBEAM);
+    case CursorShape::Move: return sysCursor(IDC_SIZEALL);
+    case CursorShape::ResizeH: return sysCursor(IDC_SIZEWE);
+    case CursorShape::ResizeV: return sysCursor(IDC_SIZENS);
+    case CursorShape::NotAllowed: return sysCursor(IDC_NO);
+    default: return nullptr;
+    }
+}
+}    // namespace
+
+void PlatformWindowWin32::SetCursorShape(CursorShape shape) {
+    cursorShape_ = shape;
+    if (!hwnd_) return;
+    HCURSOR h = cursorHandleFor(shape);
+    ::SetCursor(h ? h : sysCursor(IDC_ARROW));
+}
+
+// ============================================================================
 // 窗口消息处理
 // ============================================================================
 LRESULT CALLBACK PlatformWindowWin32::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -619,6 +648,18 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
     }
     if (msg == WM_NCHITTEST) {
         if (decoration_ != WindowDecoration::Normal) return HandleFramelessHitTest(lParam);
+        return DefWindowProcW(hwnd_, msg, wParam, lParam);
+    }
+    if (msg == WM_SETCURSOR) {
+        // 客户端区：框架悬停链下发的形状优先；Default 交系统默认箭头。
+        // 非客户区（标题栏/边框）让 DefWindowProc 处理缩放/移动光标。
+        if (LOWORD(lParam) == HTCLIENT) {
+            if (HCURSOR h = cursorHandleFor(cursorShape_)) {
+                ::SetCursor(h);
+                return TRUE;
+            }
+            return DefWindowProcW(hwnd_, msg, wParam, lParam);
+        }
         return DefWindowProcW(hwnd_, msg, wParam, lParam);
     }
 

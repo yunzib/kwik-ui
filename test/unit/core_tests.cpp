@@ -949,6 +949,130 @@ static void test_scroll_view_events() {
     CHECK(flatEnds == 0);
 }
 
+// ============================================================================
+// pointerEvents + cursor：命中三态与悬停指针形状
+//   none     → 自身+子树整体放行（点击/滚轮/hover/焦点同源）
+//   box-none → 子节点照常、自身空白区放行
+//   cursor   → 悬停链取最近非 Default 声明下发（形状变化才回调）
+// ============================================================================
+static void test_pointer_events_and_cursor() {
+    auto makeBtn = [](float x, float y, float w, float h) {
+        ViewProps p;
+        p.x = x;
+        p.y = y;
+        p.width = w;
+        p.height = h;
+        return std::make_unique<Button>(p, TextContent{});
+    };
+
+    // ① none：透明遮罩不挡下层按钮（点击/焦点路径与 hitTest 同源）
+    View rootA;
+    auto base = makeBtn(0, 0, 100, 60);
+    Button *baseBtn = base.get();
+    baseBtn->props.cursor = CursorShape::Pointer;    // ⑤ 悬停光标来源
+    rootA.addChild(std::move(base));
+    ViewProps ovp;
+    ovp.width = 200.0f;
+    ovp.height = 200.0f;
+    ovp.pointerEvents = PointerEvents::None;
+    auto overlay = std::make_unique<View>(ovp);
+    View *overlayPtr = overlay.get();
+    rootA.addChild(std::move(overlay));
+    baseBtn->layout(Rect{0, 0, 100, 60});
+    overlayPtr->layout(Rect{0, 0, 200, 200});
+    rootA.layout(Rect{0, 0, 200, 200});
+    CHECK(rootA.hitTest(Point{10, 10}) == baseBtn);           // 穿透遮罩命中按钮
+    CHECK(rootA.hitTest(Point{150, 150}) != overlayPtr);      // 空白区不落遮罩
+
+    // ② box-none：仅自身放行，子节点照常命中
+    View rootB;
+    auto under = makeBtn(0, 0, 100, 60);
+    Button *underBtn = under.get();
+    rootB.addChild(std::move(under));
+    ViewProps ovp2;
+    ovp2.width = 100.0f;
+    ovp2.height = 60.0f;
+    ovp2.pointerEvents = PointerEvents::BoxNone;
+    auto box = std::make_unique<View>(ovp2);
+    View *boxPtr = box.get();
+    auto boxChild = makeBtn(10, 10, 20, 20);
+    Button *boxBtn = boxChild.get();
+    box->addChild(std::move(boxChild));
+    rootB.addChild(std::move(box));
+    underBtn->layout(Rect{0, 0, 100, 60});
+    boxPtr->layout(Rect{0, 0, 100, 60});
+    boxBtn->layout(Rect{10, 10, 20, 20});
+    // 不再调 rootB.layout：View 默认流式布局会把 box 排到 under 下方，
+    // 覆盖上面手工设置的坐标（命中测试只看子级 frame，根 frame 非必需）
+    CHECK(rootB.hitTest(Point{15, 15}) == boxBtn);       // 子节点可命中
+    CHECK(rootB.hitTest(Point{80, 50}) == underBtn);     // 自身空白放行到下层
+
+    // ③ none 遮罩下滚轮照常滚下层 ScrollView（阶段② hitTest 同源）
+    View rootC;
+    auto svOwn = std::make_unique<ScrollView>(ViewProps{}, ScrollViewProps{});
+    ScrollView *sv = svOwn.get();
+    auto content = std::make_unique<View>();
+    content->props.width = 180.0f;
+    content->props.height = 500.0f;
+    sv->addChild(std::move(content));
+    ViewProps ovp3;
+    ovp3.width = 200.0f;
+    ovp3.height = 100.0f;
+    ovp3.pointerEvents = PointerEvents::None;
+    auto wheelOverlay = std::make_unique<View>(ovp3);
+    View *wheelOverlayPtr = wheelOverlay.get();
+    rootC.addChild(std::move(svOwn));
+    rootC.addChild(std::move(wheelOverlay));
+    sv->layout(Rect{0, 0, 200, 100});
+    wheelOverlayPtr->layout(Rect{0, 0, 200, 100});
+    rootC.layout(Rect{0, 0, 200, 100});
+
+    EventRouter wheelRouter;
+    wheelRouter.setRootTarget(&rootC);
+    RawEvent wheelEv;
+    wheelEv.device = RawEvent::Device::Mouse;
+    wheelEv.action = RawEvent::Action::Scroll;
+    wheelEv.x = 50.0f;
+    wheelEv.y = 50.0f;
+    wheelEv.scrollY = -1.0f;
+    wheelRouter.feedRawEvent(wheelEv);
+    CHECK(std::stof(sv->getProperty("scrollY")) > 0.5f);
+
+    // ④ 点击穿透：none 遮罩 -> 焦点落到下层按钮（FocusManager 命中链同源）
+    EventRouter clickRouter;
+    clickRouter.setRootTarget(&rootA);
+    RawEvent down;
+    down.device = RawEvent::Device::Mouse;
+    down.action = RawEvent::Action::Down;
+    down.x = 50.0f;
+    down.y = 30.0f;
+    down.button = 1;
+    clickRouter.feedRawEvent(down);
+    RawEvent up = down;
+    up.action = RawEvent::Action::Up;
+    clickRouter.feedRawEvent(up);
+    CHECK(clickRouter.focusManager().focused() == baseBtn);
+
+    // ⑤ cursor：悬停链取最近声明；移动离开变回 Default（形状变化才回调）
+    std::vector<CursorShape> shapes;
+    wheelRouter.setRootTarget(&rootA);
+    wheelRouter.setCursorHook([&](CursorShape s) { shapes.push_back(s); });
+    RawEvent mv;
+    mv.device = RawEvent::Device::Mouse;
+    mv.action = RawEvent::Action::Move;
+    mv.x = 10.0f;
+    mv.y = 10.0f;
+    wheelRouter.feedRawEvent(mv);
+    CHECK(!shapes.empty() && shapes.back() == CursorShape::Pointer);
+    const std::size_t before = shapes.size();
+    wheelRouter.feedRawEvent(mv);    // 同目标再移动：形状未变不重复回调
+    CHECK(shapes.size() == before);
+    mv.x = 150.0f;
+    mv.y = 150.0f;
+    wheelRouter.feedRawEvent(mv);
+    CHECK(shapes.size() == before + 1 && shapes.back() == CursorShape::Default);
+}
+
 // ── 行为锁: LazyList onReachEnd + refreshItems 显式刷新 ──
 // 数据数组原地 push 后 refreshItems 按最新 count 重开窗口；内容增长使
 // 当前偏移离开末尾阈值 → onReachEnd 重新武装，再次触底再报一次。
@@ -5174,6 +5298,7 @@ int main() {
     test_lazy_list_sizes_growth();
     test_lazy_list_wheel_scroll_draws();
     test_scroll_view_events();
+    test_pointer_events_and_cursor();
     test_lazy_list_reach_end_refresh();
     test_radiobutton_no_untoggle();
     test_input_control_chars_and_home_end();

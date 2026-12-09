@@ -539,6 +539,7 @@ void View::publishEmptyList(Graphics &graphics) {
 // ============================================================================
 EventTarget *View::hitTest(Point point) {
     if (!props.visible) return nullptr;    // 不可见 → 跳过整棵子树
+    if (hitTestNone()) return nullptr;     // pointerEvents:none → 自身+子树整体放行
 
     // ── 先遍历子节点 ──
     // 子节点可能视觉上溢出当前 frame（如 Flex 布局中 gap 使子节点超出容器），
@@ -573,6 +574,7 @@ EventTarget *View::hitTest(Point point) {
     // 移到此位置后，溢出父容器的子节点不被当前 frame 阻拦；
     // 只有没有任何子节点命中时，才判断点击是否落在自身区域内。
     if (!frame.contains(point)) return nullptr;
+    if (!hitTestSelfAllowed()) return nullptr;    // box-none：自身不参与，空白区放行
     return this;
 }
 
@@ -934,9 +936,13 @@ bool View::onEvent(const DispatchEvent &event) {
     return handlers.dispatch(code, local.x, local.y, event.globalX, event.globalY, event.panDx, event.panDy);
 }
 
+// 指针命中选择：pointerEvents auto/none/box-none（CSS 对应物）
+bool View::hitTestNone() const { return props.pointerEvents == PointerEvents::None; }
+bool View::hitTestSelfAllowed() const { return props.pointerEvents == PointerEvents::Auto; }
+CursorShape View::cursorShape() const { return props.cursor; }
+
 // View::acceptsFocus — 编辑控件 + 表单交互控件（Tab 焦序覆盖）
-bool View::acceptsFocus() const {
-    switch (type()) {
+bool View::acceptsFocus() const {    switch (type()) {
     case ElementType::Input:
     case ElementType::TextArea:
     case ElementType::TextView:

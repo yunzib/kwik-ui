@@ -414,6 +414,7 @@ void LazyList::onDraw(Graphics &g) {
 // ============================================================================
 EventTarget *LazyList::hitTest(Point p) {
     if (!props.visible || !frame.contains(p)) return nullptr;
+    if (hitTestNone()) return nullptr;    // pointerEvents:none → 整体放行
 
     // 固定 header/footer（屏幕坐标）
     if (header_) {
@@ -428,7 +429,7 @@ EventTarget *LazyList::hitTest(Point p) {
     for (auto it = children.rbegin(); it != children.rend(); ++it) {    // 逆序：后添加者在上层
         if (auto *h = (*it)->hitTest(content)) return h;
     }
-    return this;    // 空白区命中自身（可承接后续滚动/事件）
+    return hitTestSelfAllowed() ? this : nullptr;    // 空白区（box-none 放行）
 }
 
 // ============================================================================
