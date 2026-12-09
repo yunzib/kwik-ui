@@ -1,5 +1,20 @@
 # 更新日志
 
+# 0.6.11 — 2026-12-09
+### 新增（键盘焦点闭环）
+- **焦序覆盖表单控件**：`View::acceptsFocus` 从“仅编辑器”扩到 Button /
+  Checkbox / RadioButton / Switch / Tabs / Slider——Tab/Shift+Tab 可在
+  整张表单上循环（DFS 先序，头尾环绕）。
+- **Enter/Space 激活**：`EventTarget::keyboardActivate()` + `View::onEvent`
+  的 KeyAction 前置分发——Button 以中心点触发 `onClick`，Checkbox /
+  Switch 翻转（绑定回写 + `onChange`），RadioButton 选中；Slider 方向键
+  调值、Tabs ←→/Home/End 切页（可聚焦后按键才可达）。
+- **统一焦点环**：FocusGained/Lost 维护键盘焦点态并标脏，非编辑器控件
+  绘制 2px `#4285F4` 圆角描边（与 Input focusedBorderColor 同色）；
+  编辑器自绘聚焦边框不叠加。焦点环随清单快照缓存，稳态零成本。
+- 行为锁：焦序顺序、Space/Enter 激活（点击/翻转/选中）、Slider/Tabs
+  方向键、焦点环出现与消失。
+
 # 0.6.10 — 2026-12-09
 ### 新增（滚动观察面）
 - **`onScroll`**：ScrollView/LazyList 偏移变化即通报，载荷

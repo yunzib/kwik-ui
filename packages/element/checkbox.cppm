@@ -70,8 +70,11 @@ protected:
     Size onMeasure(Constraints constraints) override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /// 键盘激活（Enter/Space）：翻转勾选 + 绑定回写 + onChange
+    bool keyboardActivate() override;
 
 private:
+    bool toggle();    ///< 勾选翻转（Tap 与键盘激活共用）
     TextContent text_;                                  // 文字内容
     CheckboxProps check_;                               // 复选框专有属性
     std::shared_ptr<TextLayoutResult> layoutResult_;    // 排版结果

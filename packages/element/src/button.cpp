@@ -95,6 +95,19 @@ bool Button::onEvent(const DispatchEvent &event) {
 }
 
 // ============================================================================
+// Button::keyboardActivate — 键盘激活（Enter/Space）：以中心点触发 onClick
+// 与指针点击同槽（handlers.onClick）；坐标口径同 View::onEvent：
+// global = local + frame - scrollCompensation
+// ============================================================================
+bool Button::keyboardActivate() {
+    if (!handlers.onClick) return false;
+    Point comp = scrollCompensationOf(*this);
+    float cx = frame.width * 0.5f;
+    float cy = frame.height * 0.5f;
+    return handlers.onClick(PointerArgs{cx, cy, frame.x + cx - comp.x, frame.y + cy - comp.y});
+}
+
+// ============================================================================
 // Button::effectBounds — 绘制影响范围（三态阴影外延取并集）
 // View::effectBounds 只读 props.shadow（闲置态）。hover/pressed 阴影可能
 // 外延更大（docsite Button 页：hover '0 0 16' glow 外延 25px vs 闲置

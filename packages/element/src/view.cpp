@@ -486,12 +486,28 @@ void View::encodeList(Graphics &graphics) {
     graphics.save();                  // 三明治：快照调用方状态
     graphics.pushSink(&list);
     onDraw(graphics);                 // 虚分发：自身图元 + 子级引用挂入
+    drawFocusIndicator(graphics);     // 统一焦点环：顶层叠加（组件自绘者跳过）
     graphics.popSink();
     graphics.restore();               // 配对三明治 save（onDraw 内部已自平衡）
 
     // 发布：拷贝为不可变快照（§1.6：快照一经发布只读）。槽位在途期间由
     // FrameSubmit 持有的 shared_ptr 托底；pendingList_ 原地重编互不影响
     publishedList_ = std::make_shared<DisplayList>(*pendingList_);
+}
+
+// ============================================================================
+// drawFocusIndicator — 统一键盘焦点环
+//
+// 2px 圆角描边内缩 1px（压在控件边框内侧），默认 #4285F4 与编辑器的
+// focusedBorderColor 同色；Input/TextArea 已自绘聚焦边框，不叠加。
+// 焦点态由 FocusGained/Lost 标脏触发重编，环随清单快照缓存，稳态零成本。
+// ============================================================================
+void View::drawFocusIndicator(Graphics &graphics) {
+    if (!keyboardFocused_ || drawsOwnFocusIndicator()) return;
+    if (frame.width < 4.0f || frame.height < 4.0f) return;
+    const Color kRing{66, 133, 244, 255};
+    Rect ring{frame.x + 1.0f, frame.y + 1.0f, frame.width - 2.0f, frame.height - 2.0f};
+    graphics.drawRoundedRectStroke(ring, std::max(0.0f, props.borderRadius - 1.0f), kRing, 2.0f);
 }
 
 // ============================================================================
@@ -861,8 +877,10 @@ FocusArgs focusArgsOf(const View &v) {
 }    // namespace
 
 bool View::onEvent(const DispatchEvent &event) {
-    // 键盘事件: 使用 keyCode/charCode 而非坐标
+    // 键盘事件: 使用 keyCode/charCode 而非坐标；Enter/Space 先走控件激活
+    //（Button 点击 / 勾选翻转 / 选中切换），未响应再落普通处理器链
     if (event.type == DispatchEvent::Type::KeyAction) {
+        if ((event.keyCode == 13 || event.keyCode == 32) && keyboardActivate()) return true;
         return handlers.dispatch(dispatchEventTypeToCode(event.type), static_cast<float>(event.keyCode),
                                  static_cast<float>(event.modifiers));
     }
@@ -889,10 +907,18 @@ bool View::onEvent(const DispatchEvent &event) {
     // 本节点 publishedTraits()（FocusManager 会话快照同源；非编辑器回退
     // Text）——观察面批次，onFocus/onBlur 从无参升级为受控载荷
     if (event.type == DispatchEvent::Type::FocusGained) {
+        if (!keyboardFocused_) {
+            keyboardFocused_ = true;
+            markDirty();    // 焦点环出现：本节点重编
+        }
         if (handlers.onFocus) { handlers.onFocus(focusArgsOf(*this)); return true; }
         return false;
     }
     if (event.type == DispatchEvent::Type::FocusLost) {
+        if (keyboardFocused_) {
+            keyboardFocused_ = false;
+            markDirty();    // 焦点环消失：清旧环区域
+        }
         if (handlers.onBlur) { handlers.onBlur(focusArgsOf(*this)); return true; }
         return false;
     }
@@ -908,9 +934,20 @@ bool View::onEvent(const DispatchEvent &event) {
     return handlers.dispatch(code, local.x, local.y, event.globalX, event.globalY, event.panDx, event.panDy);
 }
 
-// View::acceptsFocus — 默认返回 false, 子类重写
+// View::acceptsFocus — 编辑控件 + 表单交互控件（Tab 焦序覆盖）
 bool View::acceptsFocus() const {
-    return type() == ElementType::Input || type() == ElementType::TextArea || type() == ElementType::TextView;
+    switch (type()) {
+    case ElementType::Input:
+    case ElementType::TextArea:
+    case ElementType::TextView:
+    case ElementType::Button:
+    case ElementType::Checkbox:
+    case ElementType::RadioButton:
+    case ElementType::Switch:
+    case ElementType::Tabs:
+    case ElementType::Slider: return true;
+    default: return false;
+    }
 }
 
 // View::findEscapeConsumer — H6 ESC 显式查询：逆 z 序（后添加者视觉在上层

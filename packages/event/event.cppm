@@ -245,6 +245,15 @@ public:
     virtual bool acceptsFocus() const { return false; }
 
     /**
+     * @brief 键盘激活（聚焦状态下 Enter/Space 触发；可交互控件覆写）
+     *
+     * View::onEvent 收到 KeyAction 13/32 时先调本方法：返回 true = 已响应
+     *（按钮点击 / 勾选翻转 / 选中切换）。默认 false = 不消费，按键继续
+     * 走普通处理器链。
+     */
+    virtual bool keyboardActivate() { return false; }
+
+    /**
      * @brief 是否消费 ESC 键（H6 显式查询：浮层/弹出组件开合态返回 true）
      *
      * 优先级高于聚焦控件——router 对 ESC 先查询本接口（顶层优先），

@@ -715,9 +715,17 @@ protected:
      *  glow 外圈会被回放 scissor 裁掉（截断 + 残影） */
     virtual Rect effectBounds() const;
 
+    /** @brief 是否自绘键盘焦点指示（编辑器族 true：已有聚焦边框，基类不叠加） */
+    virtual bool drawsOwnFocusIndicator() const { return false; }
+
 private:
     /** @brief onDraw 开头的清单编码（三明治 + 虚 onDraw 全捕获 + 内联发布），见 view.cpp */
     void encodeList(Graphics &graphics);
+
+    /** @brief 统一键盘焦点环绘制（焦点态且组件不自绘时；encodeList 内 onDraw 之后） */
+    void drawFocusIndicator(Graphics &graphics);
+
+    bool keyboardFocused_ = false;    ///< 键盘焦点态（FocusGained/Lost 维护；焦点环判据）
 
     std::shared_ptr<const DisplayList> publishedList_;   ///< 已发布快照（render 线程只读）
     static constexpr int kSvcSlotCount = 7;    // 槽容量（加槽同步扩容 treeSvc_，见下）

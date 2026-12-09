@@ -42,6 +42,8 @@ protected:
     Size onMeasure(Constraints constraints) override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /// 键盘激活（Enter/Space）：以中心点触发 onClick（与指针点击同槽）
+    bool keyboardActivate() override;
     /** @brief 三态阴影外延取并集：hover/pressed 阴影可能比闲置态外延大，
      *  伤害带取不到外圈时 hover glow 被回放 scissor 裁掉（截断 + 残影） */
     Rect effectBounds() const override;

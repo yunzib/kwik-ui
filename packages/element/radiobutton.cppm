@@ -74,8 +74,11 @@ protected:
     Size onMeasure(Constraints constraints) override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /// 键盘激活（Enter/Space）：选中（radio 语义不可取消）+ onChange
+    bool keyboardActivate() override;
 
 private:
+    bool select();    ///< 选中（Tap 与键盘激活共用；已选中保持）
     TextContent text_;                          // 文字内容
     RadioButtonProps radio_;                    // Radio 专有属性
     std::shared_ptr<TextLayoutResult> layoutResult_;  // 排版结果（元素自己持有）

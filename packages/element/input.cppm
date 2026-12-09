@@ -137,6 +137,8 @@ protected:
     Size onMeasure(Constraints constraints) override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /// 聚焦边框自绘（focusedBorderColor），不叠加基类焦点环
+    bool drawsOwnFocusIndicator() const override { return true; }
 
 private:
     InputProps input_;

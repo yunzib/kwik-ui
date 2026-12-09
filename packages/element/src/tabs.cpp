@@ -261,6 +261,22 @@ void Tabs::onDraw(Graphics &graphics) {
 // onEvent — 事件处理
 // ═══════════════════════════════════════════════════════════
 bool Tabs::onEvent(const DispatchEvent &event) {
+    if (event.type == DispatchEvent::Type::KeyAction) {
+        // 键盘切页（标签条聚焦时）：←/↑ 上一页、→/↓ 下一页、Home/End 首末
+        const int n = static_cast<int>(tp_.items.size());
+        if (n > 0) {
+            const int key = static_cast<int>(event.keyCode);
+            int target = tp_.selectedIndex;
+            if (key == 37 || key == 38) target -= 1;
+            else if (key == 39 || key == 40) target += 1;
+            else if (key == 36) target = 0;
+            else if (key == 35) target = n - 1;
+            else return View::onEvent(event);
+            target = std::clamp(target, 0, n - 1);
+            if (target != tp_.selectedIndex) setSelectedIndex(target);
+            return true;
+        }
+    }
     if (event.type == DispatchEvent::Type::Tap) {
         // 点击命中换算补滚动差（同 Slider/SpinBox 箭头命中与 Expansion 头行
         // 带的同族修复）：Tap 的 global 是滚动视口域、frame 是未滚动域，

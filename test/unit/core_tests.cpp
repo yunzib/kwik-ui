@@ -30,6 +30,7 @@ import kwik.element.line;        // Line（重排请求行为锁）
 import kwik.element.progressring;
 import kwik.element.slider;    // Slider（拖拽跨树重建行为锁）
 import kwik.element.checkbox;    // Tap 消费行为锁
+import kwik.element.switch_button;    // Switch（键盘激活勾选翻转行为锁）
 import kwik.element.radiobutton;
 import kwik.layout.radio_group;
 import kwik.element.lazy_list_source;
@@ -3924,6 +3925,144 @@ static void test_focus_programmatic_and_tab() {
 }
 
 // ============================================================================
+// 键盘焦点闭环：表单控件焦序 / Enter·Space 激活 / 统一焦点环
+//   - Button/Checkbox/RadioButton/Switch/Tabs/Slider 进 Tab 焦序（DFS 先序）
+//   - Enter(13)/Space(32) → keyboardActivate：按钮 onClick / 勾选翻转 onChange
+//   - Slider 方向键、Tabs 左右切页（可聚焦后按键才可达）
+//   - FocusGained/Lost 绘制 2px #4285F4 焦点环；编辑器自绘不叠加
+// ============================================================================
+static void test_keyboard_focus_loop() {
+    ViewProps vp;
+    vp.width = 100.0f;
+    vp.height = 30.0f;
+
+    // ① 焦序覆盖表单控件（DFS 先序；Input 语义未变）
+    View page;
+    auto btn = std::make_unique<Button>(vp, TextContent{});
+    Button *b = btn.get();
+    auto inp = std::make_unique<Input>(vp, InputProps{});
+    auto chk = std::make_unique<Checkbox>(vp, TextContent{}, CheckboxProps{});
+    Checkbox *c = chk.get();
+    auto sw = std::make_unique<Switch>(vp, SwitchProps{});
+    Switch *s = sw.get();
+    auto sl = std::make_unique<Slider>(vp, SliderProps{});
+    Slider *slr = sl.get();
+    TabsProps tp;
+    tp.items = {"A", "B", "C"};
+    auto tabs = std::make_unique<Tabs>(vp, tp);
+    Tabs *t = tabs.get();
+    page.addChild(std::move(btn));
+    page.addChild(std::move(inp));
+    page.addChild(std::move(chk));
+    page.addChild(std::move(sw));
+    page.addChild(std::move(sl));
+    page.addChild(std::move(tabs));
+
+    std::vector<EventTarget *> order;
+    page.collectFocusables(order);
+    CHECK(order.size() == 6);
+    CHECK(order[0] == b && order[2] == c && order[3] == s && order[4] == slr && order[5] == t);
+
+    DispatchEvent key;
+    key.type = DispatchEvent::Type::KeyAction;
+    key.keyCode = 32;    // Space
+    EventDispatcher dispatcher;
+
+    // ② Button：Space/Enter → onClick（中心点；局部坐标口径）
+    int clicks = 0;
+    PointerArgs lastClick;
+    b->handlers.onClick = [&](const PointerArgs &a) {
+        ++clicks;
+        lastClick = a;
+        return true;
+    };
+    b->layout(Rect{0, 0, 100, 30});
+    key.presetTarget = b;    // 键盘路由：EventRouter 以焦点目标作预设目标同形
+    CHECK(dispatcher.dispatch(&page, key));
+    CHECK(clicks == 1);
+    CHECK(lastClick.x == 50.0f && lastClick.y == 15.0f);
+    DispatchEvent enterKey = key;
+    enterKey.keyCode = 13;
+    CHECK(dispatcher.dispatch(&page, enterKey));
+    CHECK(clicks == 2);
+
+    // ③ Checkbox/Switch：Space 翻转 + onChange
+    int chkChanges = 0;
+    bool chkVal = false;
+    c->handlers.onChange = [&](const ChangeArgs &a) {
+        ++chkChanges;
+        chkVal = std::get<bool>(a.value);
+    };
+    key.presetTarget = c;
+    CHECK(dispatcher.dispatch(&page, key));
+    CHECK(chkChanges == 1 && chkVal == true);
+    CHECK(dispatcher.dispatch(&page, key));
+    CHECK(chkChanges == 2 && chkVal == false);
+
+    int swChanges = 0;
+    bool swVal = false;
+    s->handlers.onChange = [&](const ChangeArgs &a) {
+        ++swChanges;
+        swVal = std::get<bool>(a.value);
+    };
+    key.presetTarget = s;
+    CHECK(dispatcher.dispatch(&page, key));
+    CHECK(swChanges == 1 && swVal == true);
+
+    // ④ Slider：→ 方向键 +step（原有 KeyAction 逻辑，可聚焦后按键才可达）
+    int sliderChanges = 0;
+    double sliderVal = -1;
+    slr->handlers.onChange = [&](const ChangeArgs &a) {
+        ++sliderChanges;
+        sliderVal = std::get<double>(a.value);
+    };
+    DispatchEvent rightKey = key;
+    rightKey.keyCode = 39;
+    rightKey.presetTarget = slr;
+    CHECK(dispatcher.dispatch(&page, rightKey));
+    CHECK(sliderChanges == 1);
+    CHECK(std::abs(sliderVal - 1.0) < 1e-6);    // 默认 value=0 / step=1
+
+    // ⑤ Tabs：←/→ 切页
+    DispatchEvent tabRight = rightKey;
+    tabRight.presetTarget = t;
+    CHECK(dispatcher.dispatch(&page, tabRight));
+    CHECK(t->selectedIndex() == 1);
+    DispatchEvent leftKey = key;
+    leftKey.keyCode = 37;
+    leftKey.presetTarget = t;
+    CHECK(dispatcher.dispatch(&page, leftKey));
+    CHECK(t->selectedIndex() == 0);
+
+    // ⑥ 统一焦点环：FocusGained 后清单含 #4285F4 2px 描边；失焦后消失
+    Button ringBtn(ViewProps{}, TextContent{});
+    ringBtn.props.width = 120.0f;
+    ringBtn.props.height = 40.0f;
+    ringBtn.layout(Rect{10, 20, 120, 40});
+    FocusManager fm;
+    fm.applyFocus(&ringBtn);
+    Graphics g;
+    auto hasRing = [&]() {
+        ringBtn.markAllDirty();
+        g.beginFrame();
+        ringBtn.draw(g);
+        g.endFrame();
+        auto pub = ringBtn.publishedList();
+        if (!pub) return false;
+        for (const auto &cmd : pub->commands()) {
+            if (auto *sr = std::get_if<StrokeRoundedRectCmd>(&cmd)) {
+                if (sr->color.r == 66 && sr->color.g == 133 && sr->color.b == 244 && sr->strokeWidth == 2.0f)
+                    return true;
+            }
+        }
+        return false;
+    };
+    CHECK(hasRing());
+    fm.applyBlur();
+    CHECK(!hasRing());
+}
+
+// ============================================================================
 // Enter 提交观察面（观察面批次）：Input '\n' → onEnter{value} + 次序
 //   onChange→onEnter→onBlur（数字模式 commitNumber 产 onChange）；
 //   Enter 经本树路由统一失焦（FocusManager 清空——会话快照落空 / OSK
@@ -5083,6 +5222,7 @@ int main() {
     test_treemenu_e2e_events();
     test_treemenu_controlled_keys();
     test_focus_programmatic_and_tab();
+    test_keyboard_focus_loop();
     test_enter_observation();
     test_horizontal_scroll_dispatch();
     test_scroll_consume_drag_delta();

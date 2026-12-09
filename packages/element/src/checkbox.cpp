@@ -72,24 +72,32 @@ std::string Checkbox::getProperty(const char *name) const {
 }
 
 // ============================================================================
+// toggle — 勾选翻转（Tap 与键盘激活共用；绑定回写 + onChange）
+// ============================================================================
+bool Checkbox::toggle() {
+    bool newVal = !check_.checked;
+    setChecked(newVal);
+
+    // ① 双向绑定：自动更新 State（纯 C++ 接口，无 JS 依赖）
+    if (binding_) { binding_->setBool(bindKey_, newVal); }
+
+    // ② 显式 onChange 回调（向下兼容）, JS 侧收到 { checked: bool }
+    if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{check_.checked}}); }
+    // 状态已切换 = 已消费：不再冒泡（此前返回 false，祖先容器 onClick
+    // 被连带触发——点一下 Checkbox 祖先 Tap 双触发）
+    return true;
+}
+
+// ============================================================================
 // onEvent — Tap 切换选中 + 自动更新绑定 + 触发 onChange
 // ============================================================================
 bool Checkbox::onEvent(const DispatchEvent &event) {
-    if (event.type == DispatchEvent::Type::Tap) {
-        bool newVal = !check_.checked;
-        setChecked(newVal);
-
-        // ① 双向绑定：自动更新 State（纯 C++ 接口，无 JS 依赖）
-        if (binding_) { binding_->setBool(bindKey_, newVal); }
-
-        // ② 显式 onChange 回调（向下兼容）, JS 侧收到 { checked: bool }
-        if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{check_.checked}}); }
-        // 状态已切换 = 已消费：不再冒泡（此前返回 false，祖先容器 onClick
-        // 被连带触发——点一下 Checkbox 祖先 Tap 双触发）
-        return true;
-    }
+    if (event.type == DispatchEvent::Type::Tap) return toggle();
     return View::onEvent(event);
 }
+
+/// 键盘激活（Enter/Space）：与点击同语义
+bool Checkbox::keyboardActivate() { return toggle(); }
 
 // ============================================================================
 // onDraw — 绘制方框 + 选中填充 + ✓ 号 + 文字
