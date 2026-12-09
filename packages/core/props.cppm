@@ -79,6 +79,7 @@ export struct ViewProps {
     EdgeInsets margin;
     bool visible = true;
     float opacity = 1.0f;
+    bool disabled = false;    ///< 不可交互（事件/焦点拦截，子树级联；视觉统一降透明度）
     float transitionDuration = 0.0f;   ///< 隐式过渡时长（秒，0=关闭）：ref 数据绑定更新时自动补间
     PointerEvents pointerEvents = PointerEvents::Auto;    ///< 指针命中选择（auto/none/box-none）
     CursorShape cursor = CursorShape::Default;            ///< 鼠标指针形状（桌面悬停）

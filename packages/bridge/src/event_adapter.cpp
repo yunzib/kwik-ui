@@ -94,6 +94,8 @@ JSValue makePointerEvent(JSContext *ctx, const PointerArgs &a) {
     JS_SetPropertyStr(ctx, obj, "gy", JS_NewFloat64(ctx, static_cast<double>(a.gy)));
     JS_SetPropertyStr(ctx, obj, "dx", JS_NewFloat64(ctx, static_cast<double>(a.dx)));
     JS_SetPropertyStr(ctx, obj, "dy", JS_NewFloat64(ctx, static_cast<double>(a.dy)));
+    JS_SetPropertyStr(ctx, obj, "pointerId", JS_NewInt32(ctx, a.pointerId));
+    JS_SetPropertyStr(ctx, obj, "button", JS_NewInt32(ctx, a.button));
     return obj;
 }
 
@@ -276,7 +278,11 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     bindPointer("onClick", view.handlers.onClick);
     bindPointer("onLongPress", view.handlers.onLongPress);
     bindPointer("onHoverEnter", view.handlers.onHoverEnter);
+    bindPointer("onHoverMove", view.handlers.onHoverMove);
     bindPointer("onHoverLeave", view.handlers.onHoverLeave);
+    bindPointer("onPointerDown", view.handlers.onPointerDown);
+    bindPointer("onPointerMove", view.handlers.onPointerMove);
+    bindPointer("onPointerUp", view.handlers.onPointerUp);
     bindPointer("onContextMenu", view.handlers.onContextMenu);
     // ── 拖动手势: onPanBegin / onPanMove / onPanEnd ──
     // 位移超 5px 阈值起拖；载荷 dx/dy = 相对按下点累计位移（PanBegin=0）；
@@ -286,23 +292,28 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     bindPointer("onPanMove", view.handlers.onPanMove);
     bindPointer("onPanEnd", view.handlers.onPanEnd);
 
-    // ── onKeyDown: 键盘按下（全局快捷键/祖先观察面）──
-    // KeyAction 载荷走 x=keyCode / y=modifiers 位置参数通道（与 resize 同约定）；
-    // 无焦点时 EventRouter 投根，聚焦控件未消费时沿祖先链冒泡。返回 true=消费。
-    if (auto h = dupHandler(ctx, props, "onKeyDown")) {
-        view.handlers.onKeyDown = [ctx, h](const PointerArgs &a) {
-            const auto keyCode = static_cast<std::uint32_t>(a.x);
-            const auto mods = static_cast<std::uint32_t>(a.y);
-            JSValue evt = JS_NewObject(ctx);
-            JS_SetPropertyStr(ctx, evt, "keyCode", JS_NewUint32(ctx, keyCode));
-            JS_SetPropertyStr(ctx, evt, "modifiers", JS_NewUint32(ctx, mods));
-            JS_SetPropertyStr(ctx, evt, "ctrlKey", JS_NewBool(ctx, (mods & 0x01) != 0));
-            JS_SetPropertyStr(ctx, evt, "shiftKey", JS_NewBool(ctx, (mods & 0x02) != 0));
-            JS_SetPropertyStr(ctx, evt, "altKey", JS_NewBool(ctx, (mods & 0x04) != 0));
-            JS_SetPropertyStr(ctx, evt, "metaKey", JS_NewBool(ctx, (mods & 0x08) != 0));
-            return callJsBool(ctx, h, evt, "onKeyDown");
-        };
-    }
+    // ── onKeyDown / onKeyUp: 键盘按下/抬起（全局快捷键/祖先观察面）──
+    // KeyAction/KeyUp 载荷走 x=keyCode / y=modifiers 位置参数通道（与 resize
+    // 同约定）；无焦点时 EventRouter 投根，聚焦控件未消费时沿祖先链冒泡。
+    // 返回 true=消费。
+    auto bindKey = [&](const char *name, std::function<bool(const PointerArgs &)> &slot) {
+        if (auto h = dupHandler(ctx, props, name)) {
+            slot = [ctx, h, name](const PointerArgs &a) {
+                const auto keyCode = static_cast<std::uint32_t>(a.x);
+                const auto mods = static_cast<std::uint32_t>(a.y);
+                JSValue evt = JS_NewObject(ctx);
+                JS_SetPropertyStr(ctx, evt, "keyCode", JS_NewUint32(ctx, keyCode));
+                JS_SetPropertyStr(ctx, evt, "modifiers", JS_NewUint32(ctx, mods));
+                JS_SetPropertyStr(ctx, evt, "ctrlKey", JS_NewBool(ctx, (mods & 0x01) != 0));
+                JS_SetPropertyStr(ctx, evt, "shiftKey", JS_NewBool(ctx, (mods & 0x02) != 0));
+                JS_SetPropertyStr(ctx, evt, "altKey", JS_NewBool(ctx, (mods & 0x04) != 0));
+                JS_SetPropertyStr(ctx, evt, "metaKey", JS_NewBool(ctx, (mods & 0x08) != 0));
+                return callJsBool(ctx, h, evt, name);
+            };
+        }
+    };
+    bindKey("onKeyDown", view.handlers.onKeyDown);
+    bindKey("onKeyUp", view.handlers.onKeyUp);
 
     // ── onWindowResize: 窗口尺寸变化（载荷 {width, height}）──
     // dispatch 以根为唯一预设目标——仅根声明生效；位置参数 x/y 即新宽/高

@@ -36,7 +36,9 @@ int dispatchEventTypeToCode(DispatchEvent::Type t) {
     case DispatchEvent::Type::PointerUp: return 9;      // 原 PressEnd
     case DispatchEvent::Type::Scroll: return 10;        // 原 Wheel
     case DispatchEvent::Type::DoubleTap: return 11;
+    case DispatchEvent::Type::PointerMove: return 12;    // 原始指针移动（onPointerMove）
     case DispatchEvent::Type::KeyAction: return 20;
+    case DispatchEvent::Type::KeyUp: return 31;          // 键盘抬起（onKeyUp）
     case DispatchEvent::Type::CharInput: return 21;
     case DispatchEvent::Type::PointerCancel: return 22;
     case DispatchEvent::Type::FocusGained: return 23;
@@ -128,8 +130,21 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
     switch (raw.action) {
     // ── 鼠标/触摸移动 ───────────────────────────────
     case RawEvent::Action::Move: {
-        // HoverMove: 始终生成 (非 Down 状态的 Move)
         auto *ps = tracker.get(pid);
+        // PointerMove 原始透传：拖拽中直投按下目标（与 PanMove 同落点），
+        // 悬停态交给下方 HoverMove（hitTest 目标）
+        {
+            DispatchEvent moveEvt;
+            moveEvt.type = DispatchEvent::Type::PointerMove;
+            moveEvt.pointerId = pid;
+            moveEvt.timestamp = ts;
+            moveEvt.globalX = raw.x;
+            moveEvt.globalY = raw.y;
+            moveEvt.button = raw.button;
+            if (ps && ps->active) moveEvt.presetTarget = ps->pressTarget;
+            out.push_back(moveEvt);
+        }
+        // HoverMove: 始终生成 (非 Down 状态的 Move)
         if (!ps || !ps->active) {
             out.push_back(DispatchEvent{
                 .type = DispatchEvent::Type::HoverMove,
@@ -396,6 +411,15 @@ void KeyboardHandler::process(const RawEvent &raw, std::vector<DispatchEvent> &o
         out.push_back(keyEvt);
         break;
     }
+    case RawEvent::Action::KeyUp: {
+        DispatchEvent keyEvt;
+        keyEvt.type = DispatchEvent::Type::KeyUp;
+        keyEvt.keyCode = raw.keyCode;
+        keyEvt.modifiers = raw.modifiers;
+        keyEvt.timestamp = ts;
+        out.push_back(keyEvt);
+        break;
+    }
     case RawEvent::Action::TextInput: {
         // 代理对重组: 增补平面字符由平台拆成高/低代理两条事件送入，相邻
         // (高,低) 合并为完整码点一次下发，避免组件层把半代理编码成非法 UTF-8
@@ -506,6 +530,7 @@ FocusManager *FocusManager::lastConstructed_ = nullptr;
 
 void FocusManager::applyFocus(EventTarget *target) {
     if (!target || !TargetLiveness::instance().isAlive(target)) return;
+    if (!target->isEnabled()) return;    // disabled 目标不可程序化聚焦
     if (target == focused_) return;
 
     if (focused_) {
@@ -580,14 +605,17 @@ bool EventDispatcher::dispatch(EventTarget *root, const DispatchEvent &event) {
             }
             return true;
         }
-        // 点击/拖动类手势(Tap/LongPress/Pan 族)+KeyAction: 最深目标未消费
-        // → 沿祖先链冒泡。pan 冒泡是 JS 容器级 onPan 的前提——按下落在深层
-        // 子级时祖先仍可接拖；KeyAction 冒泡让根 onKeyDown 收到聚焦控件未
-        // 消费的全局快捷键（CharInput 不冒泡，文本输入不触发全局钩子）；
-        // Slider/滚动条/文本拖选等组件消费即止，抑制祖先语义不变
+        // 点击/拖动/原始指针/键盘: 最深目标未消费 → 沿祖先链冒泡。
+        // pan 冒泡是 JS 容器级 onPan 的前提——按下落在深层子级时祖先仍可
+        // 接拖；KeyAction/KeyUp 冒泡让根收到聚焦控件未消费的全局快捷键
+        //（CharInput 不冒泡，文本输入不触发全局钩子）；原始指针与 HoverMove
+        // 冒泡支撑容器级 onPointer*/onHoverMove 观察面；组件消费即止。
         if (event.type == DispatchEvent::Type::Tap || event.type == DispatchEvent::Type::LongPress
             || event.type == DispatchEvent::Type::PanBegin || event.type == DispatchEvent::Type::PanMove
-            || event.type == DispatchEvent::Type::PanEnd || event.type == DispatchEvent::Type::KeyAction) {
+            || event.type == DispatchEvent::Type::PanEnd || event.type == DispatchEvent::Type::KeyAction
+            || event.type == DispatchEvent::Type::KeyUp || event.type == DispatchEvent::Type::PointerDown
+            || event.type == DispatchEvent::Type::PointerMove || event.type == DispatchEvent::Type::PointerUp
+            || event.type == DispatchEvent::Type::HoverMove) {
             for (EventTarget *v = event.presetTarget->parent(); v; v = v->parent()) {
                 if (fireOnTarget(v, event)) { return true; }
             }
@@ -638,7 +666,7 @@ bool EventDispatcher::dispatch(EventTarget *root, const DispatchEvent &event) {
 }
 
 bool EventDispatcher::fireOnTarget(EventTarget *target, const DispatchEvent &event) {
-    if (!target) return false;
+    if (!target || !target->isEnabled()) return false;    // disabled 子树不接收事件
     return target->onEvent(event);
 }
 
@@ -699,11 +727,12 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
         }
         keyboardHandler_.process(scaled, events);
         // （TEMP DBG 已撤）
-        // 键盘投递：无焦点时 KeyAction 投根（全局快捷键），CharInput
-        // 仍丢弃（文本输入无落点不喂根）；ESC 显式查询优先于聚焦控件——
-        // 自顶层浮层（LayerStack 图层）下探 acceptsEscape 消费者
+        // 键盘投递：无焦点时 KeyAction/KeyUp 投根（全局快捷键/抬起观察），
+        // CharInput 仍丢弃（文本输入无落点不喂根）；ESC 显式查询优先于
+        // 聚焦控件——自顶层浮层（LayerStack 图层）下探 acceptsEscape 消费者
         for (auto it = events.begin(); it != events.end();) {
-            bool isKey = (it->type == DispatchEvent::Type::KeyAction || it->type == DispatchEvent::Type::CharInput);
+            bool isKey = (it->type == DispatchEvent::Type::KeyAction || it->type == DispatchEvent::Type::KeyUp
+                          || it->type == DispatchEvent::Type::CharInput);
             if (!isKey) { ++it; continue; }
             bool isEsc = (it->type == DispatchEvent::Type::KeyAction && it->keyCode == 27);
             if (isEsc) {
@@ -725,9 +754,10 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
                 ++it;
                 continue;
             }
-            // 无焦点 KeyAction → 根（LayerStack 转发 base 树根 onKeyDown）；
+            // 无焦点 KeyAction/KeyUp → 根（LayerStack 转发 base 树根槽位）；
             // CharInput 无焦点仍丢弃（无编辑器落点）
-            if (it->type == DispatchEvent::Type::KeyAction && rootTarget_) {
+            if ((it->type == DispatchEvent::Type::KeyAction || it->type == DispatchEvent::Type::KeyUp)
+                && rootTarget_) {
                 it->presetTarget = rootTarget_;
                 ++it;
                 continue;

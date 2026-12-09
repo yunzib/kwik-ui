@@ -301,10 +301,10 @@ private:
     void undo_();
     void redo_();
 
-    void moveCursorLeft_();
-    void moveCursorRight_();
-    void moveCursorUp_();
-    void moveCursorDown_();
+    void moveCursorLeft_(bool extend = false);
+    void moveCursorRight_(bool extend = false);
+    void moveCursorUp_(bool extend = false);
+    void moveCursorDown_(bool extend = false);
     void selectAll_();
 
     // Style toggle

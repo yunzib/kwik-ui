@@ -1568,6 +1568,101 @@ static void test_root_onkeydown_js_surface() {
     teardown_callbacks();
 }
 
+// ── 行为锁: onKeyUp / 原始指针 / onHoverMove JS 槽 ──
+// KeyUp 同 KeyAction 走位置参数通道（x=keyCode / y=modifiers）；指针四槽
+// 载荷 {x,y,gx,gy,dx,dy,pointerId,button}，原始指针事件透传 id/button。
+static void test_keyup_pointer_js_surface() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    CHECK(eval_module("input_cb.mjs",
+                      "globalThis.__keyupText = '';\n"
+                      "globalThis.__pd = ''; globalThis.__pm = ''; globalThis.__pu = '';\n"
+                      "globalThis.__hm = '';\n"
+                      "globalThis.__keyup = function(e) {\n"
+                      "  globalThis.__keyupText = e.keyCode + ',' + e.modifiers + ',' +\n"
+                      "                           (e.ctrlKey ? 1 : 0) + ',' + (e.altKey ? 1 : 0);\n"
+                      "  return true;\n"
+                      "};\n"
+                      "globalThis.__ptr = function(tag) {\n"
+                      "  return function(e) {\n"
+                      "    globalThis[tag] = e.x + ',' + e.y + ',' + e.gx + ',' + e.gy + ',' +\n"
+                      "                     e.pointerId + ',' + e.button;\n"
+                      "    return true;\n"
+                      "  };\n"
+                      "};\n"
+                      "export default null;\n"));
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue ptrFn = JS_GetPropertyStr(c, global, "__ptr");
+    auto makePtrHandler = [&](const char *tag) {
+        JSValue arg = JS_NewString(c, tag);
+        JSValue fn = JS_Call(c, ptrFn, JS_UNDEFINED, 1, &arg);
+        JS_FreeValue(c, arg);
+        return fn;
+    };
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "onKeyUp", JS_GetPropertyStr(c, global, "__keyup"));
+    JS_SetPropertyStr(c, props, "onPointerDown", makePtrHandler("__pd"));
+    JS_SetPropertyStr(c, props, "onPointerMove", makePtrHandler("__pm"));
+    JS_SetPropertyStr(c, props, "onPointerUp", makePtrHandler("__pu"));
+    JS_SetPropertyStr(c, props, "onHoverMove", makePtrHandler("__hm"));
+    JS_FreeValue(c, ptrFn);
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "View"));
+    JS_SetPropertyStr(c, node, "props", props);    // 消费 props
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    JSValueRef ref(c, node);
+    auto v = ElementParser::parseNode(ref);
+    CHECK(v && v->type() == ElementType::View);
+    CHECK(v->handlers.onKeyUp != nullptr);
+    CHECK(v->handlers.onPointerDown != nullptr);
+    CHECK(v->handlers.onPointerMove != nullptr);
+    CHECK(v->handlers.onPointerUp != nullptr);
+    CHECK(v->handlers.onHoverMove != nullptr);
+    JS_FreeValue(c, global);
+
+    // KeyUp：keyCode=65 / modifiers=Alt
+    DispatchEvent up;
+    up.type = DispatchEvent::Type::KeyUp;
+    up.keyCode = 0x41;
+    up.modifiers = 0x4;
+    up.presetTarget = v.get();
+    CHECK(v->onEvent(up));
+    CHECK(jsGlobalStr(c, "__keyupText") == "65,4,0,1");
+
+    // PointerDown：局部/全局坐标 + id/button 透传
+    DispatchEvent pd;
+    pd.type = DispatchEvent::Type::PointerDown;
+    pd.globalX = 10; pd.globalY = 20;
+    pd.pointerId = 3; pd.button = 1;
+    pd.presetTarget = v.get();
+    CHECK(v->onEvent(pd));
+    CHECK(jsGlobalStr(c, "__pd") == "10,20,10,20,3,1");
+
+    // PointerMove：坐标更新，id/button 保持
+    DispatchEvent pm = pd;
+    pm.type = DispatchEvent::Type::PointerMove;
+    pm.globalX = 30; pm.globalY = 40;
+    CHECK(v->onEvent(pm));
+    CHECK(jsGlobalStr(c, "__pm") == "30,40,30,40,3,1");
+
+    // PointerUp 同载荷口径
+    DispatchEvent pu = pm;
+    pu.type = DispatchEvent::Type::PointerUp;
+    CHECK(v->onEvent(pu));
+    CHECK(jsGlobalStr(c, "__pu") == "30,40,30,40,3,1");
+
+    // HoverMove：无按键（button=0），坐标照常
+    DispatchEvent hm;
+    hm.type = DispatchEvent::Type::HoverMove;
+    hm.globalX = 7; hm.globalY = 8;
+    hm.presetTarget = v.get();
+    CHECK(v->onEvent(hm));
+    CHECK(jsGlobalStr(c, "__hm") == "7,8,7,8,0,0");
+
+    teardown_callbacks();
+}
+
 // ── 行为锁: 剪贴板读写往返 ──
 // 未挂服务 → get 返回 null；挂服务后 set→get 往返；空文本按无数据返回 null。
 namespace {
@@ -2700,6 +2795,7 @@ int main() {
     test_scrollview_ensure_visible();     // ScrollView ensureVisible 最小位移/边界收口（纯几何，无 VM）
     test_incremental_ref_raw_wire();
     test_root_onkeydown_js_surface();
+    test_keyup_pointer_js_surface();
     test_clipboard_js_roundtrip();
     test_window_viewport_surface();
     test_safe_area_surface();

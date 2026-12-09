@@ -134,6 +134,7 @@ export struct DispatchEvent {
 
         // Keyboard (键盘)
         KeyAction,
+        KeyUp,        // 键盘抬起（onKeyUp 观察面；路由同 KeyAction）
         CharInput,
 
         // Focus (焦点)
@@ -238,6 +239,14 @@ public:
      * @return 最深层命中的 EventTarget, nullptr 表示未命中
      */
     virtual EventTarget *hitTest(Point point) = 0;
+
+    /**
+     * @brief 是否可交互（disabled 态及其子树返回 false）
+     *
+     * 分发器据此拦截事件；View 覆写为 props.disabled 或祖先 disabled。
+     * 默认 true（非 View 目标如 LayerStack 不参与禁用语义）。
+     */
+    virtual bool isEnabled() const { return true; }
 
     /**
      * @brief 是否可聚焦 (Input/TextArea 等)

@@ -92,6 +92,7 @@ bool Checkbox::toggle() {
 // onEvent — Tap 切换选中 + 自动更新绑定 + 触发 onChange
 // ============================================================================
 bool Checkbox::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
     if (event.type == DispatchEvent::Type::Tap) return toggle();
     return View::onEvent(event);
 }

@@ -695,6 +695,7 @@ static ClipboardService *clipOf(const View &v) {
 }
 
 bool TextView::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
     // ── 焦点接线：点击/手动移焦时 FocusManager 派发本事件，置 focused_ 后键盘编辑链才可达 ──
     if (event.type == DispatchEvent::Type::FocusGained) {
         Log::debug("[TextView] GAIN focused={}", focused_);
@@ -785,6 +786,7 @@ bool TextView::onEvent(const DispatchEvent &event) {
         if (!focused_) return false;
         auto vk = event.keyCode;
         bool ctrl = (event.modifiers & 0x01) != 0;    // bit0=Ctrl / bit1=Shift（win32 侧按此填）
+        bool shift = (event.modifiers & 0x02) != 0;   // bit1=Shift → 扩展选区
 
         if (ctrl) {
             switch (vk) {
@@ -883,17 +885,17 @@ bool TextView::onEvent(const DispatchEvent &event) {
                     fireChange_();
                 }
                 break;
-            case 0x25: moveCursorLeft_(); break;
-            case 0x27: moveCursorRight_(); break;
-            case 0x26: moveCursorUp_(); break;
-            case 0x28: moveCursorDown_(); break;
+            case 0x25: moveCursorLeft_(shift); break;
+            case 0x27: moveCursorRight_(shift); break;
+            case 0x26: moveCursorUp_(shift); break;
+            case 0x28: moveCursorDown_(shift); break;
             case 0x24:    // VK_HOME → 行首
                 cursorPos_ = 0;
-                selectionStart_ = cursorPos_;
+                if (!shift) selectionStart_ = cursorPos_;
                 break;
             case 0x23:    // VK_END → 行尾
                 cursorPos_ = plainText_.size();
-                selectionStart_ = cursorPos_;
+                if (!shift) selectionStart_ = cursorPos_;
                 break;
             default: return false;
             }
@@ -1152,27 +1154,33 @@ void TextView::deleteSelection_() {
 // ============================================================================
 // 光标移动
 // ============================================================================
-void TextView::moveCursorLeft_() {
-    if (cursorPos_ == 0) return;
+void TextView::moveCursorLeft_(bool extend) {
+    if (cursorPos_ == 0) {
+        if (!extend) selectionStart_ = 0;
+        return;
+    }
     cursorPos_--;
     while (cursorPos_ > 0 && (plainText_[cursorPos_] & 0xC0) == 0x80) cursorPos_--;
-    selectionStart_ = cursorPos_;
+    if (!extend) selectionStart_ = cursorPos_;
 }
 
-void TextView::moveCursorRight_() {
-    if (cursorPos_ >= plainText_.size()) return;
+void TextView::moveCursorRight_(bool extend) {
+    if (cursorPos_ >= plainText_.size()) {
+        if (!extend) selectionStart_ = plainText_.size();
+        return;
+    }
     cursorPos_++;
     while (cursorPos_ < plainText_.size() && (plainText_[cursorPos_] & 0xC0) == 0x80) cursorPos_++;
-    selectionStart_ = cursorPos_;
+    if (!extend) selectionStart_ = cursorPos_;
 }
 
-void TextView::moveCursorUp_() {
+void TextView::moveCursorUp_(bool extend) {
     if (lines_.empty()) return;
     float cx = xForByte_(cursorPos_);
     std::size_t cl = lineForByte_(cursorPos_);
     if (cl == 0) {
         cursorPos_ = 0;
-        selectionStart_ = 0;
+        if (!extend) selectionStart_ = 0;
         return;
     }
     std::size_t pl = cl - 1;
@@ -1186,16 +1194,16 @@ void TextView::moveCursorUp_() {
         }
     }
     cursorPos_ = bestB;
-    selectionStart_ = cursorPos_;
+    if (!extend) selectionStart_ = cursorPos_;
 }
 
-void TextView::moveCursorDown_() {
+void TextView::moveCursorDown_(bool extend) {
     if (lines_.empty()) return;
     float cx = xForByte_(cursorPos_);
     std::size_t cl = lineForByte_(cursorPos_);
     if (cl + 1 >= lines_.size()) {
         cursorPos_ = plainText_.size();
-        selectionStart_ = cursorPos_;
+        if (!extend) selectionStart_ = cursorPos_;
         return;
     }
     std::size_t nl = cl + 1;
@@ -1209,7 +1217,7 @@ void TextView::moveCursorDown_() {
         }
     }
     cursorPos_ = bestB;
-    selectionStart_ = cursorPos_;
+    if (!extend) selectionStart_ = cursorPos_;
 }
 
 void TextView::selectAll_() {

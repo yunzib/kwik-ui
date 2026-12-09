@@ -1,5 +1,22 @@
 # 更新日志
 
+# 0.6.14 — 2026-12-09
+### 新增（输入闭环）
+- **`disabled`**：事件/焦点/键盘激活统一拦截，祖先禁用级联子树；渲染按
+  0.45 透明度置灰，悬停光标为 not-allowed；可经 `getProp`/`setProp` 运行时读写。
+- **Shift+方向键扩展选区**：Input / TextArea / TextView 左右上下移动保留
+  选区锚点，Home/End 在 Shift 下同样扩展而非折叠。
+- **Input / TextArea undo/redo**：Ctrl+Z/Ctrl+Y（及 Ctrl+Shift+Z），100 步
+  栈、连续输入 500ms 合并、光标/选区随快照恢复；`setValue` 清空历史。
+- **`onKeyUp` 与原始指针槽位**：新增 `onKeyUp`、`onPointerDown/Move/Up`、
+  `onHoverMove` JS 回调；指针载荷补 `pointerId`/`button`，键事件载荷
+  `{keyCode, modifiers, ctrlKey, shiftKey, altKey, metaKey}`。
+
+### 事件路由
+- KeyUp 生产/分发/冒泡与 KeyAction 同路径，无焦点时投根；PointerMove
+  原始事件生成；HoverMove 加入冒泡观察面；KeyUp/Pointer* 经 LayerStack
+  根直投转发。禁用目标在分发器与焦点管理器双重拒绝。
+
 # 0.6.13 — 2026-12-09
 ### 新增（全局键盘钩子与剪贴板读取）
 - **Root `onKeyDown`**：无焦点 KeyAction 投根；聚焦控件未消费的 KeyAction

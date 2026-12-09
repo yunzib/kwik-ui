@@ -1994,6 +1994,56 @@ static void test_t07a_event_focus() {
     CHECK(nP->panBegins == 2);    // Cancel 清状态后新拖动能重新 PanBegin（原永无）
 }
 
+// ── 行为锁: disabled 态 ──
+// 事件/焦点/键盘激活全部拦截；祖先 disabled 级联；getProp/setProp 可读写；
+// 悬停光标降为 not-allowed。
+static void test_disabled_state() {
+    Button btn;
+    int clicks = 0;
+    btn.handlers.onClick = [&](const PointerArgs &) { ++clicks; return true; };
+    btn.layout(Rect{0, 0, 100, 40});
+    btn.props.disabled = true;
+    CHECK(!btn.isEnabled());
+    CHECK(!btn.acceptsFocus());
+    CHECK(btn.cursorShape() == CursorShape::NotAllowed);
+
+    DispatchEvent tap;
+    tap.type = DispatchEvent::Type::Tap;
+    tap.globalX = 10;
+    tap.globalY = 10;
+    View &vb = btn;
+    CHECK(!vb.onEvent(tap) && clicks == 0);
+
+    DispatchEvent key;
+    key.type = DispatchEvent::Type::KeyAction;
+    key.keyCode = 13;    // Enter → keyboardActivate
+    CHECK(!vb.onEvent(key) && clicks == 0);
+
+    // 运行时 getProp/setProp（表驱动 prop_meta）
+    btn.setProperty("disabled", "false");
+    CHECK(btn.isEnabled());
+    CHECK(btn.getProperty("disabled") == "false");
+
+    // 祖先级联：父容器 disabled → 子树全部不可交互/不可聚焦
+    View parent;
+    parent.props.disabled = true;
+    auto child = std::make_unique<Button>();
+    Button *c = child.get();
+    parent.addChild(std::move(child));
+    CHECK(!c->isEnabled());
+    CHECK(!c->acceptsFocus());
+
+    // 编辑器：disabled 后 CharInput 不写入
+    Input in;
+    in.props.disabled = true;
+    View &ivb = in;
+    DispatchEvent ch;
+    ch.type = DispatchEvent::Type::CharInput;
+    ch.charCode = 'x';
+    CHECK(!ivb.onEvent(ch));
+    CHECK(in.getProperty("value").empty());
+}
+
 // ── 行为锁: 剪贴板接线 ──
 // 录制型 ClipboardService 直塞树服务槽：Input/TextArea Ctrl+C 复制全值、
 // Ctrl+V 光标处粘贴（onChange 触发、Ctrl 位判定）；TextView 焦点接线后
@@ -4764,6 +4814,105 @@ static void test_baking_container_subtree_reencode() {
 
 // 行为锁：Input 选区——Ctrl+A 全选 / Ctrl+C 复制选区 / Ctrl+X 剪切折叠；
 // 键入/导航折叠选区（编辑即清）；全局互斥驱逐（他处开选区折叠本组件）
+// ── 行为锁: Shift+方向键扩展选区 ──
+// 折叠态 Shift+Left ×2 后 Ctrl+C 复制 "lo"（锚点停在原光标、活动端左移）；
+// Input/TextArea/TextView 三编辑器同口径。
+static void test_shift_arrow_selection() {
+    RecordingClipboard clip;
+
+    auto typeHello = [](View &vb) {
+        DispatchEvent focus;
+        focus.type = DispatchEvent::Type::FocusGained;
+        vb.onEvent(focus);
+        for (char ch : std::string("hello")) {
+            DispatchEvent c;
+            c.type = DispatchEvent::Type::CharInput;
+            c.charCode = static_cast<std::uint32_t>(ch);
+            vb.onEvent(c);
+        }
+    };
+    auto key = [](View &vb, std::uint32_t vk, std::uint32_t mods) {
+        DispatchEvent k;
+        k.type = DispatchEvent::Type::KeyAction;
+        k.keyCode = vk;
+        k.modifiers = mods;
+        vb.onEvent(k);
+    };
+
+    {
+        Input in;
+        in.setTreeService(View::kSvcClipboard, &clip);
+        typeHello(in);
+        key(in, 0x25, 0x02);    // Shift+Left → "o"
+        key(in, 0x25, 0x02);    // Shift+Left → "lo"
+        key(in, 0x43, 0x01);    // Ctrl+C
+        CHECK(clip.lastSet == "lo");
+    }
+    {
+        TextArea ta;
+        ta.setTreeService(View::kSvcClipboard, &clip);
+        typeHello(ta);
+        key(ta, 0x25, 0x02);
+        key(ta, 0x25, 0x02);
+        key(ta, 0x43, 0x01);
+        CHECK(clip.lastSet == "lo");
+    }
+    {
+        TextView tv;
+        tv.setTreeService(View::kSvcClipboard, &clip);
+        typeHello(tv);
+        key(tv, 0x25, 0x02);
+        key(tv, 0x25, 0x02);
+        key(tv, 0x43, 0x01);
+        CHECK(clip.lastSet == "lo");
+    }
+}
+
+// ── 行为锁: Input/TextArea 撤销/重做 ──
+// 连续字符输入 500ms 合并为一个单元：abc → Ctrl+Z 清空 → Ctrl+Y 恢复。
+static void test_input_textarea_undo_redo() {
+    auto type = [](View &vb, const char *s) {
+        for (const char *p = s; *p; ++p) {
+            DispatchEvent c;
+            c.type = DispatchEvent::Type::CharInput;
+            c.charCode = static_cast<std::uint32_t>(*p);
+            vb.onEvent(c);
+        }
+    };
+    auto key = [](View &vb, std::uint32_t vk) {
+        DispatchEvent k;
+        k.type = DispatchEvent::Type::KeyAction;
+        k.keyCode = vk;
+        k.modifiers = 0x01;    // Ctrl
+        vb.onEvent(k);
+    };
+    DispatchEvent focus;
+    focus.type = DispatchEvent::Type::FocusGained;
+
+    {
+        Input in;
+        View &vb = in;
+        vb.onEvent(focus);
+        type(vb, "abc");
+        CHECK(in.value() == "abc");
+        key(vb, 0x5A);
+        CHECK(in.value().empty());
+        key(vb, 0x59);
+        CHECK(in.value() == "abc");
+    }
+    {
+        TextArea ta;
+        View &vb = ta;
+        vb.onEvent(focus);
+        type(vb, "abc");
+        CHECK(ta.value() == "abc");
+        key(vb, 0x5A);
+        CHECK(ta.value().empty());
+        key(vb, 0x59);
+        CHECK(ta.value() == "abc");
+    }
+}
+
 static void test_input_selection() {
     RecordingClipboard clip;
     TextSelectionService svc;
@@ -5298,6 +5447,7 @@ static void test_input_session_snapshot() {
 
 int main() {
     test_t07a_event_focus();
+    test_disabled_state();
     test_text_layout_wrap_rules();
     test_flex_line_capacity_and_grow();
     test_flex_space_justify_every_gap();
@@ -5380,6 +5530,8 @@ int main() {
     test_text_selection_dispatch();
     test_baking_container_subtree_reencode();
     test_input_selection();
+    test_shift_arrow_selection();
+    test_input_textarea_undo_redo();
     test_video_stream_layout();               // V1 推流：帧布局（8 格式 / 奇数尺寸 / 4:2:2 偶宽）
     test_video_stream_latest_wins();          // 最新帧优先 / 未提交归还 / 非法描述
     test_video_stream_pool_full_and_pin();    // 池满丢帧不阻塞 / 固定槽不复用

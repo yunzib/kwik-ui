@@ -141,6 +141,7 @@ bool Switch::toggle() {
 // 事件通过 DispatchEvent 统一事件系统分发。
 // ============================================================================
 bool Switch::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
     if (event.type == DispatchEvent::Type::Tap) return toggle();
     return View::onEvent(event);
 }

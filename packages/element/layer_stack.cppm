@@ -54,16 +54,17 @@ public:
 
     // ── EventTarget 实现（事件路由根）──
     EventTarget *hitTest(Point point) override;
-    /** WindowResize/WindowBack/KeyAction 根直投转发：全局视口/系统返回/
+    /** WindowResize/WindowBack/KeyAction/KeyUp 根直投转发：全局视口/系统返回/
      *  无焦点键盘事实 → base 树根（RootView 声明 onWindowResize/onBack/
-     *  onKeyDown 的唯一落点）。KeyAction 仅无焦点时由 EventRouter 投根；
-     *  指针/手势类事件不经此函数——走 hitTest 穿透（阶段③自行寻目标）；
+     *  onKeyDown/onKeyUp 的唯一落点）。KeyAction/KeyUp 仅无焦点时由 EventRouter
+     *  投根；指针/手势类事件不经此函数——走 hitTest 穿透（阶段③自行寻目标）；
      *  焦点走 FocusManager presetTarget 直投。浮层不转发——浮层根生命周期
      *  由弹层自管，且窗口尺寸/返回消费事实以 base 为准 */
     bool onEvent(const DispatchEvent &event) override {
         if (base_ && (event.type == DispatchEvent::Type::WindowResize
                       || event.type == DispatchEvent::Type::WindowBack
-                      || event.type == DispatchEvent::Type::KeyAction)) {
+                      || event.type == DispatchEvent::Type::KeyAction
+                      || event.type == DispatchEvent::Type::KeyUp)) {
             return base_->onEvent(event);
         }
         return false;

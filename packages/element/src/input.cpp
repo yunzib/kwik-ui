@@ -324,6 +324,7 @@ TextInputCaretRect Input::caretRect() const {
 // onEvent — Tap / CharInput / KeyAction (DispatchEvent)
 // ============================================================================
 bool Input::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
     switch (event.type) {
     case DispatchEvent::Type::FocusGained:
         Log::debug("[Input] GAIN focused={}", focused_);
@@ -469,6 +470,7 @@ bool Input::onEvent(const DispatchEvent &event) {
             utf8 += (char)(0x80 | ((cp >> 6) & 0x3F));
             utf8 += (char)(0x80 | (cp & 0x3F));
         }
+        pushUndo(true);    // 连续字符输入合并为一个撤销单元
         insertAtCursor(utf8);
         cursorVisible_ = true;
         lastBlinkTime_ =
@@ -483,23 +485,26 @@ bool Input::onEvent(const DispatchEvent &event) {
         if (!focused_) return false;
         std::uint32_t vk = event.keyCode;
         bool ctrl = (event.modifiers & 0x01) != 0;    // bit0=Ctrl（TextView 同款填法）
+        bool shift = (event.modifiers & 0x02) != 0;   // bit1=Shift → 扩展选区
         switch (vk) {
         case 0x08:    // VK_BACK
             if (!input_.readOnly) {
+                pushUndo();
                 deleteBeforeCursor();
                 fireChange();
             }
             break;
         case 0x2E:    // VK_DELETE
             if (!input_.readOnly) {
+                pushUndo();
                 deleteAfterCursor();
                 fireChange();
             }
             break;
-        case 0x25: moveCursorLeft(); break;     // VK_LEFT
-        case 0x27: moveCursorRight(); break;    // VK_RIGHT
-        case 0x24: cursorToHome(); break;       // VK_HOME → 行首
-        case 0x23: cursorToEnd(); break;        // VK_END → 行尾
+        case 0x25: moveCursorLeft(shift); break;     // VK_LEFT（Shift 扩展）
+        case 0x27: moveCursorRight(shift); break;    // VK_RIGHT（Shift 扩展）
+        case 0x24: cursorToHome(shift); break;       // VK_HOME → 行首（Shift 扩展）
+        case 0x23: cursorToEnd(shift); break;        // VK_END → 行尾（Shift 扩展）
         case 0x41:    // 'A' — Ctrl 组合全选（密码模式无选区）
             if (ctrl && !input_.isPassword && !text_.empty()) {
                 selectionStart_ = 0;
@@ -529,6 +534,7 @@ bool Input::onEvent(const DispatchEvent &event) {
             if (ctrl && !input_.readOnly && !input_.isPassword && selectionStart_ != cursorPos_) {
                 std::size_t s = std::min(selectionStart_, cursorPos_);
                 std::size_t e = std::max(selectionStart_, cursorPos_);
+                pushUndo();
                 if (auto *clip = clipOf(*this); clip) clip->setText(text_.substr(s, e - s));
                 text_.erase(s, e - s);
                 cursorPos_ = selectionStart_ = s;
@@ -541,10 +547,17 @@ bool Input::onEvent(const DispatchEvent &event) {
                 if (auto *clip = clipOf(*this); clip && !input_.readOnly) {
                     std::string clipText;
                     if (clip->getText(clipText) && !clipText.empty()) {
+                        pushUndo();
                         if (insertAtCursor(clipText)) fireChange();
                     }
                 }
             }
+            break;
+        case 0x5A:    // Ctrl+Z：撤销
+            if (ctrl && !input_.readOnly) undo();
+            break;
+        case 0x59:    // Ctrl+Y：重做
+            if (ctrl && !input_.readOnly) redo();
             break;
         case 0x09: return false;    // Tab 交宿主处理（焦点遍历体系后续另行建立）：不吞，不重置光标
         default: return false;      // 未命中的键位（F 键/其余 Ctrl 组合/ESC）不吞，沿祖先链传播
@@ -595,25 +608,82 @@ void Input::deleteAfterCursor() {
     text_.erase(cursorPos_, pos - cursorPos_);
     selectionStart_ = cursorPos_;
 }
-void Input::moveCursorLeft() {
-    if (cursorPos_ == 0) return;
+
+// ── 编辑历史（Ctrl+Z/Y）──
+void Input::pushUndo(bool coalesceTyping) {
+    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (coalesceTyping && lastTypeMs_ != 0 && nowMs - lastTypeMs_ < 500 && !undoStack_.empty()) {
+        lastTypeMs_ = nowMs;
+        return;    // 并入上一个输入单元
+    }
+    undoStack_.push_back(text_);
+    undoCursor_.push_back(cursorPos_);
+    if (undoStack_.size() > kMaxUndoSteps_) {
+        undoStack_.erase(undoStack_.begin());
+        undoCursor_.erase(undoCursor_.begin());
+    }
+    redoStack_.clear();
+    redoCursor_.clear();
+    lastTypeMs_ = coalesceTyping ? nowMs : 0;
+}
+
+void Input::undo() {
+    if (undoStack_.empty()) return;
+    lastTypeMs_ = 0;
+    redoStack_.push_back(std::move(text_));
+    redoCursor_.push_back(cursorPos_);
+    text_ = std::move(undoStack_.back());
+    cursorPos_ = std::min(undoCursor_.back(), text_.size());
+    undoStack_.pop_back();
+    undoCursor_.pop_back();
+    selectionStart_ = cursorPos_;
+    textResult_.reset();
+    maskedResult_.reset();
+    markDirty();
+    fireChange();
+}
+
+void Input::redo() {
+    if (redoStack_.empty()) return;
+    lastTypeMs_ = 0;
+    undoStack_.push_back(std::move(text_));
+    undoCursor_.push_back(cursorPos_);
+    text_ = std::move(redoStack_.back());
+    cursorPos_ = std::min(redoCursor_.back(), text_.size());
+    redoStack_.pop_back();
+    redoCursor_.pop_back();
+    selectionStart_ = cursorPos_;
+    textResult_.reset();
+    maskedResult_.reset();
+    markDirty();
+    fireChange();
+}
+void Input::moveCursorLeft(bool extend) {
+    if (cursorPos_ == 0) {
+        if (!extend) selectionStart_ = 0;
+        return;
+    }
     cursorPos_--;
     while (cursorPos_ > 0 && (text_[cursorPos_] & 0xC0) == 0x80) cursorPos_--;
-    selectionStart_ = cursorPos_;    // 键盘导航即折叠（Shift 扩展选区另行建立）
+    if (!extend) selectionStart_ = cursorPos_;    // 无 Shift 折叠；Shift 保留锚点
 }
-void Input::moveCursorRight() {
-    if (cursorPos_ >= text_.size()) return;
+void Input::moveCursorRight(bool extend) {
+    if (cursorPos_ >= text_.size()) {
+        if (!extend) selectionStart_ = text_.size();
+        return;
+    }
     cursorPos_++;
     while (cursorPos_ < text_.size() && (text_[cursorPos_] & 0xC0) == 0x80) cursorPos_++;
-    selectionStart_ = cursorPos_;
+    if (!extend) selectionStart_ = cursorPos_;
 }
-void Input::cursorToHome() {
+void Input::cursorToHome(bool extend) {
     cursorPos_ = 0;
-    selectionStart_ = cursorPos_;
+    if (!extend) selectionStart_ = cursorPos_;
 }
-void Input::cursorToEnd() {
+void Input::cursorToEnd(bool extend) {
     cursorPos_ = text_.size();
-    selectionStart_ = cursorPos_;
+    if (!extend) selectionStart_ = cursorPos_;
 }
 
 /** @brief 边界序（= 光标前码点数）按源文本码点序换算字节偏移；
@@ -708,6 +778,7 @@ void Input::applyImeText(const std::string &text, std::size_t selectionStart, st
         clean = clean.substr(0, utf8PrefixBytes(clean, static_cast<std::size_t>(input_.maxLength)));
     }
 
+    if (textChanged) pushUndo(true);    // IME 组合更新合并为一个撤销单元
     text_ = std::move(clean);
     cursorPos_ = clampToUtf8Boundary(text_, std::min(selectionEnd, text_.size()));
     selectionStart_ = clampToUtf8Boundary(text_, std::min(selectionStart, text_.size()));

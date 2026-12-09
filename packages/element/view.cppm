@@ -33,6 +33,8 @@ export struct PointerArgs {
     float gy = 0.0f;
     float dx = 0.0f;    // pan 族专用：相对按下点的累计位移（PanBegin=0）；其余事件恒 0
     float dy = 0.0f;
+    std::int32_t pointerId = 0;    // 0=鼠标，1+=触摸/笔（原始指针槽位载荷）
+    std::uint8_t button = 0;       // 鼠标按钮: 0 无, 1 左, 2 右, 3 中
 };
 
 /**
@@ -146,7 +148,11 @@ export struct ViewEventHandlers {
     std::function<bool(const PointerArgs &)> onClick;         ///< 点击, 返回 true=消费(阻止冒泡)
     std::function<bool(const PointerArgs &)> onLongPress;     ///< 长按
     std::function<bool(const PointerArgs &)> onHoverEnter;    ///< 鼠标进入
+    std::function<bool(const PointerArgs &)> onHoverMove;     ///< 悬停移动（原始坐标观察面）
     std::function<bool(const PointerArgs &)> onHoverLeave;    ///< 鼠标离开
+    std::function<bool(const PointerArgs &)> onPointerDown;   ///< 原始指针按下（含 pointerId/button）
+    std::function<bool(const PointerArgs &)> onPointerMove;   ///< 原始指针移动（含 pointerId/button）
+    std::function<bool(const PointerArgs &)> onPointerUp;     ///< 原始指针抬起（含 pointerId/button）
     std::function<bool(const PointerArgs &)> onContextMenu;   ///< 右键上下文菜单 (返回 true=消费，阻止冒泡)
     std::function<bool(const PointerArgs &)> onPanBegin;      ///< 拖动开始（位移超 5px 阈值；dx/dy=0）
     std::function<bool(const PointerArgs &)> onPanMove;       ///< 拖动中（dx/dy=相对按下点累计位移；绑定即消费阻止上溯）
@@ -155,6 +161,7 @@ export struct ViewEventHandlers {
     std::function<bool(const PointerArgs &)> onWindowStateChange;  ///< 窗口状态翻转（x=0普通/1最大化/2最小化；根直投）
     std::function<bool(const PointerArgs &)> onBack;          ///< 系统返回（Android 侧滑/BACK 合成；根直投，返回 true=消费防系统默认行为）
     std::function<bool(const PointerArgs &)> onKeyDown;       ///< 键盘按下（x=keyCode / y=modifiers；焦点未消费沿祖先冒泡，根声明即全局快捷键）
+    std::function<bool(const PointerArgs &)> onKeyUp;         ///< 键盘抬起（载荷同 onKeyDown；路由同按下）
     std::function<void(const ChangeArgs &)> onChange;         ///< 值变更 (Input/Checkbox/Slider/...)
     std::function<void()> onClose;                            ///< Dialog 关闭
     std::function<void(const RowArgs &)> onRowClick;          ///< Table 行点击
@@ -183,7 +190,8 @@ export struct ViewEventHandlers {
      * @return true 表示事件已消费 (阻止冒泡)
      */
     bool dispatch(int code, float localX, float localY, float globalX = 0.0f, float globalY = 0.0f,
-                  float panDx = 0.0f, float panDy = 0.0f);
+                  float panDx = 0.0f, float panDy = 0.0f, std::int32_t pointerId = 0,
+                  std::uint8_t button = 0);
 };
 
 // ============================================================================
@@ -414,6 +422,7 @@ public:
 
     // ── EventTarget 接口实现 ──
     bool onEvent(const DispatchEvent &event) override;
+    bool isEnabled() const override;             // disabled 态：自身或祖先 disabled → false
     bool acceptsFocus() const override;
     bool hitTestNone() const override;           // pointerEvents: none → 整棵子树不命中
     bool hitTestSelfAllowed() const override;    // pointerEvents: auto（box-none 不命中自身）

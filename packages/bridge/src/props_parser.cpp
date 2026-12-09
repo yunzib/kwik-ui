@@ -243,6 +243,7 @@ ViewProps parseViewProps(PropsExtractor &ex) {
     if (ex.has("margin")) result.margin = parseEdgeInsets(ex.raw().getProperty("margin"));
     ex.get("visible", result.visible);
     ex.get("opacity", result.opacity);
+    ex.get("disabled", result.disabled);
     ex.get("transitionDuration", result.transitionDuration);
     // pointerEvents: "auto"(默认) / "none" / "box-none"（CSS 对应物）
     ex.getEnum("pointerEvents", result.pointerEvents,

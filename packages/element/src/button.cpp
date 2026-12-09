@@ -59,6 +59,7 @@ Size Button::onMeasure(Constraints constraints) {
 // Button::onEvent — 状态机驱动
 // ============================================================================
 bool Button::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
     switch (event.type) {
     case DispatchEvent::Type::HoverEnter:
         state_ = ButtonState::Hovered;
