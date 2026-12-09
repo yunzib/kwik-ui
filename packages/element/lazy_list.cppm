@@ -77,7 +77,9 @@ public:
 
     /// 重建数据源（items/itemBuilder 变更 → 全量重出窗）
     void setDataSource(std::unique_ptr<LazyListSource> src);
-    LazyListSource *dataSource() const { return source_.get(); }    // E1 身份 diff 读当前源身份
+    /// Native Source / 自定义 LazyListSource 共享持有（注册表保活数据）
+    void setSharedDataSource(std::shared_ptr<const LazyListSource> src);
+    const LazyListSource *dataSource() const { return source_.get(); }    // E1 身份 diff 读当前源身份
     void setHeader(std::unique_ptr<View> h) { header_ = std::move(h); }
     void setFooter(std::unique_ptr<View> f) { footer_ = std::move(f); }
     /// 取走 header/footer 所有权（reconcile 先解绑旧根再重建用）
@@ -114,7 +116,7 @@ protected:
 private:
     ScrollViewProps sp_;
     LazyListProps lp_;
-    std::unique_ptr<LazyListSource> source_;    // 数据源（bridge 实现，经抽象接口调用）
+    std::shared_ptr<const LazyListSource> source_;    // 数据源（JS 数组/Native/自定义，只读共享）
     std::unique_ptr<View> header_;              // 固定首节点（不在 children，滚动区外）
     std::unique_ptr<View> footer_;              // 固定尾节点
     Size headerMeasured_;                       // header 实测尺寸（onMeasure 缓存）

@@ -13,6 +13,7 @@ import kwik.bridge.props_parser;
 import kwik.engine.js_value;
 import kwik.element.lazy_list; // LazyList + LazyListSource
 import kwik.element.lazy_list_source; 
+import kwik.core.data_source;    // SourceRegistry — Native Source 钩子签名
 
 import std;
 // ============================================================================
@@ -184,3 +185,16 @@ export using LazyListSourceFactory = std::function<std::unique_ptr<LazyListSourc
 export void registerLazyListSourceFactory(LazyListSourceFactory f);
 /// 读取当前创建器（未注册时返回空 std::function）
 export const LazyListSourceFactory &lazyListSourceFactory();
+
+// Native Source → LazyList 适配器工厂（ValueSource 根数组 + itemBuilder）。
+// 同样用钩子避免 element_parser ↔ host_lazy_list_source 成环。
+export using ValueLazyListSourceFactory = std::function<std::shared_ptr<LazyListSource>(
+    SourceRegistry *, const std::string &, JSContext *, JSValue, LazyList *)>;
+export void registerValueLazyListSourceFactory(ValueLazyListSourceFactory f);
+export const ValueLazyListSourceFactory &valueLazyListSourceFactory();
+
+// 自定义 LazyListSource 的命名包装工厂（attach 失效 → refreshItems）。
+export using NamedLazyListSourceFactory = std::function<std::shared_ptr<LazyListSource>(
+    SourceRegistry *, const std::string &, LazyList *)>;
+export void registerNamedLazyListSourceFactory(NamedLazyListSourceFactory f);
+export const NamedLazyListSourceFactory &namedLazyListSourceFactory();

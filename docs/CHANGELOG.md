@@ -1,5 +1,22 @@
 # 更新日志
 
+# 0.6.15 — 2026-12-09
+### 新增（四通道数据面）
+- **Native Source**：`rt.series()/table()/value()` 返回 move-only Writer，宿主
+  采集线程直接写；`SourceRegistry` 按名字合并 UI 失效，View 只持 const 读面。
+- **SeriesBuffer/TableBuffer/ValueBuffer**：读写分离（无 friend）；环形系列、
+  列+行文本、任意 `DataValue` 树三类快速路径/通用路径。
+- **ValueSource**：对象/数组/字符串/数值/布尔通用树；`DataValue` 深拷贝，
+  `ValueWriter::set/update`；JS `getSourceSnapshot(name)` 返回递归冻结快照。
+- **自定义源**：任意 `DataSource` 注册；`CustomSource::commit()` + `notifySource()`；
+  `findAs<T>()` 只读访问；可多继承 `TableDataSource`/`LazyListSource`/`ChartDataSource`
+  被内置组件直接渲染。
+- **组件 source 绑定**：`Table({source})`（TableSource/自定义/ValueSource 对象行）、
+  `LazyList({source,itemBuilder})`（ValueSource 根数组/自定义列表源）、
+  `Chart({source})`（SeriesSource/ChartDataSource/ValueSource 数值数组）。
+- **HMR 生命周期**：`clearAttachments()` 保留数据源，旧树适配器 detach，新树按
+  source 名字重挂；运行时 teardown 才 `clear()`。
+
 # 0.6.14 — 2026-12-09
 ### 新增（输入闭环）
 - **`disabled`**：事件/焦点/键盘激活统一拦截，祖先禁用级联子树；渲染按

@@ -32,7 +32,10 @@ import kwik.core.log;
 import kwik.render.texture_manager;
 import kwik.element.image;
 import kwik.bridge.binding_registry;
+import kwik.bridge.host_state;
+import kwik.bridge.host_prop;
 import kwik.engine.channel;
+import kwik.core.task_queue;
 import kwik.render.text.types;
 import kwik.render.text.pipeline;
 import kwik.animation.engine;
@@ -129,6 +132,8 @@ void KwikRuntime::teardown() {
     renderThread_.stop(true);
     // ② 按契约顺序释放 JS/树绑定服务
     teardownJsBoundRuntime();
+    // 树/适配器已随 teardown 摘除；最终释放本运行时数据源
+    sources_.clear();
     Channel::shutdown(jsCtx_.getPtr());
     // ③ 纹理销毁：只清本树域并摘除域键（① 已停本树渲染线程，直接销毁
     //    无在飞帧风险）。原 destroyAll 遍历全部域——多树下会静默销毁他树
@@ -138,6 +143,93 @@ void KwikRuntime::teardown() {
     // 注：CoreTimer 全局不清场（多树防误杀，防线为组件析构 clear）；
     //     stopAll 仅 Application 进程退出时调用一次
 }
+
+// ============================================================================
+// 宿主数据直写 — HostState / C++ setProp
+// ============================================================================
+
+bool KwikRuntime::StateHandle::valid() const {
+    return rt_ && HostStateRegistry::has(rt_->jsContext().getPtr(), name_);
+}
+
+bool KwikRuntime::StateHandle::setNumber(std::string_view key, double value) {
+    if (!rt_) return false;
+    auto apply = [rt = rt_, name = name_, key = std::string(key), value]() {
+        HostStateRegistry::setNumber(rt->jsContext().getPtr(), name, key, value);
+    };
+    if (auto *q = rt_->taskQueue(); q && !q->isMainThread()) {
+        q->post(std::move(apply));
+        return true;
+    }
+    apply();
+    return true;
+}
+
+bool KwikRuntime::StateHandle::setBool(std::string_view key, bool value) {
+    if (!rt_) return false;
+    auto apply = [rt = rt_, name = name_, key = std::string(key), value]() {
+        HostStateRegistry::setBool(rt->jsContext().getPtr(), name, key, value);
+    };
+    if (auto *q = rt_->taskQueue(); q && !q->isMainThread()) {
+        q->post(std::move(apply));
+        return true;
+    }
+    apply();
+    return true;
+}
+
+bool KwikRuntime::StateHandle::setString(std::string_view key, std::string value) {
+    if (!rt_) return false;
+    auto apply = [rt = rt_, name = name_, key = std::string(key), value = std::move(value)]() {
+        HostStateRegistry::setString(rt->jsContext().getPtr(), name, key, value);
+    };
+    if (auto *q = rt_->taskQueue(); q && !q->isMainThread()) {
+        q->post(std::move(apply));
+        return true;
+    }
+    apply();
+    return true;
+}
+
+bool KwikRuntime::setPropNumber(const char *id, const char *prop, double value) {
+    if (!id || !prop) return false;
+    std::string sid = id, sprop = prop;
+    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), value]() {
+        return HostProp::setNumber(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), value);
+    };
+    if (taskQueue_ && !taskQueue_->isMainThread()) {
+        taskQueue_->post([apply = std::move(apply)]() { apply(); });
+        return true;
+    }
+    return apply();
+}
+
+bool KwikRuntime::setPropBool(const char *id, const char *prop, bool value) {
+    if (!id || !prop) return false;
+    std::string sid = id, sprop = prop;
+    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), value]() {
+        return HostProp::setBool(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), value);
+    };
+    if (taskQueue_ && !taskQueue_->isMainThread()) {
+        taskQueue_->post([apply = std::move(apply)]() { apply(); });
+        return true;
+    }
+    return apply();
+}
+
+bool KwikRuntime::setPropString(const char *id, const char *prop, const char *value) {
+    if (!id || !prop || !value) return false;
+    std::string sid = id, sprop = prop, sval = value;
+    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), sval = std::move(sval)]() {
+        return HostProp::setString(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), sval.c_str());
+    };
+    if (taskQueue_ && !taskQueue_->isMainThread()) {
+        taskQueue_->post([apply = std::move(apply)]() { apply(); });
+        return true;
+    }
+    return apply();
+}
+
 
 // ============================================================================
 // teardownJsBoundRuntime — 按契约顺序释放绑定 JS/树 的运行时服务
@@ -172,6 +264,10 @@ void KwikRuntime::teardownJsBoundRuntime() {
     // （reconcile 路径逐节点显式 unbind 自洽，但 HMR 整树 reset 与退出
     // 不走 reconcile——残留条目在 State 地址复用时 notify 直写已释放内存）
     bindingRegistry_.clear();
+    HostStateRegistry::clear(jsCtx_.getPtr());    // 宿主 State 句柄随本树注销
+    // 旧树的 Source 适配器即将析构；先摘回调（数据源本身跨 HMR 保留）
+    sources_.clearAttachments();
+    setRegisteredSourceRegistry(nullptr);
     setRegisteredWindow(nullptr);    // JS 视口查询面同步离场（窗口归属本运行时）
     setRegisteredFrameStats(nullptr);    // JS 帧统计出口同步离场
     setRegisteredClipboard(nullptr);    // JS 剪贴板出口同步离场
@@ -242,9 +338,13 @@ bool KwikRuntime::init() {
         needsRedraw_ = true;
         return true;
     };
-    // ⑤a 窗口查询面提前接线：JS 模块顶层（evalFile/字节码初始化）即可使用
-    // getWindowSize/getViewport 与窗口命令面——窗口对象在 createRuntime 前
-    // 已创建，无依赖；其余注册（绑定表/帧统计/剪贴板）保持在求值后
+    // ⑤a 窗口/数据源查询面提前接线：JS 模块顶层（evalFile/字节码初始化）
+    // 即可使用 getWindowSize/getViewport 与 getSourceSnapshot
+    sources_.setDispatch([this](std::function<void()> task) {
+        if (taskQueue_) taskQueue_->post(std::move(task));
+        else task();
+    });
+    setRegisteredSourceRegistry(&sources_);
     setRegisteredWindow(&window_);
 
     if (config_.enableHotReload) {
@@ -272,6 +372,7 @@ bool KwikRuntime::init() {
     setRegisteredWindow(&window_);    // JS 视口查询面（getWindowSize/getViewport）
     setRegisteredFrameStats(&renderThread_);    // JS 帧统计出口（frameStats）
     setRegisteredClipboard(clipSvc_.get());    // JS 剪贴板出口（setClipboardText，树服务槽适配器）
+    setRegisteredSourceRegistry(&sources_);    // Native Source（HMR 后仍保留数据）
 
     // ⑥ 解析 View 树
     tree_ = ElementParser::parse(jsCtx_.getPtr(), jsCtx_.getRootView());
@@ -770,6 +871,13 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
         [this](std::function<void()> task) { if (taskQueue_) taskQueue_->post(std::move(task)); },
         taskQueue_);
 
+    // 数据源查询面提前接线：新 JS 模块顶层即可读 getSourceSnapshot
+    sources_.setDispatch([this](std::function<void()> task) {
+        if (taskQueue_) taskQueue_->post(std::move(task));
+        else task();
+    });
+    setRegisteredSourceRegistry(&sources_);
+
     // 重新注册 kwikui C 模块（新 context）。失败点改渲染错误页降级
     // 存活（此前 return：tree_ 已在 reload 前销毁，tick 空转画面冻结）
     auto hmrDegrade = [&](const std::string &title, const std::string &detail) {
@@ -796,6 +904,7 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
     setRegisteredWindow(&window_);    // 幂等重挂（JS 视口查询面）
     setRegisteredFrameStats(&renderThread_);    // 幂等重挂（JS 帧统计出口）
     setRegisteredClipboard(clipSvc_.get());    // 幂等重挂（JS 剪贴板出口）
+    setRegisteredSourceRegistry(&sources_);    // 幂等重挂（Native Source）
 
     // 解析 View 树（旧树已销毁，用 parse 而非 reconcile）
     tree_ = ElementParser::parse(jsCtx_.getPtr(), jsCtx_.getRootView());

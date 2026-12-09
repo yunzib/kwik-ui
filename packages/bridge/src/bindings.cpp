@@ -2,6 +2,7 @@ module;
 // 注意：此处的 ui_exports[] 必须与 <kwik/kwikui_exports.h> 保持同步
 // 修改导出名时需同时更新两处
 #include "quickjs.h"
+#include "state_data.h"
 // memcpy/strcmp 族 std 模块不导出（using 声明不可导出），文本 string.h 提供全局名（无 C++ 包装，与 std 模块无冲突）
 #include <string.h>
 
@@ -42,6 +43,10 @@ import kwik.bridge.expansion;
 import kwik.platform.window;        // PlatformWindow（getWindowSize/getViewport 查询面）
 import kwik.render.render_thread;   // RenderThread（frameStats 帧统计出口）
 import kwik.bridge.binding_registry;    // getRegisteredWindow/getRegisteredFrameStats/getRegisteredClipboard（运行期静态钩）
+import kwik.bridge.host_state;          // HostStateRegistry（registerState / C++ 直写生命周期）
+import kwik.core.data_source;           // SourceRegistry / DataValue（Native Source 快照）
+import kwik.bridge.value_bridge;        // dataValueToJS / freezeJSValue
+import kwik.bridge.host_lazy_list_source;    // createValueLazyListSource（工厂强链）
 
 import std;
 
@@ -50,18 +55,6 @@ import std;
 // ---------- 内部静态数据 ----------
 static JSClassID state_class_id = 0;
 static JSClassID channel_class_id = 0;
-
-// ---------- State 内部数据结构 ----------
-struct StateData {
-    JSValue data = JS_UNDEFINED;    // 持有的真实 JS 对象
-    JSValue handler = JS_UNDEFINED; // 嵌套 Proxy handler（持 State 引用）
-    std::unordered_map<JSObject *, JSValue> nestedProxies;    // 原始对象 → 缓存 Proxy
-    JSClassID plainObjectClassId = 0;    // 普通对象类 ID（只包 JSON 形对象/数组）
-
-    StateData() = default;
-    StateData(const StateData &) = delete;
-    StateData &operator=(const StateData &) = delete;
-};
 
 // ---------- Channel 内部数据结构 ----------
 struct ChannelData {
@@ -375,6 +368,7 @@ static void state_finalizer(JSRuntime *rt, JSValue val) {
     Log::debug("State finalizer called");
     StateData *sd = static_cast<StateData *>(JS_GetOpaque(val, state_class_id));
     if (sd) {
+        HostStateRegistry::unregisterState(sd);    // 宿主句柄随 State 回收失效
         if (!JS_IsUndefined(sd->data)) JS_FreeValueRT(rt, sd->data);
         if (!JS_IsUndefined(sd->handler)) JS_FreeValueRT(rt, sd->handler);
         for (auto &entry : sd->nestedProxies) JS_FreeValueRT(rt, entry.second);
@@ -840,7 +834,8 @@ static JSValue js_revealText(JSContext *ctx, JSValueConst this_val, int argc, JS
     return JS_NewBool(ctx, false);
 }
 
-static JSValue js_state_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv) {
+// 创建 State 实例（State 构造函数 / HostState 共用）
+static JSValue createStateObject(JSContext *ctx, JSValueConst initial) {
     Log::info("Creating State instance");
     StateData *sd = new (std::nothrow) StateData();
     if (!sd) return JS_EXCEPTION;
@@ -856,17 +851,15 @@ static JSValue js_state_constructor(JSContext *ctx, JSValueConst new_target, int
     plain = JS_UNDEFINED;
 
     // 初始化内部 JS 对象
-    if (argc > 0 && JS_IsObject(argv[0])) {
-        sd->data = JS_DupValue(ctx, argv[0]);    // 复制引用，构造函数持有一个独立引用
+    if (JS_IsObject(initial)) {
+        sd->data = JS_DupValue(ctx, initial);    // 复制引用，StateData 持有一个独立引用
     } else {
         sd->data = JS_NewObject(ctx);
     }
 
-    // 获取原型（支持继承）
-    proto = JS_GetPropertyStr(ctx, new_target, "prototype");
+    // 原型来自 class proto（register_state_class 已设置；支持 State 继承）
+    proto = JS_GetClassProto(ctx, state_class_id);
     if (JS_IsException(proto)) goto fail;
-    Log::info("State prototype obtained");
-    // 创建类实例
     obj = JS_NewObjectProtoClass(ctx, proto, state_class_id);
     if (JS_IsException(obj)) goto fail;
     JS_FreeValue(ctx, proto);    // ← 释放 proto 引用
@@ -888,6 +881,42 @@ fail:
     JS_FreeValue(ctx, obj);
     delete sd;
     return JS_EXCEPTION;
+}
+
+static JSValue js_state_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv) {
+    (void)new_target;
+    return createStateObject(ctx, (argc > 0) ? argv[0] : JS_UNDEFINED);
+}
+
+/**
+ * @brief HostState(name, initial) — 创建即绑定宿主状态
+ *
+ * 与 new State(...) 的区别只有构造时登记名字：宿主拿到 StateHandle 后可
+ * 直接写顶层标量，不需要 state.expose() 第二步。C++ 写入先于创建时进
+ * pending latest，构造时自动回填。
+ */
+static JSValue js_host_state_ctor(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "HostState: requires name");
+    const char *name = JS_ToCString(ctx, argv[0]);
+    if (!name || !*name) {
+        if (name) JS_FreeCString(ctx, name);
+        return JS_ThrowTypeError(ctx, "HostState: invalid name");
+    }
+    JSValue initial = (argc > 1 && JS_IsObject(argv[1])) ? argv[1] : JS_UNDEFINED;
+    JSValue state = createStateObject(ctx, initial);
+    if (JS_IsException(state)) {
+        JS_FreeCString(ctx, name);
+        return state;
+    }
+    StateData *sd = static_cast<StateData *>(JS_GetOpaque2(ctx, state, state_class_id));
+    bool ok = sd && HostStateRegistry::registerState(ctx, name, sd, JS_VALUE_GET_PTR(state));
+    JS_FreeCString(ctx, name);
+    if (!ok) {
+        JS_FreeValue(ctx, state);
+        return JS_ThrowTypeError(ctx, "HostState: registration failed");
+    }
+    return state;
 }
 
 /**
@@ -1970,6 +1999,91 @@ static JSValue js_getClipboardText(JSContext *ctx, JSValueConst this_val, int ar
     return JS_NewStringLen(ctx, text.data(), text.size());
 }
 
+// ── Native Source 只读快照（getSourceSnapshot）──
+// 内置 Series/Table/Value 返回结构对象；CustomSource 仅在 snapshotJson()
+// 返回合法 JSON 时可见。快照为深拷贝并冻结，JS 修改不回写宿主源。
+static JSValue js_getSourceSnapshot(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1 || !JS_IsString(argv[0])) return JS_NULL;
+    const char *rawName = JS_ToCString(ctx, argv[0]);
+    if (!rawName) return JS_NULL;
+    std::string name(rawName);
+    JS_FreeCString(ctx, rawName);
+
+    auto *registry = getRegisteredSourceRegistry();
+    auto source = registry ? registry->find(name) : nullptr;
+    if (!source) return JS_NULL;
+
+    if (auto series = std::dynamic_pointer_cast<const SeriesSource>(source)) {
+        auto snapshot = series->snapshot();
+        JSValue object = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, object, "name", JS_NewStringLen(ctx, name.data(), name.size()));
+        JS_SetPropertyStr(ctx, object, "kind", JS_NewString(ctx, "series"));
+        JS_SetPropertyStr(ctx, object, "revision",
+                          JS_NewInt64(ctx, static_cast<std::int64_t>(snapshot.revision)));
+        JSValue values = JS_NewArray(ctx);
+        for (std::size_t i = 0; i < snapshot.values.size(); ++i)
+            JS_SetPropertyUint32(ctx, values, static_cast<std::uint32_t>(i),
+                                 JS_NewFloat64(ctx, snapshot.values[i]));
+        JS_FreezeObject(ctx, values);
+        JS_SetPropertyStr(ctx, object, "values", values);
+        JS_FreezeObject(ctx, object);
+        return object;
+    }
+
+    if (auto table = std::dynamic_pointer_cast<const TableSource>(source)) {
+        auto snapshot = table->snapshot();
+        JSValue object = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, object, "name", JS_NewStringLen(ctx, name.data(), name.size()));
+        JS_SetPropertyStr(ctx, object, "kind", JS_NewString(ctx, "table"));
+        JS_SetPropertyStr(ctx, object, "revision",
+                          JS_NewInt64(ctx, static_cast<std::int64_t>(snapshot.revision)));
+        JSValue columns = JS_NewArray(ctx);
+        for (std::size_t c = 0; c < snapshot.columns.size(); ++c) {
+            const auto &column = snapshot.columns[c];
+            JS_SetPropertyUint32(ctx, columns, static_cast<std::uint32_t>(c),
+                                 JS_NewStringLen(ctx, column.data(), column.size()));
+        }
+        JS_FreezeObject(ctx, columns);
+        JS_SetPropertyStr(ctx, object, "columns", columns);
+
+        JSValue rows = JS_NewArray(ctx);
+        for (std::size_t r = 0; r < snapshot.rows.size(); ++r) {
+            JSValue row = JS_NewArray(ctx);
+            for (std::size_t c = 0; c < snapshot.rows[r].size(); ++c) {
+                const auto &cell = snapshot.rows[r][c];
+                JS_SetPropertyUint32(ctx, row, static_cast<std::uint32_t>(c),
+                                     JS_NewStringLen(ctx, cell.data(), cell.size()));
+            }
+            JS_FreezeObject(ctx, row);
+            JS_SetPropertyUint32(ctx, rows, static_cast<std::uint32_t>(r), row);
+        }
+        JS_FreezeObject(ctx, rows);
+        JS_SetPropertyStr(ctx, object, "rows", rows);
+        JS_FreezeObject(ctx, object);
+        return object;
+    }
+
+    if (auto value = std::dynamic_pointer_cast<const ValueSource>(source))
+        return dataValueToJS(ctx, value->snapshot());
+
+    if (auto custom = std::dynamic_pointer_cast<const CustomSource>(source)) {
+        auto json = custom->snapshotJson();
+        if (json.empty()) return JS_NULL;
+        JSValue parsed = JS_ParseJSON(ctx, json.data(), json.size(), "<source>");
+        if (JS_IsException(parsed)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));    // 清除待处理异常，坏 JSON fail-soft
+            JS_FreeValue(ctx, parsed);
+            Log::warn("getSourceSnapshot: source '{}' snapshotJson 不是合法 JSON", name);
+            return JS_NULL;
+        }
+        freezeJSValue(ctx, parsed);
+        JS_FreezeObject(ctx, parsed);
+        return parsed;
+    }
+    return JS_NULL;
+}
+
 // ── 帧统计出口（性能打点：EMA 帧毫秒/帧数/掉帧/键入→渲染提交延迟）──
 // 统计源由 KwikRuntime::init 挂上（teardown 清）；未挂（headless/极早期）
 // 返回 undefined，调用方自行回退。
@@ -1992,6 +2106,15 @@ bool register_kwikui_module(QuickJSContext &qctx) {
     // 无人 import kwik.bridge.js_lazy_list_source → 其对象文件不进静态库链接）
     registerLazyListSourceFactory(
         [](JSContext *c, JSValue items, JSValue builder) { return createJsLazyListSource(c, items, builder); });
+
+    // Native ValueSource → LazyList 适配器工厂（根数组 + JS itemBuilder）
+    registerValueLazyListSourceFactory(
+        [](SourceRegistry *registry, const std::string &name, JSContext *c, JSValue builder, LazyList *list) {
+            return createValueLazyListSource(registry, name, c, builder, list);
+        });
+    registerNamedLazyListSourceFactory([](SourceRegistry *registry, const std::string &name, LazyList *list) {
+        return createNamedLazyListSource(registry, name, list);
+    });
 
     // G2D 插件式注册显式调用 (内置组件, 显式引用制造强链接, 避免静态库丢弃;
     // 必须在 JS_NewCModule 之前, 使 ElementRegistry 含 G2D → 扩展导出循环把它加入 kwikui 导出)
@@ -2063,6 +2186,7 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JS_CFUNC_DEF("getViewport", 0, js_getViewport),
         JS_CFUNC_DEF("getSafeArea", 0, js_getSafeArea),
         JS_CFUNC_DEF("frameStats", 0, js_frameStats),
+        JS_CFUNC_DEF("getSourceSnapshot", 1, js_getSourceSnapshot),
         JS_CFUNC_DEF("setClipboardText", 1, js_setClipboardText),
         JS_CFUNC_DEF("getClipboardText", 0, js_getClipboardText),
         JS_CFUNC_DEF("focus", 1, js_focus),
@@ -2086,6 +2210,11 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JSValue state_ctor = register_state_class(ctx, JS_UNDEFINED, 0, nullptr);
         if (JS_IsException(state_ctor)) return -1;
         JS_SetModuleExport(ctx, m, "State", state_ctor);    // 此时 state_ctor 的引用被模块接管, ref - 1
+
+        // 2b. HostState 构造函数（创建即绑定宿主状态）
+        JSValue host_ctor = JS_NewCFunction2(ctx, js_host_state_ctor, "HostState", 2, JS_CFUNC_constructor, 0);
+        if (JS_IsException(host_ctor)) return -1;
+        JS_SetModuleExport(ctx, m, "HostState", host_ctor);
 
         // 3. 导出 Channel 类
         // JSValue channel_ctor = register_channel_class(ctx, JS_UNDEFINED, 0, nullptr);
@@ -2123,6 +2252,7 @@ bool register_kwikui_module(QuickJSContext &qctx) {
     // 声明所有导出的名称（顺序与数量无关）
     JS_AddModuleExportList(ctx, m, ui_exports, std::size(ui_exports));
     JS_AddModuleExport(ctx, m, "State");
+    JS_AddModuleExport(ctx, m, "HostState");
     // JS_AddModuleExport(ctx, m, "Channel");
     JS_AddModuleExport(ctx, m, "channel");    // 导出 channel 单例对象， 原有预留Channel类接口后续可废弃
     // theme 已在 ui_exports[] 声明，勿重复 AddModuleExport：0.18 对重复导出名

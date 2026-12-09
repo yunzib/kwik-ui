@@ -64,6 +64,19 @@ export struct ChartSeries {
 };
 
 /**
+ * @brief 宿主图表数据源只读接口
+ *
+ * Chart source 适配器（bridge）把 SeriesSource/ValueSource/自定义源转成
+ * ChartSeries；Chart 只以 revision 判断是否需要重取，不依赖具体数据模型。
+ */
+export class ChartDataSource {
+public:
+	virtual ~ChartDataSource() = default;
+	virtual std::uint64_t revision() const = 0;
+	virtual std::vector<ChartSeries> readSeries() const = 0;
+};
+
+/**
  * @brief 饼图/环形图专用属性 — ChartProps.pie 子结构（子结构模式）
  *
  * JS 嵌套用法：Chart({ type:"pie", pie:{ innerRatio:0.55, startAngle:-90 } })
@@ -391,6 +404,14 @@ public:
 	/** @brief 便捷数据更新入口（语义同 animateOnData：身份一致走 morph，否则重放入场） */
 	void setSeries(std::vector<ChartSeries> series);
 
+	/** @brief 绑定宿主数据源（source prop；空 = 解绑，回到 JS series） */
+	void setDataSource(std::shared_ptr<const ChartDataSource> dataSource);
+	/** @brief 数据源源更新回调（UI 线程；revision 变化才重取） */
+	void refreshDataSource();
+
+	/** @brief 当前宿主数据源（bridge 适配器生命周期检查用） */
+	const ChartDataSource *dataSource() const { return dataSource_.get(); }
+
 	/**
 	 * @brief 事件处理 — HoverMove/HoverLeave 更新悬停态，Tap 命中图例开关/数据点
 	 *
@@ -434,6 +455,10 @@ private:
 	ChartProps displayProps_;                            // 渲染快照（构造时 = cp_）
 	bool morphing_ = false;                              // morph 进行中
 	std::vector<std::vector<float>> morphFrom_;          // 各系列 morph 起点（旧数据，按索引对齐）
+
+	// ── Native Source 数据源（source prop；JS series 不再参与）──
+	std::shared_ptr<const ChartDataSource> dataSource_;
+	std::uint64_t dataSourceRevision_ = 0;
 
 	// ── 交互状态（onDraw 缓存，onEvent 消费）──
 	std::optional<ChartHit> hover_;          // 当前悬停命中（nullopt=无）

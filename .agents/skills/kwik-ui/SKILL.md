@@ -397,6 +397,23 @@ compatibility: opencode
 ### 非绑定属性回退
 - `handled=false` → renCb → setRenderNeeded → 主循环 rebuildTree
 
+## Native Source（四通道数据面）
+
+- 宿主数据不镜像进 JS State；`Channel` 只做命令/事件。
+- `rt.series(name, cap)` / `rt.table(name)` / `rt.value(name)` 返回 move-only Writer；
+  任意线程写，`SourceRegistry` 按名字合并 UI 失效。
+- 注册表只暴露 const 读面：`find/findSeries/findTable/findValue/findAs<T>` 均返回
+  `shared_ptr<const T>`；写方法只在 Writer 持有的 Buffer 上（无 friend）。
+- `ValueSource` 是任意 `DataValue` 树；`getSourceSnapshot(name)` 返回深拷贝冻结快照。
+- 组件 `source` prop：
+  - Table：`TableDataSource` / `TableSource` / ValueSource 根数组（对象行）
+  - LazyList：自定义 `LazyListSource` / ValueSource 根数组 + JS `itemBuilder`
+  - Chart：`ChartDataSource` / `SeriesSource` / ValueSource 数值数组
+- 自定义 C++ 数据：派生 `CustomSource`（`commit()` 后调 `rt.notifySource(name)`），
+  需要内置组件时多继承对应 Source 接口；`findAs<T>` 读。
+- HMR：`sources_.clearAttachments()` 保留数据；运行时 teardown 才 `sources_.clear()`。
+- 详见 [9. 数据面](../../../docs/9.%20数据面.md)。
+
 ## 组件模式
 ### Children 作为功能面板
 - onMeasure 只计活跃 child；onLayout 只布局活跃 child（其余空 frame）；

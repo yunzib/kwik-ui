@@ -24,6 +24,7 @@ target_sources(kwik_core
             binding.cppm
             input_session.cppm
             ring_geom.cppm
+            data_source.cppm
     PRIVATE
         src/log.cpp
         src/scheduler.cpp

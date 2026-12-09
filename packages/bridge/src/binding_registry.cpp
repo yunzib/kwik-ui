@@ -65,6 +65,13 @@ void setRegisteredClipboard(void *svc) { s_registeredClipboard = svc; }
 
 void *getRegisteredClipboard() { return s_registeredClipboard; }
 
+// ── 运行期数据源注册表钩（Native Source 的桥面入口；运行时持有所有权）──
+static SourceRegistry *s_registeredSourceRegistry = nullptr;
+
+void setRegisteredSourceRegistry(SourceRegistry *registry) { s_registeredSourceRegistry = registry; }
+
+SourceRegistry *getRegisteredSourceRegistry() { return s_registeredSourceRegistry; }
+
 // ═══════════════════════════════════════════════════════════════════════════
 // jsValueToTypedProp — JSValue → TypedProp 按类型转换
 //
@@ -250,5 +257,12 @@ bool BindingRegistry::notify(void *statePtr, const std::string &key, JSContext *
 
 bool lastBindingNotifyDataOnly() {
     return s_activeRegistry ? s_activeRegistry->lastNotifyDataOnly() : false;
+}
+
+bool BindingRegistry::hasBinding(View *view, std::string_view propName) const {
+    for (const auto &entry : bindings_) {
+        if (entry.second.view == view && entry.second.propName == propName) return true;
+    }
+    return false;
 }
 

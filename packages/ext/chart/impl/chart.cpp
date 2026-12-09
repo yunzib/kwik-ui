@@ -37,6 +37,7 @@ Chart::Chart(ViewProps vp, ChartProps cp) : View(std::move(vp)), cp_(std::move(c
 }
 
 Chart::~Chart() {
+	dataSource_.reset();    // 先解绑 Native Source（适配器析构时 detach 回调）
 	if (animTimerId_ != 0) {
 		CoreTimer::clear(animTimerId_);
 		animTimerId_ = 0;
@@ -117,6 +118,28 @@ void Chart::setSeries(std::vector<ChartSeries> series) {
 	ChartProps next = cp_;
 	next.series = std::move(series);
 	applyChartProps(next);        // 统一走 morph/snap/重放语义（style 自拷贝幂等）
+}
+
+// ============================================================================
+// setDataSource — 绑定宿主数据源（source prop）
+//
+// 绑定即读当前值；之后由适配器在 UI 线程调 refreshDataSource。空指针 =
+// 解绑，后续 JS series 重新成为数据源（reconcile 移除 source 时恢复）。
+// ============================================================================
+void Chart::setDataSource(std::shared_ptr<const ChartDataSource> dataSource) {
+	dataSource_ = std::move(dataSource);
+	dataSourceRevision_ = 0;
+	if (!dataSource_) return;
+	dataSourceRevision_ = dataSource_->revision();
+	setSeries(dataSource_->readSeries());
+}
+
+void Chart::refreshDataSource() {
+	if (!dataSource_) return;
+	const auto revision = dataSource_->revision();
+	if (revision == dataSourceRevision_) return;
+	dataSourceRevision_ = revision;
+	setSeries(dataSource_->readSeries());
 }
 
 // ============================================================================

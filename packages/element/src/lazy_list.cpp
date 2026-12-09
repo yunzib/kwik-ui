@@ -82,6 +82,11 @@ void LazyList::setDataSource(std::unique_ptr<LazyListSource> src) {
     rebuildAll();
 }
 
+void LazyList::setSharedDataSource(std::shared_ptr<const LazyListSource> src) {
+    source_ = std::move(src);
+    rebuildAll();
+}
+
 void LazyList::applyScrollProps(const ScrollViewProps &sp) {
     sp_ = sp;
     requestLayout();

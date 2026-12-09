@@ -875,12 +875,12 @@ class StubListSource : public LazyListSource {
 public:
     int items = 5;
     int itemCount() const override { return items; }
-    std::unique_ptr<View> buildItem(int) override {
+    std::unique_ptr<View> buildItem(int) const override {
         auto v = std::make_unique<View>();
         v->props.height = 20.0f;    // 每行实测高 20（可变模式写 sizes_）
         return v;
     }
-    void discardItem(int, View *) override {}
+    void discardItem(int, View *) const override {}
 };
 
 static void test_lazy_list_sizes_growth() {
@@ -1128,14 +1128,14 @@ class DrawCountSource : public LazyListSource {
 public:
     int *counter = nullptr;
     int itemCount() const override { return 100; }
-    std::unique_ptr<View> buildItem(int) override {
+    std::unique_ptr<View> buildItem(int) const override {
         auto v = std::make_unique<DrawCountRow>();
         v->counter = counter;
         v->props.height = 20.0f;
         v->props.background = Color{0, 128, 0, 255};    // 行背景：直绘命令标记
         return v;
     }
-    void discardItem(int, View *) override {}
+    void discardItem(int, View *) const override {}
 };
 
 static void test_lazy_list_wheel_scroll_draws() {

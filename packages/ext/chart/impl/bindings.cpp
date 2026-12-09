@@ -13,6 +13,8 @@ import kwik.core.color_parser;        // parseColor（本地颜色转换，jsCol
 import kwik.core.log;                 // Log — 点位回调异常上报
 import kwik.engine.js_value;          // JSValueRef
 import kwik.element.typed_prop;       // TypedPropMap
+import kwik.core.data_source;         // SourceRegistry / SeriesSource / ValueSource
+import kwik.bridge.binding_registry;  // getRegisteredSourceRegistry
 
 import std;
 
@@ -240,6 +242,91 @@ static void chartAttachHandlers(View &view, const JSValueRef &props) {
 }
 
 // ═══════════════════════════════════════════════════════════
+// Native Source 适配 — source prop → ChartDataSource
+//
+// 优先序列：
+//   1. 源实现 ChartDataSource（自定义图表数据）
+//   2. SeriesSource（数值环快速路径）
+//   3. ValueSource 根数组 / { values:[...] }
+// 源更新经 Registry attach 回调刷新；revision 用本地 generation，源替换/移除
+// 也能触发重取。
+// ═══════════════════════════════════════════════════════════
+static std::string chartSourceName(PropsExtractor &ex) {
+	if (!ex.has("source")) return {};
+	auto value = ex.raw().getProperty("source");
+	return value.isString() ? value.toString() : std::string{};
+}
+
+class NamedChartSource final : public ChartDataSource {
+public:
+	NamedChartSource(SourceRegistry *registry, std::string name, Chart *chart) :
+	    registry_(registry), name_(std::move(name)), chart_(chart) {
+		if (registry_) token_ = registry_->attach(name_, [this]() { onSourceChanged(); });
+	}
+
+	~NamedChartSource() override {
+		if (registry_ && token_) registry_->detach(token_);
+	}
+
+	std::uint64_t revision() const override { return generation_.load(std::memory_order_acquire); }
+
+	std::vector<ChartSeries> readSeries() const override {
+		if (!registry_) return {};
+		auto source = registry_->find(name_);
+		source_ = std::move(source);
+		if (!source_) return {};
+
+		if (auto custom = std::dynamic_pointer_cast<const ChartDataSource>(source_))
+			return custom->readSeries();
+
+		ChartSeries series;
+		series.label = name_;
+		if (auto seriesSource = std::dynamic_pointer_cast<const SeriesSource>(source_)) {
+			for (float value : seriesSource->snapshot().values) series.data.push_back(value);
+			return {std::move(series)};
+		}
+
+		if (auto valueSource = std::dynamic_pointer_cast<const ValueSource>(source_)) {
+			auto snapshot = valueSource->snapshot();
+			const DataValue::Array *items = nullptr;
+			if (snapshot.isArray()) items = &snapshot.items();
+			else if (snapshot.isObject()) {
+				if (auto values = snapshot.find("values"); values && values->isArray()) items = &values->items();
+			}
+			if (items) {
+				for (const auto &item : *items) {
+					if (item.isNumber()) series.data.push_back(static_cast<float>(item.asNumber()));
+					else if (item.isInt()) series.data.push_back(static_cast<float>(item.asInt()));
+				}
+			}
+			return {std::move(series)};
+		}
+		return {};
+	}
+
+private:
+	void onSourceChanged() {
+		generation_.fetch_add(1, std::memory_order_release);
+		if (chart_) chart_->refreshDataSource();
+	}
+
+	SourceRegistry *registry_ = nullptr;
+	std::string name_;
+	Chart *chart_ = nullptr;
+	std::uint64_t token_ = 0;
+	std::atomic<std::uint64_t> generation_{0};
+	mutable std::shared_ptr<const DataSource> source_;
+};
+
+static void bindChartSource(Chart &chart, const std::string &name) {
+	if (name.empty()) {
+		chart.setDataSource(nullptr);
+		return;
+	}
+	chart.setDataSource(std::make_shared<NamedChartSource>(getRegisteredSourceRegistry(), name, &chart));
+}
+
+// ═══════════════════════════════════════════════════════════
 // 创建器 (creator) — 复用 parseViewProps + parseChartProps + applyBindings
 // ═══════════════════════════════════════════════════════════
 static std::unique_ptr<View> createChart(const JSValueRef &pv) {
@@ -247,6 +334,9 @@ static std::unique_ptr<View> createChart(const JSValueRef &pv) {
 	PropsExtractor ex(pv, &meta);
 	auto v = std::make_unique<Chart>(parseViewProps(ex), parseChartProps(ex));
 	v->propMeta = std::move(meta);
+	if (ex.has("source") && ex.has("series"))
+		Log::warn("Chart: source 与 series 同时存在，按 source 单写者语义忽略 series");
+	bindChartSource(*v, chartSourceName(ex));
 	applyBindings(v.get(), pv);    // State 双向绑定
 	return v;
 }
@@ -255,7 +345,9 @@ static std::unique_ptr<View> createChart(const JSValueRef &pv) {
 // reconcile 专有属性重解析 (reconcileProps 钩子；series 变更重播入场动画)
 // ═══════════════════════════════════════════════════════════
 static void reconcileChart(View *view, PropsExtractor &ex) {
-	static_cast<Chart *>(view)->applyChartProps(parseChartProps(ex));
+	auto *chart = static_cast<Chart *>(view);
+	chart->applyChartProps(parseChartProps(ex));
+	bindChartSource(*chart, chartSourceName(ex));
 	// 钩子在核心 resolveThemeDefaults 之后执行：applyChartProps 重置了
 	// styleParsed_ 基线，须补一次解析（重建 styleResolved_；幂等）
 	view->resolveThemeDefaults();

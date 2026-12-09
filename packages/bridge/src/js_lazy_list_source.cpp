@@ -55,7 +55,7 @@ void unbindTree(BindingRegistry *reg, View *v) {
 
 }    // namespace
 
-std::unique_ptr<View> JsLazyListSource::buildItem(int index) {
+std::unique_ptr<View> JsLazyListSource::buildItem(int index) const {
     // 非法输入 → 空行占位（保证窗口索引对齐）
     if (JS_IsUndefined(items_) || JS_IsNull(items_) || !js_value_is_array(ctx_, items_)) { return std::make_unique<View>(); }
     if (JS_IsUndefined(builder_) || JS_IsNull(builder_) || !JS_IsFunction(ctx_, builder_)) {
@@ -84,7 +84,7 @@ std::unique_ptr<View> JsLazyListSource::buildItem(int index) {
     return v;
 }
 
-void JsLazyListSource::discardItem(int index, View *item) {
+void JsLazyListSource::discardItem(int index, View *item) const {
     // 防 State 悬空：解绑整棵 item 子树后再由 LazyList 销毁
     unbindTree(getRegisteredRegistry(), item);
 }

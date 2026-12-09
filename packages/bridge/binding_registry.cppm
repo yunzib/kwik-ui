@@ -7,6 +7,7 @@ export module kwik.bridge.binding_registry;
 import kwik.element.view;
 import kwik.element.typed_prop;
 import kwik.core.types;
+import kwik.core.data_source;
 import std;
 
 /**
@@ -63,6 +64,9 @@ public:
      * 调用方可以只保留脏区重绘。
      */
     bool lastNotifyDataOnly() const { return lastNotifyDataOnly_; }
+
+    /** @brief 指定 (View, prop) 是否已有 State 绑定（setProp 冲突检查用） */
+    bool hasBinding(View *view, std::string_view propName) const;
 
     /**
      * @brief 清空所有注册（rebuildTree 开头调用）
@@ -153,6 +157,15 @@ export void *getRegisteredFrameStats();
  */
 export void setRegisteredClipboard(void *svc);
 export void *getRegisteredClipboard();
+
+/**
+ * @brief 运行期数据源注册表钩 — Table/LazyList/Chart/JS 快照的 Native Source 来源
+ *
+ * KwikRuntime::init 时挂本运行时的 SourceRegistry，teardown/HMR 时摘除
+ * （树重建后重新挂同一实例，数据源跨 HMR 保留）。桥面不持有所有权。
+ */
+export void setRegisteredSourceRegistry(SourceRegistry *registry);
+export SourceRegistry *getRegisteredSourceRegistry();
 
 // ============================================================================
 // 工具函数 — JSValue → TypedProp 按类型转换

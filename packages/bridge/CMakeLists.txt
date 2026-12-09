@@ -12,6 +12,8 @@ target_sources(kwik_bridge
             prop_bus.cppm
             binding_registry.cppm
             bindings.cppm
+            host_state.cppm
+            host_prop.cppm
             theme_bridge.cppm
             event_adapter.cppm
             js_table_data_source.cppm
@@ -19,16 +21,22 @@ target_sources(kwik_bridge
             element_spec.cppm
             g2d.cppm
             expansion.cppm
+            value_bridge.cppm
+            host_source.cppm
+            host_lazy_list_source.cppm
     PRIVATE
         src/props_parser.cpp
         src/element_parser.cpp
         src/prop_bus.cpp
         src/binding_registry.cpp
         src/bindings.cpp
+        src/host_state.cpp
+        src/host_prop.cpp
         src/theme_bridge.cpp
         src/event_adapter.cpp
         src/js_table_data_source.cpp
         src/js_lazy_list_source.cpp
+        src/host_lazy_list_source.cpp
         src/element_spec.cpp
         src/g2d.cpp
         src/expansion.cpp

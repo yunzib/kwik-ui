@@ -445,7 +445,7 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
         if (auto h = dupHandler(ctx, props, "onRowClick")) {
             View *v = &view;
             view.handlers.onRowClick = [ctx, h, v](const RowArgs &a) {
-                auto *jsData = dynamic_cast<JsTableDataSource *>(static_cast<Table *>(v)->dataSource());
+                auto *jsData = dynamic_cast<const JsTableDataSource *>(static_cast<Table *>(v)->dataSource());
                 if (!jsData) return;
                 JSValue evt = JS_NewObject(ctx);
                 JS_SetPropertyStr(ctx, evt, "index", JS_NewInt32(ctx, a.index));
