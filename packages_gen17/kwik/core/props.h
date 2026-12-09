@@ -578,6 +578,7 @@ struct ScrollViewProps {
     Color scrollbarColor{180, 180, 180, 190};                 // 滑块颜色 (半透明灰)
     Color scrollbarTrackColor{0, 0, 0, 0};                    // 轨道颜色（透明=不画轨道）
     float scrollStep = 30.0f;                                 // 滚轮每格滚动像素（对齐 ListLayout kFactor=30 手感）
+    float reachEndThreshold = 32.0f;                          // onReachEnd 触发阈值 (px，距末尾)
 };
 
 /**

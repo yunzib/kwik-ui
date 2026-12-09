@@ -178,12 +178,12 @@ template <> struct PropsMembers<RadioGroupProps> {
 };
 
 template <> struct PropsMembers<ScrollViewProps> {
-    static constexpr std::size_t count = 6;
+    static constexpr std::size_t count = 7;
     template <typename F> static void each(F &&f, ScrollViewProps &p) {
-        f("direction", p.direction), f("showScrollbar", p.showScrollbar), f("scrollbarThickness", p.scrollbarThickness), f("scrollbarColor", p.scrollbarColor), f("scrollbarTrackColor", p.scrollbarTrackColor), f("scrollStep", p.scrollStep);
+        f("direction", p.direction), f("showScrollbar", p.showScrollbar), f("scrollbarThickness", p.scrollbarThickness), f("scrollbarColor", p.scrollbarColor), f("scrollbarTrackColor", p.scrollbarTrackColor), f("scrollStep", p.scrollStep), f("reachEndThreshold", p.reachEndThreshold);
     }
     template <typename F> static void each2(F &&f, const ScrollViewProps &a, const ScrollViewProps &b) {
-        f("direction", a.direction, b.direction), f("showScrollbar", a.showScrollbar, b.showScrollbar), f("scrollbarThickness", a.scrollbarThickness, b.scrollbarThickness), f("scrollbarColor", a.scrollbarColor, b.scrollbarColor), f("scrollbarTrackColor", a.scrollbarTrackColor, b.scrollbarTrackColor), f("scrollStep", a.scrollStep, b.scrollStep);
+        f("direction", a.direction, b.direction), f("showScrollbar", a.showScrollbar, b.showScrollbar), f("scrollbarThickness", a.scrollbarThickness, b.scrollbarThickness), f("scrollbarColor", a.scrollbarColor, b.scrollbarColor), f("scrollbarTrackColor", a.scrollbarTrackColor, b.scrollbarTrackColor), f("scrollStep", a.scrollStep, b.scrollStep), f("reachEndThreshold", a.reachEndThreshold, b.reachEndThreshold);
     }
 };
 

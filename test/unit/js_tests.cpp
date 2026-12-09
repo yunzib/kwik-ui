@@ -1621,6 +1621,54 @@ static void test_safe_area_surface() {
     teardown_callbacks();
 }
 
+// ── 行为锁: onScroll/onReachEnd JS 槽（滚动观察面）──
+// 声明即绑定；载荷 {x,y,contentWidth,contentHeight,viewportWidth,viewportHeight}
+// （逻辑像素）；同位置去重，进入末尾阈值通报一次、离阈后重新武装。
+static void test_scroll_events_js_surface() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    CHECK(eval_module("scroll_cb.mjs",
+                      "globalThis.__s = '';\n"
+                      "globalThis.__ends = 0;\n"
+                      "globalThis.__onScroll = (e) => { globalThis.__s = e.x + ',' + e.y + ',' + e.contentHeight + ',' + e.viewportHeight; };\n"
+                      "globalThis.__onEnd = () => { globalThis.__ends = globalThis.__ends + 1; };\n"
+                      "export default null;\n"));
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "onScroll", JS_GetPropertyStr(c, global, "__onScroll"));
+    JS_SetPropertyStr(c, props, "onReachEnd", JS_GetPropertyStr(c, global, "__onEnd"));
+    JS_SetPropertyStr(c, props, "showScrollbar", JS_FALSE);
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "ScrollView"));
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    JSValueRef ref(c, node);
+    auto v = ElementParser::parseNode(ref);
+    JS_FreeValue(c, global);
+    CHECK(v && v->type() == ElementType::ScrollView);
+    CHECK(v->handlers.onScroll != nullptr);
+    CHECK(v->handlers.onReachEnd != nullptr);
+
+    auto child = std::make_unique<View>();
+    child->props.width = 100.0f;
+    child->props.height = 1000.0f;
+    v->addChild(std::move(child));
+    v->layout(Rect{0, 0, 200, 100});
+
+    v->setProperty("scrollY", "300");
+    CHECK(jsGlobalStr(c, "__s") == "0,300,1000,100");
+    v->setProperty("scrollY", "300");    // 同位置去重
+    CHECK(jsGlobalStr(c, "__s") == "0,300,1000,100");
+    v->setProperty("scrollY", "900");    // 触底一次
+    CHECK(jsGlobalStr(c, "__s") == "0,900,1000,100");
+    CHECK(jsGlobalStr(c, "__ends") == "1");
+    v->setProperty("scrollY", "0");      // 离阈重新武装
+    v->setProperty("scrollY", "900");
+    CHECK(jsGlobalStr(c, "__ends") == "2");
+
+    teardown_callbacks();
+}
+
 // ── 行为锁: FocusGained/Lost JS 槽（onFocus/onBlur）──
 // FocusManager 注入的焦点事件此前止步于 C++ 内部（TextView 焦点接线），
 // JS 声明 onFocus/onBlur 无槽可落。透传后：presetTarget 直投 → 无参回调，
@@ -2532,6 +2580,7 @@ int main() {
     test_incremental_ref_raw_wire();
     test_window_viewport_surface();
     test_safe_area_surface();
+    test_scroll_events_js_surface();
     test_textview_draw_ink_in_box();       // 置末段：真字体（加载后不再有文本度量类测试）
     test_reveal_text_scroll_lock();        // 置末段：真字体 + JS revealText 端到端
     test_dropdown_menu_width_autofit();    // 置末段：真字体 + Dropdown 菜单宽度自适应

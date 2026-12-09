@@ -101,6 +101,9 @@ public:
     bool setPropertyTyped(const char *name, const TypedProp &value) override;
     /// 滚动到指定数据行（行首对齐；clamp 到滚动范围）
     void scrollToIndex(int index);
+    /// 数据数组原地变更（push/splice/clear）后的显式刷新：按最新 count
+    /// 重置尺寸缓存并重开窗口（不换数据源；滚动偏移由 updateWindow clamp）
+    void refreshItems();
 
 protected:
     Size onMeasure(Constraints constraints) override;
@@ -121,6 +124,14 @@ private:
     Size contentSize_;                          // 内容总尺寸（估算，scroll clamp 用）
     std::vector<float> sizes_;                  // 可变模式实测长度缓存（-1=未实测→用估计值）
     int windowStart_ = 0;                       // 当前窗口首行索引（children.front() 对应该行）
+
+    // ── 滚动观察面（onScroll/onReachEnd）──
+    float notifX_ = 0.0f;                       // 上次通报的偏移（同位置不重复）
+    float notifY_ = 0.0f;
+    bool hasNotif_ = false;
+    bool reachEndArmed_ = true;                 // false = 已在末尾阈值内；离开后重新武装
+    void notifyScroll();                        // 位置通报（onScroll 每次变化 / onReachEnd 一次）
+    bool atScrollEnd() const;                   // 是否进入末尾阈值（无溢出恒 false）
 
     // ── 模式/几何 ──
     bool fixedMode() const {

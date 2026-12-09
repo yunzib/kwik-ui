@@ -474,8 +474,56 @@ bool ScrollView::flingScrollBy(float vx, float vy) {
 // 内部工具
 // ============================================================================
 
+/// @brief 是否已进入末尾阈值（无溢出内容恒 false——列表不足以滚动时不报"触底"）
+bool ScrollView::atScrollEnd() const {
+    Rect vp = viewport();
+    const float th = std::max(0.0f, sp_.reachEndThreshold);
+    const float maxX = std::max(0.0f, contentSize_.width - vp.width);
+    const float maxY = std::max(0.0f, contentSize_.height - vp.height);
+    return (canScrollY() && maxY > 0.5f && scrollOffset_.y >= maxY - th) ||
+           (canScrollX() && maxX > 0.5f && scrollOffset_.x >= maxX - th);
+}
+
+/**
+ * @brief 滚动位置通报（onScroll / onReachEnd）
+ *
+ * onScroll 每次偏移变化通报（同位置去重；惯性/回弹逐帧变化自然逐帧通报）。
+ * onReachEnd 在"进入末尾阈值"瞬间通报一次，离开阈值（回滚或内容增长）后
+ * 重新武装。布局期 clamp 引起的偏移变化不通报（避免在排版过程中回调 JS），
+ * clamp 只负责重新武装。
+ */
+void ScrollView::notifyScroll() {
+    if (!handlers.onScroll && !handlers.onReachEnd) return;
+    if (hasNotif_ && scrollOffset_.x == notifX_ && scrollOffset_.y == notifY_) return;    // 同位置不重复
+    notifX_ = scrollOffset_.x;
+    notifY_ = scrollOffset_.y;
+    hasNotif_ = true;
+
+    Rect vp = viewport();
+    ScrollArgs a;
+    a.offsetX = scrollOffset_.x;
+    a.offsetY = scrollOffset_.y;
+    a.contentWidth = contentSize_.width;
+    a.contentHeight = contentSize_.height;
+    a.viewportWidth = vp.width;
+    a.viewportHeight = vp.height;
+    a.atEnd = atScrollEnd();
+
+    if (handlers.onScroll) handlers.onScroll(a);
+    if (a.atEnd) {
+        if (reachEndArmed_) {
+            reachEndArmed_ = false;
+            if (handlers.onReachEnd) handlers.onReachEnd(a);
+        }
+    } else {
+        reachEndArmed_ = true;
+    }
+}
+
 /// @brief 约束滚动偏移不过界（实际收紧才标脏）
 void ScrollView::clampScroll() {
+    // 内容增长/回滚离开末尾 → 重新武装（进入阈值的那次通报机会恢复）
+    if (!atScrollEnd()) reachEndArmed_ = true;
     Rect vp = viewport();
     float maxX = std::max(0.0f, contentSize_.width - vp.width);
     float maxY = std::max(0.0f, contentSize_.height - vp.height);
@@ -497,6 +545,7 @@ void ScrollView::setScroll(float x, float y) {
     scrollOffset_.y = y;
     clampScroll();
     markAllDirty();    // ③态底图擦除 frame 后，干净子孙需一并重录，否则内容白屏（对齐 view.cpp:69-72）
+    notifyScroll();
 }
 
 /**
@@ -568,6 +617,7 @@ void ScrollView::setScrollRaw(float x, float y) {
     scrollOffset_.x = x;
     scrollOffset_.y = y;
     markAllDirty();
+    notifyScroll();    // 拖拽/惯性/回弹逐帧写回：观察面同步
 }
 
 /// @brief 内容拖拽释放收尾：越界→spring 回弹；速度达阈值→fling 惯性（逐轴

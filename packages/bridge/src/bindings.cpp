@@ -19,6 +19,7 @@ import kwik.engine.vm_callbacks;
 import kwik.element.view;       // View
 import kwik.element.textview;   // TextView（findText/highlightAll/clearHighlight 命令面）
 import kwik.element.scroll_view;    // ScrollView（revealText → ensureVisible 滚动定位）
+import kwik.element.lazy_list;      // LazyList（refreshItems 显式刷新）
 import kwik.element.element_type;   // ElementType（祖先链滚动容器判定）
 import kwik.event;              // FocusManager（focus/blur 导出统一通路）
 import kwik.element.clipboard_service;    // ClipboardService（setClipboardText 出口）
@@ -568,8 +569,32 @@ static JSValue js_focus(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     return JS_UNDEFINED;
 }
 
-static JSValue js_blur(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    FocusManager &fm = FocusManager::current();
+// refreshItems(id)：LazyList 数据数组原地变更（push/splice/clear）后的显式
+// 刷新入口——不换数据源，按最新 count 重开行窗（配合 onReachEnd 做加载更多）
+static JSValue js_refresh_items(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 1 || !JS_IsString(argv[0])) {
+        Log::warn("refreshItems: 需要组件 id 参数——忽略");
+        return JS_UNDEFINED;
+    }
+    const char *id = JS_ToCString(ctx, argv[0]);
+    if (!id) return JS_UNDEFINED;
+    QuickJSContext *qctx = static_cast<QuickJSContext *>(JS_GetContextOpaque(ctx));
+    if (!qctx) {
+        JS_FreeCString(ctx, id);
+        return JS_UNDEFINED;
+    }
+    View *root = static_cast<View *>(qctx->getUserPointer());
+    View *target = root ? root->findById(id) : nullptr;
+    if (target && target->type() == ElementType::LazyList) {
+        static_cast<LazyList *>(target)->refreshItems();
+    } else {
+        Log::warn("refreshItems: id='{}' 不是 LazyList——跳过", id);
+    }
+    JS_FreeCString(ctx, id);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_blur(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {    FocusManager &fm = FocusManager::current();
     if (argc < 1 || JS_IsUndefined(argv[0]) || !JS_IsString(argv[0])) {
         fm.applyBlur();    // 无参失焦当前焦点
         return JS_UNDEFINED;
@@ -1990,6 +2015,7 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JS_CFUNC_DEF("frameStats", 0, js_frameStats),
         JS_CFUNC_DEF("setClipboardText", 1, js_setClipboardText),
         JS_CFUNC_DEF("focus", 1, js_focus),
+        JS_CFUNC_DEF("refreshItems", 1, js_refresh_items),
         JS_CFUNC_DEF("blur", 1, js_blur),
         JS_CFUNC_DEF("findText", 3, js_findText),
         JS_CFUNC_DEF("findPrev", 3, js_findPrev),

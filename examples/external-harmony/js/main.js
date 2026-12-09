@@ -2,7 +2,7 @@
 // 输入发送 + 系统返回（侧滑/BACK → WindowBack → 根 onBack 返回上一级）。
 // 尺寸口径：逻辑像素 dp（物理 ÷ density），宽度按 getWindowSize 自适应。
 // 图标：内联 SVG（随 JS 字节码进包，零外部资产）。
-import { Root, View, Text, Flex, ScrollView, Input, Button, Image, State, getWindowSize, getSafeArea, setProp } from 'kwikui';
+import { Root, View, Text, Flex, ScrollView, LazyList, Input, Button, Image, State, getWindowSize, getSafeArea, setProp, refreshItems } from 'kwikui';
 
 // ── 微信配色 ──
 const C = {
@@ -269,6 +269,7 @@ const MePage = () => ScrollView({ direction: "vertical", flexGrow: 1, background
             Cell(I.moments, "#4A90E2", "朋友圈", () => openSub("朋友圈")),
             Cell(I.card, "#FF6F61", "卡包", null),
             Cell(I.smile, "#FFB300", "表情", null),
+            Cell(I.search, "#00A6A6", "滚动加载演示", () => openSub("滚动加载演示")),
         ]),
         View({ height: 8 }),
         CellGroup([Cell(I.gear, "#7A7E83", "设置", null)]),
@@ -373,9 +374,54 @@ const SubPage = (title) => Flex({ direction: "column", heightPct: 1.0, backgroun
     ]),
 ]);
 
+// ── 滚动加载演示（LazyList 虚拟化 + onScroll/onReachEnd）──
+// 触底追加 20 行（最多 100），数据数组原地 push → refreshItems 显式重开
+// 行窗；onScroll 把偏移/可滚范围写到顶部读数（setProp 即时更新，不建树）。
+const scrollRows = [];
+for (let i = 0; i < 20; i++) scrollRows.push({ id: i, label: "第 " + (i + 1) + " 行" });
+let scrollLoading = false;
+
+const loadMoreRows = () => {
+    if (scrollLoading || scrollRows.length >= 100) return;
+    scrollLoading = true;
+    const start = scrollRows.length;
+    for (let i = 0; i < 20 && start + i < 100; i++) {
+        scrollRows.push({ id: start + i, label: "第 " + (start + i + 1) + " 行" });
+    }
+    refreshItems("scroll-demo");
+    scrollLoading = false;
+};
+
+const ScrollDemoPage = () => Flex({ direction: "column", heightPct: 1.0, background: C.pageBg }, [
+    NavBar("滚动加载演示", { back: true }),
+    Text({ id: "scroll-info", text: "y = 0 / 0　共 20 行", fontSize: 12, color: C.sub, padding: [8, 16, 8, 16] }),
+    LazyList({
+        id: "scroll-demo", width: winW, flexGrow: 1,
+        itemHeight: 48, dividerHeight: 1, dividerColor: "#E5E5E5",
+        items: scrollRows,
+        itemBuilder: (item) => Flex({
+            direction: "row", width: winW, height: 48, alignItems: "center",
+            padding: [0, 16, 0, 16], background: C.card,
+        }, [
+            Text({ text: item.label, fontSize: 15, color: C.text, flexGrow: 1 }),
+            Text({ text: "›", fontSize: 18, color: C.sub2 }),
+        ]),
+        onScroll: (e) => {
+            setProp("scroll-info", "text",
+                "y = " + Math.round(e.y) + " / " + Math.round(e.contentHeight - e.viewportHeight) +
+                "　共 " + scrollRows.length + " 行");
+        },
+        onReachEnd: () => loadMoreRows(),
+    }),
+    View({ height: safeBottom }),
+]);
+
 // ── 根：分发根 LayerStack 直投 base 树根 → 本层 onBack 槽 ──
 export default () => {
     const chat = nav.chatId ? chatById(nav.chatId) : null;
-    const page = chat ? ChatPage(chat) : nav.sub ? SubPage(nav.sub) : MainTabs();
+    const page = chat ? ChatPage(chat)
+        : nav.sub === "滚动加载演示" ? ScrollDemoPage()
+        : nav.sub ? SubPage(nav.sub)
+        : MainTabs();
     return Root({ background: C.pageBg, onBack: goBack }, [page]);
 };

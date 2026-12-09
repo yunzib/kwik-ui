@@ -25,9 +25,32 @@ C++ View（ref/[State](../2.%20State.md)/事件全部可用）。
     "dividerHeight": "number",                     // 行分割线厚度 px (默认 0=不画)
     "dividerColor": "#rrggbb",                     // 分割线颜色 (默认 透明)
     "header": "View",                              // 列表头部固定内容 (一个 View, 不随滚动)
-    "footer": "View"                               // 列表尾部固定内容 (一个 View, 不随滚动)
+    "footer": "View",                              // 列表尾部固定内容 (一个 View, 不随滚动)
+    "reachEndThreshold": "number"                  // onReachEnd 触发阈值 px (默认 32)
 }
 ```
+
+## 滚动事件与增量刷新
+
+```js
+import { LazyList, refreshItems } from 'kwikui';
+
+LazyList({
+    id: "rows", items: rows, itemBuilder: (item, i) => Row(item),
+    onScroll: (e) => {},      // 载荷同 ScrollView：{x,y,content*,viewport*}（逻辑像素）
+    onReachEnd: (e) => {      // 触底一次（回滚/内容增长后重新武装）
+        rows.push(...);       // 数据数组原地变更
+        refreshItems("rows"); // 显式刷新：按最新 count 重开行窗（不换数据源）
+    },
+})
+```
+
+- `onReachEnd` 在进入末尾阈值（距可滚末端 `reachEndThreshold` px）瞬间通报一次；
+  内容不足以滚动时不触发。要"贴底加载"后再滚一次即可再次触发。
+- `refreshItems(id)`：`items` 数组原地 `push/splice/clear` 后调用，按最新
+  `length` 重置尺寸缓存并重开行窗；滚动偏移由内部 clamp 收口。
+- reconcile 路径（State 触发重建）本身会重跑窗口，原地变更同样可见；显式
+  刷新用于**没有重建**的命令式路径（onReachEnd 回调里直接 push 的场景）。
 
 ## 双模式（互斥）
 

@@ -1,5 +1,19 @@
 # 更新日志
 
+# 0.6.10 — 2026-12-09
+### 新增（滚动观察面）
+- **`onScroll`**：ScrollView/LazyList 偏移变化即通报，载荷
+  `{x,y,contentWidth,contentHeight,viewportWidth,viewportHeight}`（逻辑像素），
+  同位置去重；拖拽/惯性/回弹/滚轮/滚动条/`setProp("scrollY")`/`ensureVisible`
+  全通路覆盖。
+- **`onReachEnd` + `reachEndThreshold`**（默认 32px）：进入末尾阈值瞬间通报
+  一次，回滚离开或内容增长后重新武装；内容不足以滚动时不触发。
+- **`refreshItems(id)`**：LazyList 数据数组原地 `push/splice/clear` 后的显式
+  刷新入口——按最新 count 重置尺寸缓存并重开行窗，不换数据源；滚动偏移由
+  内部 clamp 收口。
+- 行为锁：ScrollView 通报/去重/触底重武装/不足一屏不报；LazyList 增长后
+  `refreshItems` 窗口重开与再次触底；JS 载荷字段与槽绑定。
+
 # 0.6.9 — 2026-12-09
 ### 新增（鸿蒙系统输入法）
 - **IMEKit native 接入**：`PlatformWindowHarmony` 经

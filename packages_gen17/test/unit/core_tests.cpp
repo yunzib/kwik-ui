@@ -897,6 +897,87 @@ static void test_lazy_list_sizes_growth() {
     CHECK((int)list.children.size() == 8);    // 窗口扩到新 count，不崩不空洞
 }
 
+// ── 行为锁: ScrollView onScroll/onReachEnd 观察面 ──
+// 每次实际偏移变化通报（同位置去重）；进入末尾阈值（reachEndThreshold，
+// 默认 32px）瞬间一次，离开阈值后重新武装；内容不足以滚动时不报"触底"。
+static void test_scroll_view_events() {
+    ScrollView sv{ViewProps{}, ScrollViewProps{}};
+    auto child = std::make_unique<View>();
+    child->props.width = 100.0f;
+    child->props.height = 1000.0f;
+    sv.addChild(std::move(child));
+    sv.layout(Rect{0, 0, 200, 100});    // 视口高 100，内容 1000 → 可滚 900
+
+    int scrolls = 0, ends = 0;
+    ScrollArgs last{};
+    sv.handlers.onScroll = [&](const ScrollArgs &a) {
+        ++scrolls;
+        last = a;
+    };
+    sv.handlers.onReachEnd = [&](const ScrollArgs &) { ++ends; };
+
+    CHECK(sv.applyScroll(0.0f, -10.0f));    // 一格 300px（-dy × scrollStep）
+    CHECK(scrolls == 1);
+    CHECK(last.offsetY == 300.0f);
+    CHECK(last.contentHeight == 1000.0f);
+    CHECK(last.viewportHeight == 100.0f);
+    CHECK(last.atEnd == false);
+
+    sv.applyScroll(0.0f, -100.0f);    // 越过末尾 → clamp 900，进入阈值一次
+    CHECK(ends == 1);
+    CHECK(scrolls == 2);
+
+    sv.applyScroll(0.0f, -1.0f);    // 末尾原地再滚：偏移不变 → 去重不重复通报
+    CHECK(ends == 1);
+    CHECK(scrolls == 2);
+
+    sv.applyScroll(0.0f, 5.0f);     // 离开阈值 → 重新武装
+    sv.applyScroll(0.0f, -100.0f);  // 再次触底 → 第二次通报
+    CHECK(ends == 2);
+
+    // 内容不足以滚动：atEnd 恒 false，不报触底
+    ScrollView flat{ViewProps{}, ScrollViewProps{}};
+    auto small = std::make_unique<View>();
+    small->props.width = 50.0f;
+    small->props.height = 50.0f;
+    flat.addChild(std::move(small));
+    flat.layout(Rect{0, 0, 200, 100});
+    int flatEnds = 0;
+    flat.handlers.onReachEnd = [&](const ScrollArgs &) { ++flatEnds; };
+    flat.applyScroll(0.0f, -10.0f);
+    CHECK(flatEnds == 0);
+}
+
+// ── 行为锁: LazyList onReachEnd + refreshItems 显式刷新 ──
+// 数据数组原地 push 后 refreshItems 按最新 count 重开窗口；内容增长使
+// 当前偏移离开末尾阈值 → onReachEnd 重新武装，再次触底再报一次。
+static void test_lazy_list_reach_end_refresh() {
+    LazyListProps lp;
+    lp.itemHeight = 20.0f;    // 固定模式：行高/可滚范围可预测
+    LazyList list{ViewProps{}, ScrollViewProps{}, lp};
+    auto src = std::make_unique<StubListSource>();
+    StubListSource *raw = src.get();
+    raw->items = 20;
+    list.setDataSource(std::move(src));
+    list.layout(Rect{0, 0, 300, 200});    // 内容 400，视口 200 → 可滚 200
+
+    int scrolls = 0, ends = 0;
+    list.handlers.onScroll = [&](const ScrollArgs &) { ++scrolls; };
+    list.handlers.onReachEnd = [&](const ScrollArgs &) { ++ends; };
+
+    list.applyScroll(0.0f, -10.0f);    // +300 → clamp 200 → 触底一次
+    CHECK(ends == 1);
+    CHECK(scrolls == 1);
+
+    raw->items = 30;    // 原地增长（模拟 items.push，不经 reconcile）
+    list.refreshItems();
+    CHECK((int)list.children.size() > 0);
+    CHECK(static_cast<LazyListRow *>(list.children.front().get())->rowIndex() == 10);    // 偏移 200 → 首行 10
+
+    list.applyScroll(0.0f, -10.0f);    // 200+300 → clamp 400 → 第二次触底
+    CHECK(ends == 2);
+}
+
 // ── 行为锁: LazyList 滚轮滚动后行内子视图仍在发布清单（"滚动后只剩背景"）──
 // 行自身背景是直绘命令；行内 Text/子视图是子树引用。LazyList 用 drawForced
 // 烘焙行内容（bakesChildrenDraw 语义），若未声明该标志，稳态帧会走
@@ -4953,6 +5034,8 @@ int main() {
     test_b2c_string_enum_entries();
     test_lazy_list_sizes_growth();
     test_lazy_list_wheel_scroll_draws();
+    test_scroll_view_events();
+    test_lazy_list_reach_end_refresh();
     test_radiobutton_no_untoggle();
     test_input_control_chars_and_home_end();
     test_tap_caret_mapping();

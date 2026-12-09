@@ -151,6 +151,12 @@ private:
     float dragVelX_ = 0;             // 指针速度采样（EMA，px/s；正 = 指针右移/下移）
     float dragVelY_ = 0;
 
+    // ── 滚动观察面（onScroll/onReachEnd）──
+    float notifX_ = 0.0f;            // 上次通报的偏移（同位置不重复通报）
+    float notifY_ = 0.0f;
+    bool hasNotif_ = false;
+    bool reachEndArmed_ = true;      // false = 已在末尾阈值内；离开后重新武装
+
     /// @brief 是否保留垂直滚动条条带（direction != Horizontal）
     bool hasVBar() const { return sp_.showScrollbar && sp_.direction != ScrollDirection::Horizontal; }
     /// @brief 是否保留水平滚动条条带（direction != Vertical）
@@ -168,6 +174,10 @@ private:
     Constraints childConstraints(float availW, float availH) const;
     /// @brief 约束滚动偏移不过界
     void clampScroll();
+    /// @brief 滚动位置通报（onScroll 每次变化、onReachEnd 进入阈值一次）
+    void notifyScroll();
+    /// @brief 是否已进入末尾阈值（无溢出内容恒 false）
+    bool atScrollEnd() const;
     /// @brief 依据 contentSize_/viewport 计算滑块矩形（最小 24px）
     void updateThumbs();
     /// @brief 设置偏移 + clamp + markDirty（统一入口）

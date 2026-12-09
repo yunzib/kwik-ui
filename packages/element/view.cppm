@@ -103,6 +103,23 @@ export struct EnterArgs {
 };
 
 /**
+ * @brief 滚动事件参数 (onScroll / onReachEnd)
+ *
+ * 载荷为逻辑像素：offset = 当前滚动偏移（未滚动坐标系），content = 内容
+ * 总尺寸，viewport = 可视区尺寸。atEnd = 已进入末尾阈值（onReachEnd 同
+ * 载荷；进入阈值瞬间通报一次，离开后重新武装）。
+ */
+export struct ScrollArgs {
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float contentWidth = 0.0f;
+    float contentHeight = 0.0f;
+    float viewportWidth = 0.0f;
+    float viewportHeight = 0.0f;
+    bool atEnd = false;
+};
+
+/**
  * @brief 行内链接点击事件参数 (TextView onLinkClick)
  *
  * 命中规则：readOnly 点击 / 编辑态 Ctrl+点击 落在 link 非空的 run 上；
@@ -147,6 +164,8 @@ export struct ViewEventHandlers {
     std::function<void(const FocusArgs &)> onBlur;           ///< 失去焦点（同上；Enter 提交经统一失焦路由同源触发）
     std::function<void(const EnterArgs &)> onEnter;          ///< Enter 提交（e={value 引擎处理后值}；仅 '\n' 触发，onChange 之后 onBlur 之前）
     std::function<void(const LinkArgs &)> onLinkClick;       ///< TextView 行内链接（e={url}；readOnly 点击 / 编辑态 Ctrl+点击）
+    std::function<void(const ScrollArgs &)> onScroll;        ///< 滚动位置变化（ScrollView/LazyList；e={x,y,content*,viewport*}）
+    std::function<void(const ScrollArgs &)> onReachEnd;      ///< 滚动进入末尾阈值（进入瞬间一次，离开/内容增长后重新武装）
     std::function<void()> onMount;                            ///< 挂载后回调（树构建完成，仅本轮新建节点触发）
     std::function<void()> onUnmount;                          ///< 卸载前回调（reconcile 拆除、析构前；HMR 整树重建不触发）
     std::function<void(std::string)> onError;                 ///< 资源失败上报（Image：解码/装载/上传失败；参数为错误描述，与 error() 一致）

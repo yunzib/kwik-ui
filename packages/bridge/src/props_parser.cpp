@@ -890,6 +890,7 @@ ScrollViewProps parseScrollViewProps(PropsExtractor &ex) {
     ex.get("scrollbarColor", result.scrollbarColor);
     ex.get("scrollbarTrackColor", result.scrollbarTrackColor);
     ex.get("scrollStep", result.scrollStep);
+    ex.get("reachEndThreshold", result.reachEndThreshold);
     return result;
 }
 

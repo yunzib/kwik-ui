@@ -239,6 +239,55 @@ void LazyList::updateWindow() {
     const float maxScroll = std::max(0.0f, total - avail);
     (vert ? scrollOffset_.y : scrollOffset_.x) =
         std::clamp((vert ? scrollOffset_.y : scrollOffset_.x), 0.0f, maxScroll);
+    if (!atScrollEnd()) reachEndArmed_ = true;    // 内容增长/回滚离开末尾 → 重新武装
+}
+
+/// @brief 是否已进入末尾阈值（列表不足以滚动时不报"触底"）
+bool LazyList::atScrollEnd() const {
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+    const float vpW = std::max(0.0f, frame.width - props.padding.horizontal());
+    const float vpH = std::max(0.0f, frame.height - props.padding.vertical());
+    const float maxMain = vert ? std::max(0.0f, contentSize_.height - vpH)
+                               : std::max(0.0f, contentSize_.width - vpW);
+    if (maxMain <= 0.5f) return false;
+    const float th = std::max(0.0f, sp_.reachEndThreshold);
+    const float cur = vert ? scrollOffset_.y : scrollOffset_.x;
+    return cur >= maxMain - th;
+}
+
+/**
+ * @brief 滚动位置通报（onScroll / onReachEnd）
+ *
+ * 与 ScrollView 同口径：同位置去重；onReachEnd 进入阈值一次，离开/内容
+ * 增长后由 updateWindow 的 clamp 收口重新武装。
+ */
+void LazyList::notifyScroll() {
+    if (!handlers.onScroll && !handlers.onReachEnd) return;
+    if (hasNotif_ && scrollOffset_.x == notifX_ && scrollOffset_.y == notifY_) return;
+    notifX_ = scrollOffset_.x;
+    notifY_ = scrollOffset_.y;
+    hasNotif_ = true;
+
+    const float vpW = std::max(0.0f, frame.width - props.padding.horizontal());
+    const float vpH = std::max(0.0f, frame.height - props.padding.vertical());
+    ScrollArgs a;
+    a.offsetX = scrollOffset_.x;
+    a.offsetY = scrollOffset_.y;
+    a.contentWidth = contentSize_.width;
+    a.contentHeight = contentSize_.height;
+    a.viewportWidth = vpW;
+    a.viewportHeight = vpH;
+    a.atEnd = atScrollEnd();
+
+    if (handlers.onScroll) handlers.onScroll(a);
+    if (a.atEnd) {
+        if (reachEndArmed_) {
+            reachEndArmed_ = false;
+            if (handlers.onReachEnd) handlers.onReachEnd(a);
+        }
+    } else {
+        reachEndArmed_ = true;
+    }
 }
 
 void LazyList::discardRow(LazyListRow *row) {
@@ -398,6 +447,7 @@ bool LazyList::applyScroll(float dx, float dy) {
 
     updateWindow();    // 窗口 diff + 行布局 + clamp（步骤⑧收口 scrollOffset_）
     markDirty();
+    notifyScroll();
     // 完整消费判定必须在 updateWindow 之后：clamp 在其中收口，位移未被边界
     // 打折才算完整消费。提前判定会读到 clamp 前的值 → 到边界仍返回 true，
     // 嵌套滚动交祖先的语义对 LazyList 失效（对齐 ScrollView/ListLayout 判定口径）
@@ -419,6 +469,7 @@ Point LazyList::dragScrollBy(float dx, float dy) {
     updateWindow();    // 行窗口 diff + clamp 收口
     const float used = cur - before;
     if (used != 0.0f) markDirty();
+    if (used != 0.0f) notifyScroll();
     return vert ? Point{0.0f, used} : Point{used, 0.0f};
 }
 
@@ -432,9 +483,20 @@ bool LazyList::setPropertyTyped(const char *name, const TypedProp &value) {
         if (name[6] == 'X') scrollOffset_.x = *v; else scrollOffset_.y = *v;
         updateWindow();
         markDirty();
+        notifyScroll();
         return true;
     }
     return View::setPropertyTyped(name, value);
+}
+
+// ============================================================================
+// refreshItems — 数据数组原地变更后的显式刷新
+// ============================================================================
+void LazyList::refreshItems() {
+    // 不换数据源：按最新 count 重置 sizes_ 并重开窗口（锚定当前偏移，
+    // 由 updateWindow clamp）；JS push/splice/clear 后调用即可见增删。
+    rebuildAll();
+    notifyScroll();
 }
 
 // ============================================================================
@@ -447,4 +509,5 @@ void LazyList::scrollToIndex(int index) {
     if (vert) scrollOffset_.y = pos; else scrollOffset_.x = pos;
     updateWindow();
     markDirty();
+    notifyScroll();
 }

@@ -359,6 +359,26 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
         };
     }
 
+    // ── onScroll / onReachEnd (滚动观察面; ScrollView/LazyList) ──
+    // e={x,y,contentWidth,contentHeight,viewportWidth,viewportHeight}（逻辑像素）；
+    // onReachEnd 进入末尾阈值（reachEndThreshold，默认 32px）瞬间通报一次
+    auto bindScroll = [&](const char *name, std::function<void(const ScrollArgs &)> &slot) {
+        if (auto h = dupHandler(ctx, props, name)) {
+            slot = [ctx, h, name](const ScrollArgs &a) {
+                JSValue evt = JS_NewObject(ctx);
+                JS_SetPropertyStr(ctx, evt, "x", JS_NewFloat64(ctx, a.offsetX));
+                JS_SetPropertyStr(ctx, evt, "y", JS_NewFloat64(ctx, a.offsetY));
+                JS_SetPropertyStr(ctx, evt, "contentWidth", JS_NewFloat64(ctx, a.contentWidth));
+                JS_SetPropertyStr(ctx, evt, "contentHeight", JS_NewFloat64(ctx, a.contentHeight));
+                JS_SetPropertyStr(ctx, evt, "viewportWidth", JS_NewFloat64(ctx, a.viewportWidth));
+                JS_SetPropertyStr(ctx, evt, "viewportHeight", JS_NewFloat64(ctx, a.viewportHeight));
+                (void)callJs1(ctx, h, evt, name);
+            };
+        }
+    };
+    bindScroll("onScroll", view.handlers.onScroll);
+    bindScroll("onReachEnd", view.handlers.onReachEnd);
+
     // ── onLinkClick (TextView 行内链接, e={url}) ──
     // readOnly 点击 / 编辑态 Ctrl+点击 落在 link run 上触发（编辑态普通
     // 点击仍走光标定位——编辑优先）。url 为 run.link 原样回传

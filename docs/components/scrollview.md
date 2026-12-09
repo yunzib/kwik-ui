@@ -21,9 +21,32 @@ ScrollView = 不干预布局 + 裁剪视口 + 滚动 + 比例滚动条。
     "scrollbarThickness": "number",      // 滚动条粗细 px (默认 8)
     "scrollbarColor": "#rrggbb",         // 滑块颜色 (默认 半透明灰 #B4B4B4BE)
     "scrollbarTrackColor": "#rrggbb",    // 轨道颜色 (默认 透明=不画轨道)
-    "scrollStep": "number"               // 滚轮每格滚动像素 (默认 30)
+    "scrollStep": "number",              // 滚轮每格滚动像素 (默认 30)
+    "reachEndThreshold": "number"        // onReachEnd 触发阈值 px (默认 32)
 }
 ```
+
+## 滚动事件（观察面）
+
+```js
+ScrollView({
+    onScroll: (e) => {},      // 每次偏移变化（同位置去重）
+    onReachEnd: (e) => {},    // 进入末尾阈值瞬间一次；回滚/内容增长后重新武装
+    reachEndThreshold: 32,
+})
+```
+
+载荷（逻辑像素）：
+
+```js
+{ x, y, contentWidth, contentHeight, viewportWidth, viewportHeight }
+```
+
+- `x`/`y` 当前滚动偏移；`content*` 内容总尺寸；`viewport*` 可视区尺寸
+  （已扣 padding 与滚动条条带），`contentHeight - viewportHeight` 即可滚范围。
+- 拖拽、惯性、滚轮、滚动条、`setProp("scrollY")`/`ensureVisible` 均通报；
+  布局期 clamp（内容缩短）不通报，只重新武装触底判定。
+- 内容不足以滚动时不触发 `onReachEnd`；LazyList 同载荷、同语义。
 
 ## 滚动方向与测量约束
 
