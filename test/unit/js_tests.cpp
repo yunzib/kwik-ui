@@ -465,6 +465,98 @@ static void test_textview_state_update_reconcile() {
     teardown_callbacks();
 }
 
+// ── 行为锁: dataOnly 绑定 + typed setProp ──
+// ref(..., {dataOnly:true})：State 变更只直写绑定 View，不触发根 render；
+// 普通绑定仍走 reconcile。setPropNumber/Bool 直写原生属性，不产生 render。
+static void test_data_only_binding_and_typed_setprop() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    CHECK(eval_module("data_only.mjs",
+                      "import { Root, View, Text, State, ref, setPropNumber, setPropBool, getProp } from 'kwikui';\n"
+                      "const plc = new State({ width: 50, label: 'a', temp: 20 });\n"
+                      "globalThis.__build = () => Root(View({ id: 'root', width: 400, height: 300 }, [\n"
+                      "  View({ id: 'v', width: ref(plc, 'width', { dataOnly: true }), height: 10 }),\n"
+                      "  Text({ id: 't', text: ref(plc, 'label', { dataOnly: true }) }),\n"
+                      "  View({ id: 'normal', width: ref(plc, 'temp'), height: 10 }),\n"
+                      "]));\n"
+                      "globalThis.__setWidth = () => { plc.width = 120; };\n"
+                      "globalThis.__setLabel = () => { plc.label = 'b'; };\n"
+                      "globalThis.__setTemp = () => { plc.temp = 30; };\n"
+                      "globalThis.__update = () => { plc.update({ width: 140, label: 'c' }); };\n"
+                      "globalThis.__typed = () => { setPropNumber('v', 'width', 99);\n"
+                      "  setPropBool('normal', 'disabled', true);\n"
+                      "  globalThis.__disabled = getProp('normal', 'disabled'); };\n"
+                      "export default null;\n"));
+
+    auto callGlobal = [&](const char *name) {
+        JSValue global = JS_GetGlobalObject(c);
+        JSValue fn = JS_GetPropertyStr(c, global, name);
+        JS_FreeValue(c, global);
+        JSValue ret = JS_Call(c, fn, JS_UNDEFINED, 0, nullptr);
+        JS_FreeValue(c, fn);
+        CHECK(!JS_IsException(ret));
+        JS_FreeValue(c, ret);
+    };
+
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue build = JS_GetPropertyStr(c, global, "__build");
+    JS_FreeValue(c, global);
+    JSValue d = JS_Call(c, build, JS_UNDEFINED, 0, nullptr);
+    JS_FreeValue(c, build);
+    CHECK(!JS_IsException(d));
+    JSValueRef held(c, d);
+    auto root = ElementParser::parseNode(held);
+    CHECK(root != nullptr);
+    g_ctx->setUserPointer(root.get());    // typed setProp/getProp 经 userPointer→findById 找目标
+    View *v = root->findById("v");
+    View *normal = root->findById("normal");
+    auto *t = dynamic_cast<Text *>(root->findById("t"));
+    CHECK(v && normal && t);
+    CHECK(v->props.width.has_value() && *v->props.width == 50.0f);
+    CHECK(t->text_.text == "a");
+    CHECK(g_renders == 0);
+
+    // dataOnly：直写 + 不触发 render
+    callGlobal("__setWidth");
+    CHECK(g_renders == 0);
+    CHECK(v->props.width.has_value() && *v->props.width == 120.0f);
+
+    callGlobal("__setLabel");
+    CHECK(g_renders == 0);
+    CHECK(t->text_.text == "b");
+
+    // 普通绑定：仍走 render
+    callGlobal("__setTemp");
+    CHECK(g_renders == 1);
+    CHECK(normal->props.width.has_value() && *normal->props.width == 30.0f);
+
+    // update() 双 dataOnly key：直写且跳过 render
+    callGlobal("__update");
+    CHECK(g_renders == 1);
+    CHECK(v->props.width.has_value() && *v->props.width == 140.0f);
+    CHECK(t->text_.text == "c");
+
+    // typed setProp：直写原生属性，无 render；bool getProp 返回原生 true
+    callGlobal("__typed");
+    CHECK(g_renders == 1);
+    CHECK(v->props.width.has_value() && *v->props.width == 99.0f);
+    CHECK(normal->props.disabled == true);
+    {
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue dis = JS_GetPropertyStr(c, g, "__disabled");
+        CHECK(JS_ToBool(c, dis) == 1);
+        JS_FreeValue(c, dis);
+        JS_FreeValue(c, g);
+    }
+
+    setRegisteredRegistry(nullptr);
+    g_ctx->setUserPointer(nullptr);
+    teardown_callbacks();
+}
+
 // ── 行为锁: ScrollView::ensureVisible 最小位移 + 边界收口 ──
 // 查找揭示（revealText）依赖此语义：矩形在可见带外取最小位移、带内零位移
 // （幂等）、越界由 setScroll clamp 收口。可见带 = 视口按当前偏移在
@@ -2769,6 +2861,7 @@ int main() {
     test_reconcile_token_resolve();      // 同上（reconcile 新建 @token 解析；纯解析无 storm 面）
     test_reconcile_text_flush();         // 同上（reconcile 原地换文排版缓存作废；纯解析无 storm 面）
     test_textview_state_update_reconcile();    // 复现探针：textview demo 点击按钮后按钮消失
+    test_data_only_binding_and_typed_setprop();
     test_expansion_uncontrolled_state();    // 同上（Expansion ①：defaultOpen 不回灌 + 保活隐藏；纯解析无 storm 面）
     test_expansion_controlled_and_mutex();  // 同上（Expansion ②③：受控 onToggle 通报专用无固写 + 互斥规约）
     test_image_fit_parse();              // 同上（ImageFit "cover" 解析映射；纯解析无 storm 面）

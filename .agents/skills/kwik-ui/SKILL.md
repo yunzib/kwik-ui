@@ -376,21 +376,24 @@ compatibility: opencode
 
 ### ref 解析（JS 侧）
 - `ref(state, "key")` → 返回标记数组 `["__kwik_bind__", state, "key"]`
+- `ref(state, "key", {dataOnly:true})` → 数组第 4 项带 dataOnly 标记
 - `makeElement`/`makeElementHelper` → `resolveAllRefProps(ctx, props)` → 遍历 prop →
-  `resolveRefProp` → 检测 `["__kwik_bind__", ...]` → 读当前值替换 → 注入 `__bind_*State/Key`
+  `resolveRefProp` → 检测 `["__kwik_bind__", ...]` → 读当前值替换 → 注入 `__bind_*State/Key[/DataOnly]`
 - **必须**：`JS_GetOwnPropertyNames` flags 组合 `JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY`，
   单独 `JS_GPN_ENUM_ONLY` 返回 0 条属性
 
 ### 绑定注册（C++ 侧，parse 时）
 - `PropsExtractor::tryRecordBinding` → propMeta 标记 hasBinding
-- `applyBindings(View*, props)` → propMeta.forEachBinding → 读 `__bind_*State/Key`
-  → setBinding（反向）→ BindingRegistry::bind（正向查询表）
+- `applyBindings(View*, props)` → propMeta.forEachBinding → 读 `__bind_*State/Key/DataOnly`
+  → setBinding（反向）→ BindingRegistry::bind（正向查询表，带 dataOnly）
 - **关键顺序**：`setRegisteredRegistry(&bindingRegistry_)` 必须在**首次 parse 之前**调用，
   否则首次 parse 绑定全丢，需首次 state 变更触发 rebuildTree 才补注册
 
 ### 增量更新（State 变更时）
 - `state.xxx++` → QuickJS trap → incCb → BindingRegistry::notify → jsValueToTypedProp
-  → setPropertyTyped → markDirty → 主循环 needsRedraw → renderFrame
+  → setPropertyTyped → markDirty
+- 普通绑定：renCb → setRenderNeeded → rebuildTree（同步派生 UI）
+- dataOnly 绑定：跳过 renCb，只保留脏区重绘
 ### 非绑定属性回退
 - `handled=false` → renCb → setRenderNeeded → 主循环 rebuildTree
 

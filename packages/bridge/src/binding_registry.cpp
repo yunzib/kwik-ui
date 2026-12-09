@@ -126,15 +126,19 @@ TypedProp jsValueToTypedProp(JSContext *ctx, JSValueConst value, PropType type) 
 // BindingRegistry 成员实现
 // ═══════════════════════════════════════════════════════════════════════════
 
-void BindingRegistry::bind(void *statePtr, const std::string &key, View *view, const std::string &propName) {
+void BindingRegistry::bind(void *statePtr, const std::string &key, View *view, const std::string &propName,
+                           bool dataOnly) {
     // E9 查重：reconcile 复用路径每轮重绑，纯 insert 会同键无界增长，
     // notify 重复 setPropertyTyped/transition N 倍——同 (state,key,view,prop)
-    // 已存在则跳过
+    // 已存在则更新 dataOnly 标记后跳过
     auto range = bindings_.equal_range(BindingKey{statePtr, key});
     for (auto it = range.first; it != range.second; ++it) {
-        if (it->second.view == view && it->second.propName == propName) return;
+        if (it->second.view == view && it->second.propName == propName) {
+            it->second.dataOnly = dataOnly;
+            return;
+        }
     }
-    bindings_.insert({{statePtr, key}, {view, propName}});
+    bindings_.insert({{statePtr, key}, {view, propName, dataOnly}});
 }
 
 void BindingRegistry::clear() {
@@ -200,6 +204,7 @@ static bool tryStartTransition(View *view, const std::string &name, const TypedP
 }
 
 bool BindingRegistry::notify(void *statePtr, const std::string &key, JSContext *ctx, JSValueConst newValue) {
+    lastNotifyDataOnly_ = false;
     BindingKey bk{statePtr, key};
     auto range = bindings_.equal_range(bk);
     if (range.first == range.second) return false;
@@ -211,10 +216,12 @@ bool BindingRegistry::notify(void *statePtr, const std::string &key, JSContext *
     // 类型记录并完成写入）才算 handled——仅有残留条目而属性已不可写时
     // 返回 false，调用方按未处理口径走
     bool handled = false;
+    bool allDataOnly = true;
 
     for (auto it = range.first; it != range.second; ++it) {
         View *view = it->second.view;
         const std::string &propName = it->second.propName;
+        if (!it->second.dataOnly) allDataOnly = false;
 
         // 查 TypedPropMap 获得 parse 阶段记录的类型信息
         PropEntry *entry = view->propMeta.find(propName);
@@ -236,7 +243,12 @@ bool BindingRegistry::notify(void *statePtr, const std::string &key, JSContext *
         }
     }
 
+    lastNotifyDataOnly_ = handled && allDataOnly;
     JS_FreeValue(ctx, val);
     return handled;
+}
+
+bool lastBindingNotifyDataOnly() {
+    return s_activeRegistry ? s_activeRegistry->lastNotifyDataOnly() : false;
 }
 

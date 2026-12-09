@@ -164,8 +164,10 @@ void applyBindings(View *view, const JSValueRef &pv) {
     meta.forEachBinding([&](const std::string &propName, const PropEntry &) {
         std::string stateName = "__bind_" + propName + "State";
         std::string keyName = "__bind_" + propName + "Key";
+        std::string dataOnlyName = "__bind_" + propName + "DataOnly";
         auto stateVal = pv.getProperty(stateName.c_str());
         auto keyVal = pv.getProperty(keyName.c_str());
+        auto dataOnlyVal = pv.getProperty(dataOnlyName.c_str());
 
         if (!stateVal.isUndefined() && !keyVal.isUndefined() && !JS_IsNull(stateVal.raw())) {
             // ── View → State 反向绑定（基类统一存储，组件无需覆写）──
@@ -176,7 +178,8 @@ void applyBindings(View *view, const JSValueRef &pv) {
             // ── State → View 增量绑定（通用，所有组件受益）──
             if (auto *reg = getRegisteredRegistry()) {
                 void *statePtr = JS_VALUE_GET_PTR(stateVal.raw());
-                reg->bind(statePtr, keyVal.toString(), view, propName);
+                bool dataOnly = !dataOnlyVal.isUndefined() && JS_ToBool(ctx, dataOnlyVal.raw()) > 0;
+                reg->bind(statePtr, keyVal.toString(), view, propName, dataOnly);
             }
 
             // Dropdown 特殊处理：ref 已将 value 替换为 State 当前值，

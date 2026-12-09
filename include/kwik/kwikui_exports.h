@@ -26,7 +26,8 @@ constexpr const char* exports[] = {
     "TreeMenu", "LazyList", "Keyboard", "DateTimePicker", "Chart",
     "ProgressRing", "SpinBox", "G2D",
     /* ── 工具函数 ── */
-    "getProp", "setProp", "ref", "animate", "stop", "isAnimating",
+    "getProp", "setProp", "setPropNumber", "setPropBool", "ref",
+    "animate", "stop", "isAnimating",
     "theme", "ThemeProvider", "getWindowSize", "getViewport", "frameStats",
     /* ── 命令面（程序化聚焦）── */
     "focus", "blur",

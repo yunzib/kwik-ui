@@ -7,6 +7,8 @@ module;
 
 extern "C" JSCFunction *kwik_prop_get_fn();
 extern "C" JSCFunction *kwik_prop_set_fn();
+extern "C" JSCFunction *kwik_prop_set_number_fn();
+extern "C" JSCFunction *kwik_prop_set_bool_fn();
 
 module kwik.bridge.bindings;
 
@@ -113,6 +115,17 @@ static void resolveRefProp(JSContext *ctx, JSValueConst props, const char *propN
     // 提取 stateObj 和 key（各获得一个 ref）
     JSValue stateObj = JS_GetPropertyUint32(ctx, val, 1);
     JSValue keyVal = JS_GetPropertyUint32(ctx, val, 2);
+    // 可选 dataOnly 标记：ref(state, key, {dataOnly:true})
+    JSValue optVal = JS_GetPropertyUint32(ctx, val, 3);
+    bool dataOnly = false;
+    if (JS_IsBool(optVal)) {
+        dataOnly = JS_ToBool(ctx, optVal) > 0;
+    } else if (JS_IsObject(optVal)) {
+        JSValue d = JS_GetPropertyStr(ctx, optVal, "dataOnly");
+        dataOnly = JS_ToBool(ctx, d) > 0;
+        JS_FreeValue(ctx, d);
+    }
+    JS_FreeValue(ctx, optVal);
     JS_FreeValue(ctx, val);    // 先释放数组，不再碰 stateObj/keyVal 通过数组的隐式 ref
 
     if (!JS_IsString(keyVal)) {
@@ -139,6 +152,10 @@ static void resolveRefProp(JSContext *ctx, JSValueConst props, const char *propN
     std::string kName = "__bind_" + std::string(propName) + "Key";
     JS_SetPropertyStr(ctx, props, sName.c_str(), JS_DupValue(ctx, stateObj));
     JS_SetPropertyStr(ctx, props, kName.c_str(), JS_DupValue(ctx, keyVal));
+    if (dataOnly) {
+        std::string dName = "__bind_" + std::string(propName) + "DataOnly";
+        JS_SetPropertyStr(ctx, props, dName.c_str(), JS_TRUE);
+    }
 
     // 释放从数组提取的 ref
     JS_FreeValue(ctx, stateObj);
@@ -396,24 +413,24 @@ static int state_set_property(JSContext *ctx, JSValueConst obj, JSAtom atom, JSV
     if (!sd) return -1;
     int ret = JS_SetProperty(ctx, sd->data, atom, JS_DupValue(ctx, value));
     if (ret >= 0) {
-        // N1 定案（保守方案）：增量回写不再抑制全量重建——handled 只表示
-        // 绑定视图已直写，派生 UI（未绑定部分）仍需 reconcile 保持一致，
-        // "handled 跳过重建"是派生 UI 永久陈旧的根源。键入逐次整树
-        // rebuild 的性能代价挂 ⑨ 评估（脏子树 measure 收窄）。
+        // 增量回写：dataOnly 绑定（ref(..., {dataOnly:true})）已直写且
+        // 声明不参与派生 UI，跳过根 render；普通/混合绑定仍 reconcile，
+        // 保证未绑定的派生 UI 不陈旧。
         bool handled = false;
+        bool dataOnly = false;
         auto incCb = get_incremental_callback();
         if (incCb) {
             const char *key = JS_AtomToCString(ctx, atom);
             if (key) {
                 Log::debug("State set_property called   incCb: {}  key: {}", (void *)incCb, key);
                 handled = incCb(JS_VALUE_GET_PTR(obj), key, ctx, value);
-                Log::debug("[StateSet] key={} incHandled={}", key, handled);    // 逐键回写属热路径（键盘输入），info 刷屏
+                if (handled) dataOnly = lastBindingNotifyDataOnly();
+                Log::debug("[StateSet] key={} incHandled={} dataOnly={}", key, handled, dataOnly);    // 逐键回写属热路径（键盘输入），info 刷屏
                 JS_FreeCString(ctx, key);
             }
         }
-        (void)handled;
         auto renCb = get_render_callback();
-        if (renCb) {
+        if (renCb && !(handled && dataOnly)) {
             Log::debug("State set_property called   renCb");
             renCb();
         }
@@ -899,6 +916,8 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
     // ── 阶段 ①②：批量写入与逐键增量（属性写入链可能抛 C++ 异常——非法
     //    数值串沿 stof/strtod 链传播；入口统一收场防穿 QuickJS C 栈）──
     bool allHandled = true;
+    bool allDataOnly = true;
+    bool anyNotify = false;
     bool threw = false;
     try {
         for (std::uint32_t i = 0; i < len; ++i) {
@@ -917,7 +936,13 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
                     JSValue newVal = JS_GetProperty(ctx, sd->data, atom);
                     bool handled = incCb(JS_VALUE_GET_PTR(this_val), key, ctx, newVal);
                     JS_FreeValue(ctx, newVal);
-                    if (!handled) allHandled = false;
+                    anyNotify = true;
+                    if (!handled) {
+                        allHandled = false;
+                        allDataOnly = false;
+                    } else if (!lastBindingNotifyDataOnly()) {
+                        allDataOnly = false;
+                    }
                     JS_FreeCString(ctx, key);
                 }
             }
@@ -937,15 +962,12 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
     // 异常收场：转为 JS 异常（调用方可捕获），不再继续
     if (threw) return JS_ThrowTypeError(ctx, "state.update: 属性写入失败（详见日志）");
 
-    // ── N1 定案（保守方案）：增量回写不再抑制全量重建——handled 只表示
-    // 绑定视图已直写，派生 UI（未绑定部分）仍需 reconcile 保持一致；
-    // "全命中跳过重建"是派生 UI 永久陈旧的根源。性能代价挂 ⑨ 评估。
-    // if (!allHandled) …
+    // 全部 key 命中 dataOnly 绑定 → 跳过根 render；任一普通 key/未命中
+    // 仍走 reconcile，保证未绑定的派生 UI 不陈旧。
     {
         auto renCb = get_render_callback();
-        if (renCb) renCb();
+        if (renCb && !(anyNotify && allHandled && allDataOnly)) renCb();
     }
-    (void)allHandled;
 
     return JS_UNDEFINED;
 }
@@ -1482,14 +1504,15 @@ static JSValue register_state_class(JSContext *ctx, JSValueConst this_val, int a
 }
 
 // ============================================================================
-// ref(state, key) — 创建双向绑定标记
+// ref(state, key[, {dataOnly:true}]) — 创建双向绑定标记
 //
-// 返回一个标记数组 ["__kwik_bind__", state, key]，供 resolveRefProp 识别。
+// 返回一个标记数组 ["__kwik_bind__", state, key, options]，供 resolveRefProp 识别。
 // state 必须是一个 State exotic 对象，key 是 state 上的属性名。
+// dataOnly=true：State 变更只直写绑定 View，不触发根 render（热数据快路径）。
 //
 // 用法:
 //   Checkbox({ text: "同意", checked: ref(form, "agree") })
-//   Input({ value: ref(form, "name") })
+//   Text({ text: ref(plc, "temp", { dataOnly: true }) })
 // ============================================================================
 static JSValue js_ref(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     if (argc < 2 || JS_IsUndefined(argv[0]) || JS_IsUndefined(argv[1])) return JS_UNDEFINED;
@@ -1501,6 +1524,18 @@ static JSValue js_ref(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JS_SetPropertyUint32(ctx, arr, 1, JS_DupValue(ctx, argv[0]));
     // 索引 2: 属性名字符串
     JS_SetPropertyUint32(ctx, arr, 2, JS_DupValue(ctx, argv[1]));
+    // 索引 3: 可选 dataOnly 标记（对象或布尔）
+    if (argc > 2) {
+        bool dataOnly = false;
+        if (JS_IsBool(argv[2])) {
+            dataOnly = JS_ToBool(ctx, argv[2]) > 0;
+        } else if (JS_IsObject(argv[2])) {
+            JSValue d = JS_GetPropertyStr(ctx, argv[2], "dataOnly");
+            dataOnly = JS_ToBool(ctx, d) > 0;
+            JS_FreeValue(ctx, d);
+        }
+        if (dataOnly) JS_SetPropertyUint32(ctx, arr, 3, JS_TRUE);
+    }
 
     return arr;
 }
@@ -1978,12 +2013,14 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JS_CFUNC_DEF("Input", 1, js_input),
         JS_CFUNC_DEF("getProp", 2, kwik_prop_get_fn()),
         JS_CFUNC_DEF("setProp", 3, kwik_prop_set_fn()),
+        JS_CFUNC_DEF("setPropNumber", 3, kwik_prop_set_number_fn()),
+        JS_CFUNC_DEF("setPropBool", 3, kwik_prop_set_bool_fn()),
         JS_CFUNC_DEF("RadioButton", 2, js_radiobutton),
         JS_CFUNC_DEF("RadioGroup", 2, js_radiogroup),
         JS_CFUNC_DEF("Checkbox", 2, js_checkbox),
         JS_CFUNC_DEF("TextArea", 2, js_textarea),
         JS_CFUNC_DEF("Dropdown", 2, js_dropdown),
-        JS_CFUNC_DEF("ref", 2, js_ref),
+        JS_CFUNC_DEF("ref", 3, js_ref),
         JS_CFUNC_DEF("Slider", 2, js_slider),
         JS_CFUNC_DEF("ProgressBar", 2, js_progressbar),
         JS_CFUNC_DEF("Switch", 2, js_switch),
