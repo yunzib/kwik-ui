@@ -15,6 +15,9 @@
 #include "kwik/core/types.h"
 #include "kwik/bridge/bindings.h"
 #include "kwik/bridge/binding_registry.h"
+#include "kwik/bridge/host_state.h"
+#include "kwik/bridge/host_prop.h"
+#include "kwik/core/data_source.h"
 #include "kwik/bridge/props_parser.h"
 #include "kwik/bridge/element_parser.h"
 #include "kwik/element/view.h"
@@ -24,11 +27,15 @@
 #include "kwik/element/animation/animation_engine.h"
 #include "kwik/element/dropdown.h"
 #include "kwik/element/text.h"
+#include "kwik/element/table.h"
+#include "kwik/element/lazy_list.h"
+#include "kwik/element/lazy_list_source.h"
 #include "kwik/element/textview.h"
 #include "kwik/element/button.h"
 #include "kwik/element/scroll_view.h"
 #include "kwik/element/theme_provider.h"
 #include "kwik/element/keyboard.h"
+#include "kwik/element/clipboard_service.h"
 #include "kwik/bridge/g2d.h"
 #include "kwik/element/expansion.h"
 #include "kwik/bridge/expansion.h"
@@ -464,7 +471,516 @@ static void test_textview_state_update_reconcile() {
     teardown_callbacks();
 }
 
-// ── 行为锁: ScrollView::ensureVisible 最小位移 + 边界收口 ──
+// ── 行为锁: dataOnly 绑定 + typed setProp ──
+// ref(..., {dataOnly:true})：State 变更只直写绑定 View，不触发根 render；
+// 普通绑定仍走 reconcile。setPropNumber/Bool 直写原生属性，不产生 render。
+static void test_data_only_binding_and_typed_setprop() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    CHECK(eval_module("data_only.mjs",
+                      "import { Root, View, Text, State, ref, setPropNumber, setPropBool, getProp } from 'kwikui';\n"
+                      "const plc = new State({ width: 50, label: 'a', temp: 20 });\n"
+                      "globalThis.__build = () => Root(View({ id: 'root', width: 400, height: 300 }, [\n"
+                      "  View({ id: 'v', width: ref(plc, 'width', { dataOnly: true }), height: 10 }),\n"
+                      "  Text({ id: 't', text: ref(plc, 'label', { dataOnly: true }) }),\n"
+                      "  View({ id: 'normal', width: ref(plc, 'temp'), height: 10 }),\n"
+                      "]));\n"
+                      "globalThis.__setWidth = () => { plc.width = 120; };\n"
+                      "globalThis.__setLabel = () => { plc.label = 'b'; };\n"
+                      "globalThis.__setTemp = () => { plc.temp = 30; };\n"
+                      "globalThis.__update = () => { plc.update({ width: 140, label: 'c' }); };\n"
+                      "globalThis.__typed = () => { setPropNumber('v', 'width', 99);\n"
+                      "  setPropBool('normal', 'disabled', true);\n"
+                      "  globalThis.__disabled = getProp('normal', 'disabled'); };\n"
+                      "export default null;\n"));
+
+    auto callGlobal = [&](const char *name) {
+        JSValue global = JS_GetGlobalObject(c);
+        JSValue fn = JS_GetPropertyStr(c, global, name);
+        JS_FreeValue(c, global);
+        JSValue ret = JS_Call(c, fn, JS_UNDEFINED, 0, nullptr);
+        JS_FreeValue(c, fn);
+        CHECK(!JS_IsException(ret));
+        JS_FreeValue(c, ret);
+    };
+
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue build = JS_GetPropertyStr(c, global, "__build");
+    JS_FreeValue(c, global);
+    JSValue d = JS_Call(c, build, JS_UNDEFINED, 0, nullptr);
+    JS_FreeValue(c, build);
+    CHECK(!JS_IsException(d));
+    JSValueRef held(c, d);
+    auto root = ElementParser::parseNode(held);
+    CHECK(root != nullptr);
+    g_ctx->setUserPointer(root.get());    // typed setProp/getProp 经 userPointer→findById 找目标
+    View *v = root->findById("v");
+    View *normal = root->findById("normal");
+    auto *t = dynamic_cast<Text *>(root->findById("t"));
+    CHECK(v && normal && t);
+    CHECK(v->props.width.has_value() && *v->props.width == 50.0f);
+    CHECK(t->text_.text == "a");
+    CHECK(g_renders == 0);
+
+    // dataOnly：直写 + 不触发 render
+    callGlobal("__setWidth");
+    CHECK(g_renders == 0);
+    CHECK(v->props.width.has_value() && *v->props.width == 120.0f);
+
+    callGlobal("__setLabel");
+    CHECK(g_renders == 0);
+    CHECK(t->text_.text == "b");
+
+    // 普通绑定：仍走 render
+    callGlobal("__setTemp");
+    CHECK(g_renders == 1);
+    CHECK(normal->props.width.has_value() && *normal->props.width == 30.0f);
+
+    // update() 双 dataOnly key：直写且跳过 render
+    callGlobal("__update");
+    CHECK(g_renders == 1);
+    CHECK(v->props.width.has_value() && *v->props.width == 140.0f);
+    CHECK(t->text_.text == "c");
+
+    // typed setProp：直写原生属性，无 render；bool getProp 返回原生 true
+    callGlobal("__typed");
+    CHECK(g_renders == 1);
+    CHECK(v->props.width.has_value() && *v->props.width == 99.0f);
+    CHECK(normal->props.disabled == true);
+    {
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue dis = JS_GetPropertyStr(c, g, "__disabled");
+        CHECK(JS_ToBool(c, dis) == 1);
+        JS_FreeValue(c, dis);
+        JS_FreeValue(c, g);
+    }
+
+    setRegisteredRegistry(nullptr);
+    g_ctx->setUserPointer(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: HostState + C++ setProp ──
+// state.expose(name) 注册给宿主；C++ 直写 State 走 BindingRegistry，
+// 不经过 JS handler/Channel。HostProp 直写 View 属性，不产生 render。
+static void test_host_state_and_cpp_setprop() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    // 宿主先写、JS HostState 尚未构造：latest 暂存，构造时回填
+    CHECK(HostStateRegistry::setNumber(c, "plc", "temp", 99));
+
+    CHECK(eval_module("host_state.mjs",
+                      "import { Root, View, Text, HostState, ref } from 'kwikui';\n"
+                      "const plc = new HostState('plc', { temp: 20, label: 'a', width: 50 });\n"
+                      "globalThis.__initialTemp = plc.temp;\n"
+                      "const chain = new HostState('chain', { x: 1 });\n"
+                      "globalThis.__hostStateOk = (chain.x === 1);\n"
+                      "globalThis.__build = () => Root(View({ id: 'root', width: 400, height: 300 }, [\n"
+                      "  View({ id: 'v', width: ref(plc, 'width'), height: 10 }),\n"
+                      "  Text({ id: 't', text: ref(plc, 'label') }),\n"
+                      "  Text({ id: 'd', text: `T=${plc.temp}` }),\n"
+                      "  View({ id: 'b', width: 10, height: 10 }),\n"
+                      "]));\n"
+                      "export default null;\n"));
+    {
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue temp = JS_GetPropertyStr(c, g, "__initialTemp");
+        JSValue ok = JS_GetPropertyStr(c, g, "__hostStateOk");
+        std::int32_t iv = 0;
+        CHECK(JS_ToInt32(c, &iv, temp) == 0 && iv == 99);    // pending latest 覆盖初始值
+        CHECK(JS_ToBool(c, ok) == 1);
+        JS_FreeValue(c, temp);
+        JS_FreeValue(c, ok);
+        JS_FreeValue(c, g);
+    }
+    CHECK(HostStateRegistry::has(c, "plc"));
+    CHECK(HostStateRegistry::has(c, "chain"));
+
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue build = JS_GetPropertyStr(c, global, "__build");
+    JS_FreeValue(c, global);
+    JSValue d = JS_Call(c, build, JS_UNDEFINED, 0, nullptr);
+    JS_FreeValue(c, build);
+    CHECK(!JS_IsException(d));
+    JSValueRef held(c, d);
+    auto root = ElementParser::parseNode(held);
+    CHECK(root != nullptr);
+    g_ctx->setUserPointer(root.get());
+    View *v = root->findById("v");
+    View *b = root->findById("b");
+    auto *t = dynamic_cast<Text *>(root->findById("t"));
+    CHECK(v && b && t);
+    CHECK(g_renders == 0);
+
+    // C++ 直写 State：普通绑定 → 直写 + reconcile
+    CHECK(HostStateRegistry::setString(c, "plc", "label", "b"));
+    CHECK(g_renders == 1);
+    CHECK(t->text_.text == "b");
+
+    CHECK(HostStateRegistry::setNumber(c, "plc", "width", 120));
+    CHECK(g_renders == 2);
+    CHECK(v->props.width.has_value() && *v->props.width == 120.0f);
+
+    // C++ setProp：直写 View，不产生 render（即使 prop 已有绑定）
+    CHECK(HostProp::setNumber(c, "v", "width", 77));
+    CHECK(g_renders == 2);
+    CHECK(v->props.width.has_value() && *v->props.width == 77.0f);
+
+    CHECK(HostProp::setString(c, "t", "text", "host"));
+    CHECK(g_renders == 2);
+    CHECK(t->text_.text == "host");
+
+    CHECK(HostProp::setBool(c, "b", "disabled", true));
+    CHECK(g_renders == 2);
+    CHECK(b->props.disabled == true);
+
+    // 未绑定 key：State 变更走 render（派生 UI 需要重建）
+    CHECK(HostStateRegistry::setNumber(c, "plc", "temp", 30));
+    CHECK(g_renders == 3);
+
+    HostStateRegistry::clear(c);
+    setRegisteredRegistry(nullptr);
+    g_ctx->setUserPointer(nullptr);
+    teardown_callbacks();
+}
+
+// ── Native Source：注册表/Writer/快照/合并通知/自定义源 ──
+struct TestCustomSource : CustomSource {
+    int value = 0;
+    void set(int v) {
+        value = v;
+        commit();
+    }
+};
+
+static void test_source_registry_and_writers() {
+    SourceRegistry registry;
+    std::vector<std::function<void()>> tasks;
+    registry.setDispatch([&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    auto drain = [&]() {
+        auto pending = std::move(tasks);
+        tasks.clear();
+        for (auto &task : pending)
+            if (task) task();
+    };
+
+    int seriesRefreshes = 0;
+    const auto seriesToken = registry.attach("trend", [&]() { ++seriesRefreshes; });
+    auto series = registry.series("trend", 3);
+    CHECK(series.valid());
+    CHECK(series.append(1.0));
+    CHECK(series.append(2.0));
+    CHECK(series.append(3.0));
+    CHECK(tasks.size() == 1);    // 同名合并：三次 append 只排一次 UI 刷新
+    drain();
+    CHECK(seriesRefreshes == 1);
+    CHECK(series.append(4.0));    // 容量 3 → 丢最旧
+    drain();
+    auto seriesSource = registry.findSeries("trend");
+    CHECK(seriesSource != nullptr);
+    const auto seriesSnapshot = seriesSource->snapshot();
+    CHECK(seriesSnapshot.values.size() == 3);
+    CHECK(seriesSnapshot.values[0] == 2.0f && seriesSnapshot.values[2] == 4.0f);
+    CHECK(seriesSnapshot.revision == seriesSource->revision());
+
+    CHECK(series.appendBatch(std::vector<double>{5.0, 6.0}));
+    drain();
+    CHECK(registry.findSeries("trend")->size() == 3);
+    CHECK(!registry.table("trend").valid());    // 同名异类拒绝
+
+    int tableRefreshes = 0;
+    const auto tableToken = registry.attach("alarms", [&]() { ++tableRefreshes; });
+    auto table = registry.table("alarms");
+    CHECK(table.setColumns({"name", "level"}));
+    CHECK(table.setRows({{"pump1", "1"}, {"pump2", "2"}}));
+    drain();
+    CHECK(tableRefreshes == 1);
+    auto tableSource = registry.findTable("alarms");
+    CHECK(tableSource && tableSource->rowCount() == 2);
+    CHECK(tableSource->cellText(0, "name") == "pump1");
+    CHECK(table.setCell(1, "level", "3"));
+    drain();
+    CHECK(registry.findTable("alarms")->cellText(1, "level") == "3");
+
+    int valueRefreshes = 0;
+    const auto valueToken = registry.attach("cfg", [&]() { ++valueRefreshes; });
+    auto value = registry.value("cfg");
+    CHECK(value.set(DataValue::object({{"mode", "auto"}, {"count", 1}})));
+    drain();
+    CHECK(valueRefreshes == 1);
+    auto oldSnapshot = registry.findValue("cfg")->snapshot();
+    CHECK(value.update([](DataValue &root) {
+        root["mode"] = "manual";
+        root["count"] = 2;
+    }));
+    drain();
+    CHECK(valueRefreshes == 2);
+    CHECK(oldSnapshot["mode"].asString() == "auto");    // 快照独立（深拷贝）
+    CHECK(registry.findValue("cfg")->snapshot()["mode"].asString() == "manual");
+
+    int customRefreshes = 0;
+    const auto customToken = registry.attach("custom", [&]() { ++customRefreshes; });
+    auto custom = std::make_shared<TestCustomSource>();
+    CHECK(registry.add("custom", custom));
+    CHECK(!registry.add("custom", std::make_shared<TestCustomSource>()));    // 名字唯一
+    custom->set(7);
+    registry.notify("custom");
+    drain();
+    CHECK(customRefreshes == 1);
+    auto found = registry.findAs<TestCustomSource>("custom");
+    CHECK(found && found->value == 7 && found->revision() == 1);
+
+    registry.detach(seriesToken);
+    CHECK(series.append(8.0));
+    drain();
+    CHECK(seriesRefreshes == 3);    // 已 detach：不再回调
+    registry.detach(tableToken);
+    registry.detach(valueToken);
+    registry.detach(customToken);
+
+    CHECK(registry.remove("trend"));
+    CHECK(registry.find("trend") == nullptr);
+    registry.clearAttachments();
+    registry.clear();
+}
+
+// ── Native Source：Table/LazyList/Chart 适配 + JS 只读快照 ──
+static void test_native_sources_in_components() {
+    JSContext *c = g_ctx->getPtr();
+    SourceRegistry registry;
+    std::vector<std::function<void()>> tasks;
+    registry.setDispatch([&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    registry.attach("__never", []() {});
+    auto drain = [&]() {
+        auto pending = std::move(tasks);
+        tasks.clear();
+        for (auto &task : pending)
+            if (task) task();
+    };
+    setRegisteredSourceRegistry(&registry);
+
+    auto series = registry.series("trend", 8);
+    CHECK(series.appendBatch(std::vector<double>{1.0, 2.0, 3.0}));
+    auto table = registry.table("alarms");
+    CHECK(table.setColumns({"name", "level"}));
+    CHECK(table.setRows({{"pump1", "1"}, {"pump2", "2"}}));
+    auto value = registry.value("devices");
+    CHECK(value.set(DataValue::array({
+        DataValue::object({{"name", "fan1"}}),
+        DataValue::object({{"name", "fan2"}}),
+    })));
+    drain();
+
+    CHECK(eval_module("source_fixture.mjs",
+                      "import { Text } from 'kwikui';\n"
+                      "globalThis.__builder = (item, i) => Text({ text: item.name, height: 20 });\n"
+                      "export default null;\n"));
+
+    // Table({ source: "alarms" }) → 命名源行/单元格
+    {
+        JSValue node = JS_NewObject(c);
+        JS_SetPropertyStr(c, node, "type", JS_NewString(c, "Table"));
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "source", JS_NewString(c, "alarms"));
+        JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 300));
+        JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 200));
+        JSValue columns = JS_NewArray(c);
+        JSValue col0 = JS_NewObject(c);
+        JS_SetPropertyStr(c, col0, "title", JS_NewString(c, "name"));
+        JS_SetPropertyStr(c, col0, "key", JS_NewString(c, "name"));
+        JS_SetPropertyStr(c, col0, "width", JS_NewFloat64(c, 120));
+        JS_SetPropertyUint32(c, columns, 0, col0);
+        JSValue col1 = JS_NewObject(c);
+        JS_SetPropertyStr(c, col1, "title", JS_NewString(c, "level"));
+        JS_SetPropertyStr(c, col1, "key", JS_NewString(c, "level"));
+        JS_SetPropertyStr(c, col1, "width", JS_NewFloat64(c, 80));
+        JS_SetPropertyUint32(c, columns, 1, col1);
+        JS_SetPropertyStr(c, props, "columns", columns);
+        JS_SetPropertyStr(c, node, "props", props);
+        JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+        JSValueRef ref(c, node);
+        auto tree = ElementParser::parseNode(ref);
+        auto *parsed = dynamic_cast<Table *>(tree.get());
+        CHECK(parsed != nullptr);
+        if (parsed) {
+            CHECK(parsed->dataSource() && parsed->dataSource()->rowCount() == 2);
+            CHECK(parsed->dataSource()->cellText(0, "name") == "pump1");
+            CHECK(table.appendRow({"pump3", "3"}));
+            drain();
+            CHECK(parsed->dataSource()->rowCount() == 3);
+            CHECK(parsed->dataSource()->cellText(2, "name") == "pump3");
+        }
+    }
+
+    // LazyList({ source: "devices", itemBuilder }) → ValueSource 根数组
+    {
+        JSValue global = JS_GetGlobalObject(c);
+        JSValue builder = JS_GetPropertyStr(c, global, "__builder");
+        JSValue node = JS_NewObject(c);
+        JS_SetPropertyStr(c, node, "type", JS_NewString(c, "LazyList"));
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "source", JS_NewString(c, "devices"));
+        JS_SetPropertyStr(c, props, "itemBuilder", builder);
+        JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 300));
+        JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 200));
+        JS_SetPropertyStr(c, props, "itemHeight", JS_NewFloat64(c, 20));
+        JS_SetPropertyStr(c, node, "props", props);
+        JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+        JS_FreeValue(c, global);
+        JSValueRef ref(c, node);
+        auto tree = ElementParser::parseNode(ref);
+        auto *parsed = dynamic_cast<LazyList *>(tree.get());
+        CHECK(parsed != nullptr);
+        if (parsed) {
+            CHECK(parsed->dataSource() && parsed->dataSource()->itemCount() == 2);
+            auto item = parsed->dataSource()->buildItem(0);
+            CHECK(item != nullptr);
+            auto *text = dynamic_cast<Text *>(item.get());
+            CHECK(text && text->text_.text == "fan1");
+            CHECK(value.update([](DataValue &root) { root.push(DataValue::object({{"name", "fan3"}})); }));
+            drain();
+            CHECK(parsed->dataSource()->itemCount() == 3);
+        }
+    }
+
+    // LazyList({ source: "customList" }) → 自定义 LazyListSource（C++ 行构造）
+    {
+        struct TestListSource : CustomSource, LazyListSource {
+            int count = 2;
+            int itemCount() const override { return count; }
+            std::unique_ptr<View> buildItem(int index) const override {
+                auto view = std::make_unique<View>();
+                view->props.height = 20.0f;
+                view->props.id = "custom-row-" + std::to_string(index);
+                return view;
+            }
+            void discardItem(int, View *) const override {}
+            const void *sourceIdentity() const override { return this; }
+        };
+        auto customList = std::make_shared<TestListSource>();
+        CHECK(registry.add("customList", customList));
+
+        JSValue node = JS_NewObject(c);
+        JS_SetPropertyStr(c, node, "type", JS_NewString(c, "LazyList"));
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "source", JS_NewString(c, "customList"));
+        JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 300));
+        JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 200));
+        JS_SetPropertyStr(c, props, "itemHeight", JS_NewFloat64(c, 20));
+        JS_SetPropertyStr(c, node, "props", props);
+        JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+        JSValueRef ref(c, node);
+        auto tree = ElementParser::parseNode(ref);
+        auto *parsed = dynamic_cast<LazyList *>(tree.get());
+        CHECK(parsed != nullptr);
+        if (parsed) {
+            CHECK(parsed->dataSource() && parsed->dataSource()->itemCount() == 2);
+            auto item = parsed->dataSource()->buildItem(1);
+            CHECK(item && item->props.id == "custom-row-1");
+            customList->count = 3;
+            customList->commit();
+            registry.notify("customList");
+            drain();
+            CHECK(parsed->dataSource()->itemCount() == 3);
+        }
+    }
+
+#if defined(KWIK_TEST_CHART)
+    // Chart({ source: "trend" }) → SeriesSource → ChartSeries
+    {
+        registerChartElement();
+        JSValue node = JS_NewObject(c);
+        JS_SetPropertyStr(c, node, "type", JS_NewString(c, "Chart"));
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "type", JS_NewString(c, "line"));
+        JS_SetPropertyStr(c, props, "source", JS_NewString(c, "trend"));
+        JS_SetPropertyStr(c, props, "animateOnData", JS_FALSE);
+        JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 300));
+        JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 200));
+        JS_SetPropertyStr(c, node, "props", props);
+        JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+        JSValueRef ref(c, node);
+        auto tree = ElementParser::parseNode(ref);
+        auto *chart = dynamic_cast<Chart *>(tree.get());
+        CHECK(chart != nullptr);
+        if (chart) {
+            CHECK(chart->chartProps().series.size() == 1);
+            CHECK(chart->chartProps().series[0].data.size() == 3);
+            CHECK(series.append(4.0));
+            drain();
+            CHECK(chart->chartProps().series[0].data.size() == 4);
+        }
+    }
+#endif
+
+    // JS 只读快照：内置三类 + 自定义 JSON + missing fail-soft
+    struct JsonCustomSource : CustomSource {
+        std::string snapshotJson() const override { return R"({"ok":true,"n":7})"; }
+    };
+    auto jsonSource = std::make_shared<JsonCustomSource>();
+    CHECK(registry.add("jsonCustom", jsonSource));
+
+    CHECK(eval_module("source_snapshot.mjs",
+                      "import { getSourceSnapshot } from 'kwikui';\n"
+                      "const t = getSourceSnapshot('trend');\n"
+                      "const a = getSourceSnapshot('alarms');\n"
+                      "const d = getSourceSnapshot('devices');\n"
+                      "const j = getSourceSnapshot('jsonCustom');\n"
+                      "globalThis.__sourceSnapOk = !!t && t.kind === 'series' && t.values.length === 4 && t.values[0] === 1 && Object.isFrozen(t);\n"
+                      "globalThis.__sourceTableOk = !!a && a.kind === 'table' && a.rows.length === 3 && a.rows[0][0] === 'pump1' && Object.isFrozen(a.rows[0]);\n"
+                      "globalThis.__sourceValueOk = !!d && d.length === 3 && d[2].name === 'fan3' && Object.isFrozen(d) && Object.isFrozen(d[2]);\n"
+                      "globalThis.__sourceJsonOk = !!j && j.ok === true && j.n === 7 && Object.isFrozen(j);\n"
+                      "globalThis.__sourceMissingOk = getSourceSnapshot('missing') === null;\n"
+                      "export default null;\n"));
+    {
+        JSValue global = JS_GetGlobalObject(c);
+        auto boolProp = [&](const char *name) {
+            JSValue v = JS_GetPropertyStr(c, global, name);
+            bool result = JS_ToBool(c, v) == 1;
+            JS_FreeValue(c, v);
+            return result;
+        };
+        CHECK(boolProp("__sourceSnapOk"));
+        CHECK(boolProp("__sourceTableOk"));
+        CHECK(boolProp("__sourceValueOk"));
+        CHECK(boolProp("__sourceJsonOk"));
+        CHECK(boolProp("__sourceMissingOk"));
+        JS_FreeValue(c, global);
+    }
+
+    // 树先于 registry 销毁：适配器析构 detach；随后摘运行期钩
+    setRegisteredSourceRegistry(nullptr);
+    registry.clear();
+}
+
+// ── Channel 命令边界：JS 只发命令，宿主校验后写 SourceWriter ──
+static void test_channel_command_to_source_writer() {
+    SourceRegistry registry;
+    auto writer = std::make_shared<SeriesWriter>(registry.series("channelSetpoint", 4));
+    Channel::on("cmd:setpoint", [writer](const Channel::Data &data) {
+        if (data.isNumber()) writer->append(data.asNumber());
+    });
+
+    CHECK(eval_module("channel_command.mjs",
+                      "import { channel } from 'kwikui';\n"
+                      "channel.send('cmd:setpoint', 42.5);\n"
+                      "export default null;\n"));
+    Channel::flush(g_ctx->getPtr());
+
+    auto source = registry.findSeries("channelSetpoint");
+    CHECK(source != nullptr);
+    const auto snapshot = source->snapshot();
+    CHECK(snapshot.values.size() == 1);
+    CHECK(snapshot.values[0] == 42.5f);
+}
+
+
 // 查找揭示（revealText）依赖此语义：矩形在可见带外取最小位移、带内零位移
 // （幂等）、越界由 setScroll clamp 收口。可见带 = 视口按当前偏移在
 // 未滚动坐标系上的投影（此处视口 300×200、内容 300×600 → 最大偏移 400）。
@@ -1528,6 +2044,188 @@ static std::string jsGlobalStr(JSContext *c, const char *name) {
     return r;
 }
 
+// ── 行为锁: 根 onKeyDown JS 槽 ──
+// KeyAction 载荷走 x=keyCode / y=modifiers；适配层展开为 {keyCode, modifiers,
+// ctrlKey/shiftKey/altKey/metaKey}，返回 true=消费。
+static void test_root_onkeydown_js_surface() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    CHECK(eval_module("key_cb.mjs",
+                      "globalThis.__key = '';\n"
+                      "globalThis.__cb = function(e) {\n"
+                      "  globalThis.__key = e.keyCode + ',' + e.modifiers + ',' +\n"
+                      "                    (e.ctrlKey ? 1 : 0) + ',' + (e.shiftKey ? 1 : 0);\n"
+                      "  return true;\n"
+                      "};\n"
+                      "export default null;\n"));
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue cb = JS_GetPropertyStr(c, global, "__cb");
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "onKeyDown", cb);    // SetPropertyStr 消费 cb 引用
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "View"));
+    JS_SetPropertyStr(c, node, "props", props);      // 消费 props
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    JSValueRef ref(c, node);    // 接管 node 所有权（析构释放）
+    auto v = ElementParser::parseNode(ref);
+    CHECK(v && v->type() == ElementType::View);
+    CHECK(v->handlers.onKeyDown != nullptr);    // 挂接成立
+
+    DispatchEvent evt;
+    evt.type = DispatchEvent::Type::KeyAction;
+    evt.keyCode = 0x53;                // 'S'
+    evt.modifiers = 0x1 | 0x2;         // Ctrl + Shift
+    evt.presetTarget = v.get();
+    JS_FreeValue(c, global);
+    CHECK(v->onEvent(evt));
+    CHECK(jsGlobalStr(c, "__key") == "83,3,1,1");
+    teardown_callbacks();
+}
+
+// ── 行为锁: onKeyUp / 原始指针 / onHoverMove JS 槽 ──
+// KeyUp 同 KeyAction 走位置参数通道（x=keyCode / y=modifiers）；指针四槽
+// 载荷 {x,y,gx,gy,dx,dy,pointerId,button}，原始指针事件透传 id/button。
+static void test_keyup_pointer_js_surface() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    CHECK(eval_module("input_cb.mjs",
+                      "globalThis.__keyupText = '';\n"
+                      "globalThis.__pd = ''; globalThis.__pm = ''; globalThis.__pu = '';\n"
+                      "globalThis.__hm = '';\n"
+                      "globalThis.__keyup = function(e) {\n"
+                      "  globalThis.__keyupText = e.keyCode + ',' + e.modifiers + ',' +\n"
+                      "                           (e.ctrlKey ? 1 : 0) + ',' + (e.altKey ? 1 : 0);\n"
+                      "  return true;\n"
+                      "};\n"
+                      "globalThis.__ptr = function(tag) {\n"
+                      "  return function(e) {\n"
+                      "    globalThis[tag] = e.x + ',' + e.y + ',' + e.gx + ',' + e.gy + ',' +\n"
+                      "                     e.pointerId + ',' + e.button;\n"
+                      "    return true;\n"
+                      "  };\n"
+                      "};\n"
+                      "export default null;\n"));
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue ptrFn = JS_GetPropertyStr(c, global, "__ptr");
+    auto makePtrHandler = [&](const char *tag) {
+        JSValue arg = JS_NewString(c, tag);
+        JSValue fn = JS_Call(c, ptrFn, JS_UNDEFINED, 1, &arg);
+        JS_FreeValue(c, arg);
+        return fn;
+    };
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "onKeyUp", JS_GetPropertyStr(c, global, "__keyup"));
+    JS_SetPropertyStr(c, props, "onPointerDown", makePtrHandler("__pd"));
+    JS_SetPropertyStr(c, props, "onPointerMove", makePtrHandler("__pm"));
+    JS_SetPropertyStr(c, props, "onPointerUp", makePtrHandler("__pu"));
+    JS_SetPropertyStr(c, props, "onHoverMove", makePtrHandler("__hm"));
+    JS_FreeValue(c, ptrFn);
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "View"));
+    JS_SetPropertyStr(c, node, "props", props);    // 消费 props
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    JSValueRef ref(c, node);
+    auto v = ElementParser::parseNode(ref);
+    CHECK(v && v->type() == ElementType::View);
+    CHECK(v->handlers.onKeyUp != nullptr);
+    CHECK(v->handlers.onPointerDown != nullptr);
+    CHECK(v->handlers.onPointerMove != nullptr);
+    CHECK(v->handlers.onPointerUp != nullptr);
+    CHECK(v->handlers.onHoverMove != nullptr);
+    JS_FreeValue(c, global);
+
+    // KeyUp：keyCode=65 / modifiers=Alt
+    DispatchEvent up;
+    up.type = DispatchEvent::Type::KeyUp;
+    up.keyCode = 0x41;
+    up.modifiers = 0x4;
+    up.presetTarget = v.get();
+    CHECK(v->onEvent(up));
+    CHECK(jsGlobalStr(c, "__keyupText") == "65,4,0,1");
+
+    // PointerDown：局部/全局坐标 + id/button 透传
+    DispatchEvent pd;
+    pd.type = DispatchEvent::Type::PointerDown;
+    pd.globalX = 10; pd.globalY = 20;
+    pd.pointerId = 3; pd.button = 1;
+    pd.presetTarget = v.get();
+    CHECK(v->onEvent(pd));
+    CHECK(jsGlobalStr(c, "__pd") == "10,20,10,20,3,1");
+
+    // PointerMove：坐标更新，id/button 保持
+    DispatchEvent pm = pd;
+    pm.type = DispatchEvent::Type::PointerMove;
+    pm.globalX = 30; pm.globalY = 40;
+    CHECK(v->onEvent(pm));
+    CHECK(jsGlobalStr(c, "__pm") == "30,40,30,40,3,1");
+
+    // PointerUp 同载荷口径
+    DispatchEvent pu = pm;
+    pu.type = DispatchEvent::Type::PointerUp;
+    CHECK(v->onEvent(pu));
+    CHECK(jsGlobalStr(c, "__pu") == "30,40,30,40,3,1");
+
+    // HoverMove：无按键（button=0），坐标照常
+    DispatchEvent hm;
+    hm.type = DispatchEvent::Type::HoverMove;
+    hm.globalX = 7; hm.globalY = 8;
+    hm.presetTarget = v.get();
+    CHECK(v->onEvent(hm));
+    CHECK(jsGlobalStr(c, "__hm") == "7,8,7,8,0,0");
+
+    teardown_callbacks();
+}
+
+// ── 行为锁: 剪贴板读写往返 ──
+// 未挂服务 → get 返回 null；挂服务后 set→get 往返；空文本按无数据返回 null。
+namespace {
+struct JsMockClipboard : ClipboardService {
+    std::string text;
+    bool getText(std::string &out) override {
+        if (text.empty()) return false;
+        out = text;
+        return true;
+    }
+    bool setText(const std::string &t) override {
+        text = t;
+        return true;
+    }
+};
+}    // namespace
+
+static void test_clipboard_js_roundtrip() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    // 未挂服务：读返回 null（写返回 false 由 set 的既有 fail-soft 面覆盖）
+    CHECK(eval_module("clip_none.mjs",
+                      "import {getClipboardText} from 'kwikui';\n"
+                      "globalThis.__none = getClipboardText() === null;\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__none") == "true");
+
+    JsMockClipboard clip;
+    setRegisteredClipboard(&clip);
+    CHECK(eval_module("clip_round.mjs",
+                      "import {setClipboardText, getClipboardText} from 'kwikui';\n"
+                      "globalThis.__set = setClipboardText('hello');\n"
+                      "globalThis.__get = getClipboardText();\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__set") == "true");
+    CHECK(jsGlobalStr(c, "__get") == "hello");
+
+    clip.text.clear();
+    CHECK(eval_module("clip_empty.mjs",
+                      "import {getClipboardText} from 'kwikui';\n"
+                      "globalThis.__empty = getClipboardText() === null;\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__empty") == "true");
+    setRegisteredClipboard(nullptr);
+    teardown_callbacks();
+}
+
 static void test_window_viewport_surface() {
     reset_callbacks();
     JSContext *c = g_ctx->getPtr();
@@ -1618,6 +2316,39 @@ static void test_safe_area_surface() {
     CHECK(jsGlobalStr(c, "__s") == "{\"top\":40,\"right\":0,\"bottom\":16,\"left\":0,\"keyboard\":300}");
 
     setRegisteredWindow(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: pointerEvents / cursor 解析（ViewProps 命中与指针形状）──
+// 字符串枚举经 parseViewProps 落到 ViewProps：box-none 自身不命中、none
+// 整树放行；cursor 别名（ew-resize→ResizeH）与 canonical 值同源。
+static void test_pointer_cursor_parse() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    auto parseView = [&](const char *pe, const char *cur) {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "pointerEvents", JS_NewString(c, pe));
+        JS_SetPropertyStr(c, props, "cursor", JS_NewString(c, cur));
+        JSValue node = JS_NewObject(c);
+        JS_SetPropertyStr(c, node, "type", JS_NewString(c, "View"));
+        JS_SetPropertyStr(c, node, "props", props);
+        JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+        JSValueRef ref(c, node);
+        return ElementParser::parseNode(ref);
+    };
+
+    auto v1 = parseView("box-none", "pointer");
+    CHECK(v1 && !v1->hitTestNone() && !v1->hitTestSelfAllowed());
+    CHECK(v1 && v1->cursorShape() == CursorShape::Pointer);
+
+    auto v2 = parseView("none", "ew-resize");
+    CHECK(v2 && v2->hitTestNone() && !v2->hitTestSelfAllowed());
+    CHECK(v2 && v2->cursorShape() == CursorShape::ResizeH);
+
+    auto v3 = parseView("auto", "default");
+    CHECK(v3 && !v3->hitTestNone() && v3->hitTestSelfAllowed());
+    CHECK(v3 && v3->cursorShape() == CursorShape::Default);
+
     teardown_callbacks();
 }
 
@@ -2553,6 +3284,11 @@ int main() {
     test_reconcile_token_resolve();      // 同上（reconcile 新建 @token 解析；纯解析无 storm 面）
     test_reconcile_text_flush();         // 同上（reconcile 原地换文排版缓存作废；纯解析无 storm 面）
     test_textview_state_update_reconcile();    // 复现探针：textview demo 点击按钮后按钮消失
+    test_data_only_binding_and_typed_setprop();
+    test_host_state_and_cpp_setprop();
+    test_source_registry_and_writers();
+    test_native_sources_in_components();
+    test_channel_command_to_source_writer();
     test_expansion_uncontrolled_state();    // 同上（Expansion ①：defaultOpen 不回灌 + 保活隐藏；纯解析无 storm 面）
     test_expansion_controlled_and_mutex();  // 同上（Expansion ②③：受控 onToggle 通报专用无固写 + 互斥规约）
     test_image_fit_parse();              // 同上（ImageFit "cover" 解析映射；纯解析无 storm 面）
@@ -2578,8 +3314,12 @@ int main() {
     test_component_state_machine_guards();
     test_scrollview_ensure_visible();     // ScrollView ensureVisible 最小位移/边界收口（纯几何，无 VM）
     test_incremental_ref_raw_wire();
+    test_root_onkeydown_js_surface();
+    test_keyup_pointer_js_surface();
+    test_clipboard_js_roundtrip();
     test_window_viewport_surface();
     test_safe_area_surface();
+    test_pointer_cursor_parse();
     test_scroll_events_js_surface();
     test_textview_draw_ink_in_box();       // 置末段：真字体（加载后不再有文本度量类测试）
     test_reveal_text_scroll_lock();        // 置末段：真字体 + JS revealText 端到端

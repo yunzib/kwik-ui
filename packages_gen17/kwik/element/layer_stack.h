@@ -14,7 +14,7 @@
  * S2-2 自 layer_view 模块拆出为独立模块：View::layers() 上行访问要求
  * view.cppm 能引用本类型（layer_view import view，反向即循环依赖）。
  *
- * 多呈现（清单 §十四）：每棵 UI 树一份（KwikRuntime 成员），经 View 基类
+ * 多呈现：每棵 UI 树一份（KwikRuntime 成员），经 View 基类
  * 服务槽接线（根节点 setTreeService），组件经 View::layers() 上行访问。
  *
  * 职责（只管绘制顺序 + 事件路由根；事件/模态语义留 widget 级）：
@@ -55,14 +55,17 @@ public:
 
     // ── EventTarget 实现（事件路由根）──
     EventTarget *hitTest(Point point) override;
-    /** WindowResize/WindowBack 根直投转发：全局视口/系统返回事实 → base
-     *  树根（RootView 声明 onWindowResize/onBack 的唯一落点）。指针/手势类
-     *  事件不经此函数——走 hitTest 穿透（阶段③自行寻目标）；焦点走
-     *  FocusManager presetTarget 直投。浮层不转发——浮层根生命周期由弹层
-     *  自管，且窗口尺寸/返回消费事实以 base 为准 */
+    /** WindowResize/WindowBack/KeyAction/KeyUp 根直投转发：全局视口/系统返回/
+     *  无焦点键盘事实 → base 树根（RootView 声明 onWindowResize/onBack/
+     *  onKeyDown/onKeyUp 的唯一落点）。KeyAction/KeyUp 仅无焦点时由 EventRouter
+     *  投根；指针/手势类事件不经此函数——走 hitTest 穿透（阶段③自行寻目标）；
+     *  焦点走 FocusManager presetTarget 直投。浮层不转发——浮层根生命周期
+     *  由弹层自管，且窗口尺寸/返回消费事实以 base 为准 */
     bool onEvent(const DispatchEvent &event) override {
         if (base_ && (event.type == DispatchEvent::Type::WindowResize
-                      || event.type == DispatchEvent::Type::WindowBack)) {
+                      || event.type == DispatchEvent::Type::WindowBack
+                      || event.type == DispatchEvent::Type::KeyAction
+                      || event.type == DispatchEvent::Type::KeyUp)) {
             return base_->onEvent(event);
         }
         return false;

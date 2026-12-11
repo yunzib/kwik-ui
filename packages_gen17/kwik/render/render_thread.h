@@ -144,6 +144,22 @@ public:
      */
     void resetFrameStats();
 
+    /**
+     * @brief 挂起 surface（移动端切后台/挂起）
+     *
+     * 渲染线程异步释放 surface 绑定资源（swapchain/VkSurface），期间继续
+     * 消费并丢弃帧（不阻塞 UI 线程提交）；设备/管线/纹理/字形图集保留。
+     * 需在原生窗口失效前调用（Android TERM_WINDOW / 鸿蒙 surfaceDestroyed）。
+     */
+    void suspendSurface();
+
+    /**
+     * @brief 用新原生窗口重建 surface 并恢复渲染（回前台/窗口重建）
+     * @param nativeHandle 新原生窗口句柄
+     * @param width/height 新 surface 物理尺寸（0 = 后端从 surface 读取）
+     */
+    void rebindSurface(void *nativeHandle, int width, int height);
+
     // render_thread.cppm — 暴露 backend 访问器
     RenderBackend *backend() { return backend_.get(); }
 
@@ -187,6 +203,14 @@ private:
     // 窗口引用
     PlatformWindow &window_;
     void *nativeHandle_ = nullptr;
+
+    // ── surface 挂起/重建（UI 线程置位，渲染线程消费）──
+    std::atomic<bool> suspendSurfacePending_{false};
+    std::atomic<bool> rebindSurfacePending_{false};
+    std::atomic<void *> pendingNativeHandle_{nullptr};
+    std::atomic<int> pendingSurfaceW_{0};
+    std::atomic<int> pendingSurfaceH_{0};
+    bool surfaceAvailable_ = true;    // 渲染线程私有：当前后端是否有可用 surface
 
     // 渲染资源
     std::unique_ptr<RenderBackend> backend_;

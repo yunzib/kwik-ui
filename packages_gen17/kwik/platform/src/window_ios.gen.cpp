@@ -18,7 +18,7 @@ bool PlatformWindowIOS::Create(const std::string &title, int width, int height) 
     (void)width;
     (void)height;
     Log::error("PlatformWindowIOS::Create: UIKit 未接线（骨架占位），"
-               "落地见任务清单 T4-61");
+               "落地路径待接");
     return false;
 }
 

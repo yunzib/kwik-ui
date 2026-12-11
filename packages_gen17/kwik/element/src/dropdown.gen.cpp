@@ -107,6 +107,7 @@ protected:
     // 键盘事件（ESC）在无聚焦控件时经 hitTest(0,0) 同样到达本层。
     EventTarget *hitTest(Point point) override {
         if (!registered_ || !props.visible) return nullptr;
+        if (!hitTestSelfAllowed()) return nullptr;    // pointerEvents 放行（浮层不吞点）
         return this;
     }
 

@@ -205,6 +205,7 @@ void Slider::onDraw(Graphics &graphics) {
 // 竖直: Pan/Tap 用 localY, 方向键 ↑↓
 // ============================================================================
 bool Slider::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
     // 事件 global 是滚动视口域，frame 是未滚动域——上溯滚动容器补偏移
     //（ScrollView 内的 Slider 滚动后拖拽映射不断偏、恒钳端点；scroll=0 恒 0）
     Point comp = scrollCompensationOf(*this);

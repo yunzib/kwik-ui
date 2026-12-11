@@ -4,12 +4,12 @@
 // 模块: kwik.app.runtime
 // KwikRuntime — 一个 kwik 运行时实例（每窗口/每呈现场景一个）
 //
-// 多呈现目标支持（当前优化任务清单 §十四，约束推导定稿）：
+// 多呈现目标支持（约束推导定稿）：
 //   聚合一棵 UI 树运行的全部状态：平台窗口引用 + 渲染线程 + JS 上下文 +
 //   树根 + 层树/动画/事件路由 + 帧状态。Application 持有 N 个运行时
 //   （多窗口 = N 个；单窗口旧构造 = 1 个）。
 //
-// 已知限制（多树下，§十四 遗留项）：
+// 已知限制（多树下遗留项）：
 //   - Channel 为全局静态且绑定单一 JS ctx —— 多树时跨树共用一条通道，
 //     完整按树拆分属后续项
 //   - （已消除）原"虚拟键盘注入器全局单份/焦点钩子全局单份"——OSK 注入
@@ -35,6 +35,7 @@
 #include "kwik/core/types.h"
 #include "kwik/core/constraints.h"
 #include "kwik/core/task_queue.h"
+#include "kwik/core/data_source.h"
 
 #include "kwik/std_umbrella.h"
 
@@ -89,6 +90,18 @@ public:
         eventRouter_.feedWindowResize(static_cast<int>(ls.width), static_cast<int>(ls.height));
     }
 
+    /** @brief 图形 surface 失效（切后台/挂起；窗口与运行时保活）
+     *
+     * 移动端语义：Activity/页面只是退到后台，surface 随系统回收。运行时
+     * 不退出——挂起渲染、收起系统输入法，回前台后由 onSurfaceReady 用
+     * 新 ANativeWindow/OHNativeWindow 重建 VkSurface 与 swapchain。
+     * 桌面平台不会产生此事件。 */
+    void onSurfaceLost();
+
+    /** @brief 新图形 surface 就绪（回前台/窗口重建）：重建 surface + swapchain
+     *  @param width/height 新 surface 物理尺寸（0 = 由后端从 surface 读取） */
+    void onSurfaceReady(int width, int height);
+
     // ═══════════════ 访问器 ═══════════════
     QuickJSContext &jsContext() { return jsCtx_; }
     PlatformWindow &window() { return window_; }
@@ -99,6 +112,54 @@ public:
 
     /** @brief 标记需要重新解析 JS 并重建 View 树 */
     void requestRender() { jsCtx_.requestRender(); }
+
+    // ═══════════════ 宿主数据直写（四通道） ═══════════════
+
+    /** @brief 宿主 State 句柄：C++ 直接写 JS `new HostState(name, initial)` 的顶层标量 */
+    class StateHandle {
+    public:
+        StateHandle() = default;
+        /** 通常由 KwikRuntime::state() 创建；直接构造须保证 runtime 生命周期 */
+        StateHandle(KwikRuntime &rt, std::string name) : rt_(&rt), name_(std::move(name)) {}
+
+        /** 注册是否存在（UI 线程查询；worker 直接 set*，内部自动 marshal） */
+        bool valid() const;
+        bool setNumber(std::string_view key, double value);
+        bool setBool(std::string_view key, bool value);
+        bool setString(std::string_view key, std::string value);
+
+    private:
+        KwikRuntime *rt_ = nullptr;
+        std::string name_;
+    };
+
+    /** @brief 取命名 State 句柄（JS 侧需先 `new HostState(name, initial)`） */
+    StateHandle state(std::string name) { return StateHandle(*this, std::move(name)); }
+
+    // ── Native Source（第二通道：宿主拥有的趋势/表格/自定义数据）──
+
+    /** @brief 本运行时数据源注册表（自定义源 add/findAs/notify） */
+    SourceRegistry &sources() { return sources_; }
+
+    /** @brief 取/建系列写端（容量仅创建时生效；任意线程写，UI 自动失效） */
+    SeriesWriter series(std::string name, std::size_t capacity = 1024) {
+        return sources_.series(name, capacity);
+    }
+    /** @brief 取/建表格写端 */
+    TableWriter table(std::string name) { return sources_.table(std::move(name)); }
+    /** @brief 取/建通用动态值写端 */
+    ValueWriter value(std::string name) { return sources_.value(std::move(name)); }
+
+    /** @brief 移除命名数据源（Writer 仍存活；已挂视图收到空刷新） */
+    bool removeSource(std::string_view name) { return sources_.remove(name); }
+
+    /** @brief 自定义源更新后的显式 UI 失效入口 */
+    void notifySource(std::string_view name) { sources_.notify(name); }
+
+    /** @brief 宿主直接写 View 属性（setProp 逃生门；不持久，worker 自动 marshal） */
+    bool setPropNumber(const char *id, const char *prop, double value);
+    bool setPropBool(const char *id, const char *prop, bool value);
+    bool setPropString(const char *id, const char *prop, const char *value);
 
     /** @brief 帧门：本树是否需要渲染一帧（动画/脏/重绘请求） */
     bool needsFrame() const;
@@ -128,6 +189,7 @@ private:
     Config config_;
     RenderThread renderThread_;
     QuickJSContext jsCtx_;
+    SourceRegistry sources_;    // 宿主数据源（声明早于 tree_：树/适配器析构时仍存活）
     std::unique_ptr<ClipboardService> clipSvc_;    // 剪贴板服务（每树一份，适配本树窗口）
     std::unique_ptr<TextSelectionService> selectionSvc_;    // 文本选区服务（每树一份，槽 4 接线）
     // 输入会话（每树一份，槽 5 接线；FocusManager 焦点变化钩子发布快照）。

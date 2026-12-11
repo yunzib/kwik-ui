@@ -23,7 +23,7 @@ bool View::sLayoutPhase = false;
 // ViewEventHandlers 实现
 // ============================================================================
 bool ViewEventHandlers::dispatch(int code, float localX, float localY, float globalX, float globalY,
-                                 float panDx, float panDy) {
+                                 float panDx, float panDy, std::int32_t pointerId, std::uint8_t button) {
     // 事件码 → 槽位映射 (与 dispatchEventTypeToCode 约定一致)
     std::function<bool(const PointerArgs &)> *slot = nullptr;
     switch (code) {
@@ -31,10 +31,16 @@ bool ViewEventHandlers::dispatch(int code, float localX, float localY, float glo
     case 1: slot = &onLongPress; break;     // LongPress
     case 2: slot = &onHoverEnter; break;    // HoverEnter
     case 3: slot = &onHoverLeave; break;    // HoverLeave
+    case 4: slot = &onHoverMove; break;     // HoverMove（悬停移动）
     case 5: slot = &onPanBegin; break;      // PanBegin（拖动开始）
     case 6: slot = &onPanMove; break;       // PanMove（拖动中）
     case 7: slot = &onPanEnd; break;        // PanEnd（拖动结束）
+    case 8: slot = &onPointerDown; break;   // PointerDown（原始指针）
+    case 9: slot = &onPointerUp; break;     // PointerUp（原始指针）
+    case 12: slot = &onPointerMove; break;  // PointerMove（原始指针）
     case 28: slot = &onContextMenu; break;  // ContextMenu（与 dispatchEventTypeToCode 码 28 同源）
+    case 20: slot = &onKeyDown; break;      // KeyAction（x=keyCode / y=modifiers；焦点未消费沿祖先冒泡）
+    case 31: slot = &onKeyUp; break;        // KeyUp（载荷同 KeyAction）
     case 26: slot = &onWindowResize; break; // WindowResize（载荷=尺寸，X/Y 传递统一位置参数约定）
     case 29: slot = &onWindowStateChange; break; // WindowStateChanged（x=0/1/2 普通/最大化/最小化）
     case 30: slot = &onBack; break;         // WindowBack（系统返回；根声明消费防系统默认）
@@ -43,8 +49,8 @@ bool ViewEventHandlers::dispatch(int code, float localX, float localY, float glo
     if (!*slot) return false;    // 未绑定 → 不消费, 继续冒泡
     // 调用回调; 返回值为 consumed 语义 (JS 适配层调用成功恒返回 true, 异常返回 false)
     // 键盘/resize 路径 globalX/Y 传 0（载荷语义在 x/y 通道）；pan 族 dx/dy
-    // 为相对按下点累计位移，其余事件恒 0
-    return (*slot)(PointerArgs{localX, localY, globalX, globalY, panDx, panDy});
+    // 为相对按下点累计位移，其余事件恒 0；pointerId/button 仅原始指针载荷
+    return (*slot)(PointerArgs{localX, localY, globalX, globalY, panDx, panDy, pointerId, button});
 }
 
 /** @brief 布局控件（增量：frame 未动 且 子节点无测量变更 → 跳过子树重排） */
@@ -250,7 +256,7 @@ void View::onLayout() {
 }
 
 // ============================================================================
-// View::draw — 保留式清单路径（唯一渲染路径，方案见 当前优化任务清单.md §1.6）
+// View::draw — 保留式清单路径（唯一渲染路径）
 //
 //   自身脏/首帧   → encodeList：三明治内跑完整 onDraw（自身图元 + 子级引用
 //                  挂入本清单），发布不可变快照，伤害 = lastPaintBounds_∪新bounds
@@ -484,13 +490,30 @@ void View::encodeList(Graphics &graphics) {
 
     graphics.save();                  // 三明治：快照调用方状态
     graphics.pushSink(&list);
+    if (!isEnabled()) graphics.setOpacity(0.45f * props.opacity);    // disabled 统一置灰
     onDraw(graphics);                 // 虚分发：自身图元 + 子级引用挂入
+    drawFocusIndicator(graphics);     // 统一焦点环：顶层叠加（组件自绘者跳过）
     graphics.popSink();
     graphics.restore();               // 配对三明治 save（onDraw 内部已自平衡）
 
     // 发布：拷贝为不可变快照（§1.6：快照一经发布只读）。槽位在途期间由
     // FrameSubmit 持有的 shared_ptr 托底；pendingList_ 原地重编互不影响
     publishedList_ = std::make_shared<DisplayList>(*pendingList_);
+}
+
+// ============================================================================
+// drawFocusIndicator — 统一键盘焦点环
+//
+// 2px 圆角描边内缩 1px（压在控件边框内侧），默认 #4285F4 与编辑器的
+// focusedBorderColor 同色；Input/TextArea 已自绘聚焦边框，不叠加。
+// 焦点态由 FocusGained/Lost 标脏触发重编，环随清单快照缓存，稳态零成本。
+// ============================================================================
+void View::drawFocusIndicator(Graphics &graphics) {
+    if (!keyboardFocused_ || drawsOwnFocusIndicator()) return;
+    if (frame.width < 4.0f || frame.height < 4.0f) return;
+    const Color kRing{66, 133, 244, 255};
+    Rect ring{frame.x + 1.0f, frame.y + 1.0f, frame.width - 2.0f, frame.height - 2.0f};
+    graphics.drawRoundedRectStroke(ring, std::max(0.0f, props.borderRadius - 1.0f), kRing, 2.0f);
 }
 
 // ============================================================================
@@ -522,6 +545,7 @@ void View::publishEmptyList(Graphics &graphics) {
 // ============================================================================
 EventTarget *View::hitTest(Point point) {
     if (!props.visible) return nullptr;    // 不可见 → 跳过整棵子树
+    if (hitTestNone()) return nullptr;     // pointerEvents:none → 自身+子树整体放行
 
     // ── 先遍历子节点 ──
     // 子节点可能视觉上溢出当前 frame（如 Flex 布局中 gap 使子节点超出容器），
@@ -556,6 +580,7 @@ EventTarget *View::hitTest(Point point) {
     // 移到此位置后，溢出父容器的子节点不被当前 frame 阻拦；
     // 只有没有任何子节点命中时，才判断点击是否落在自身区域内。
     if (!frame.contains(point)) return nullptr;
+    if (!hitTestSelfAllowed()) return nullptr;    // box-none：自身不参与，空白区放行
     return this;
 }
 
@@ -860,8 +885,16 @@ FocusArgs focusArgsOf(const View &v) {
 }    // namespace
 
 bool View::onEvent(const DispatchEvent &event) {
-    // 键盘事件: 使用 keyCode/charCode 而非坐标
+    // disabled：自身或祖先禁用时拒绝交互事件；FocusLost 例外（清焦点环/键盘态）
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    // 键盘事件: 使用 keyCode/charCode 而非坐标；Enter/Space 先走控件激活
+    //（Button 点击 / 勾选翻转 / 选中切换），未响应再落普通处理器链
     if (event.type == DispatchEvent::Type::KeyAction) {
+        if ((event.keyCode == 13 || event.keyCode == 32) && keyboardActivate()) return true;
+        return handlers.dispatch(dispatchEventTypeToCode(event.type), static_cast<float>(event.keyCode),
+                                 static_cast<float>(event.modifiers));
+    }
+    if (event.type == DispatchEvent::Type::KeyUp) {
         return handlers.dispatch(dispatchEventTypeToCode(event.type), static_cast<float>(event.keyCode),
                                  static_cast<float>(event.modifiers));
     }
@@ -888,10 +921,18 @@ bool View::onEvent(const DispatchEvent &event) {
     // 本节点 publishedTraits()（FocusManager 会话快照同源；非编辑器回退
     // Text）——观察面批次，onFocus/onBlur 从无参升级为受控载荷
     if (event.type == DispatchEvent::Type::FocusGained) {
+        if (!keyboardFocused_) {
+            keyboardFocused_ = true;
+            markDirty();    // 焦点环出现：本节点重编
+        }
         if (handlers.onFocus) { handlers.onFocus(focusArgsOf(*this)); return true; }
         return false;
     }
     if (event.type == DispatchEvent::Type::FocusLost) {
+        if (keyboardFocused_) {
+            keyboardFocused_ = false;
+            markDirty();    // 焦点环消失：清旧环区域
+        }
         if (handlers.onBlur) { handlers.onBlur(focusArgsOf(*this)); return true; }
         return false;
     }
@@ -903,16 +944,45 @@ bool View::onEvent(const DispatchEvent &event) {
     Point comp = scrollCompensationOf(*this);
     Point local = {event.globalX + comp.x - frame.x, event.globalY + comp.y - frame.y};
     int code = dispatchEventTypeToCode(event.type);
-    // pan 族事件透传 panDx/panDy（相对按下点累计位移），其余事件字段恒 0
-    return handlers.dispatch(code, local.x, local.y, event.globalX, event.globalY, event.panDx, event.panDy);
+    // pan 族事件透传 panDx/panDy（相对按下点累计位移），其余事件字段恒 0；
+    // 原始指针事件透传 pointerId/button
+    return handlers.dispatch(code, local.x, local.y, event.globalX, event.globalY, event.panDx, event.panDy,
+                             event.pointerId, event.button);
 }
 
-// View::acceptsFocus — 默认返回 false, 子类重写
+// 指针命中选择：pointerEvents auto/none/box-none（CSS 对应物）
+bool View::hitTestNone() const { return props.pointerEvents == PointerEvents::None; }
+bool View::hitTestSelfAllowed() const { return props.pointerEvents == PointerEvents::Auto; }
+CursorShape View::cursorShape() const {
+    if (!isEnabled()) return CursorShape::NotAllowed;    // 禁用控件悬停提示
+    return props.cursor;
+}
+
+// View::isEnabled — disabled 自身或沿祖先链级联（表单整体禁用）
+bool View::isEnabled() const {
+    if (props.disabled) return false;
+    EventTarget *p = parent();
+    return !p || p->isEnabled();
+}
+
+// View::acceptsFocus — 编辑控件 + 表单交互控件（Tab 焦序覆盖）
 bool View::acceptsFocus() const {
-    return type() == ElementType::Input || type() == ElementType::TextArea || type() == ElementType::TextView;
+    if (!isEnabled()) return false;
+    switch (type()) {
+    case ElementType::Input:
+    case ElementType::TextArea:
+    case ElementType::TextView:
+    case ElementType::Button:
+    case ElementType::Checkbox:
+    case ElementType::RadioButton:
+    case ElementType::Switch:
+    case ElementType::Tabs:
+    case ElementType::Slider: return true;
+    default: return false;
+    }
 }
 
-// View::findEscapeConsumer — H6 ESC 显式查询：逆 z 序（后添加者视觉在上层
+// View::findEscapeConsumer — ESC 显式查询：逆 z 序（后添加者视觉在上层
 // 优先）递归子树，命中 acceptsEscape 的最顶层组件即返回；无命中再查自身
 EventTarget *View::findEscapeConsumer() {
     for (auto it = children.rbegin(); it != children.rend(); ++it) {

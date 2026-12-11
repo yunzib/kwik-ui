@@ -62,9 +62,6 @@ public:
     void clearFillGradient() { fillGradient_.reset(); }
     void clearStrokeGradient() { strokeGradient_.reset(); }
 
-    float fillStyle() const { return 0; }    // getter 暂未使用
-    float strokeStyle() const { return 0; }
-
     void fillRect(float x, float y, float w, float h);
     void strokeRect(float x, float y, float w, float h);
     void clearRect(float x, float y, float w, float h);

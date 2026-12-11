@@ -77,8 +77,11 @@ protected:
     Size onMeasure(Constraints constraints) override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /// 键盘激活（Enter/Space）：翻转开关 + 绑定回写 + onChange
+    bool keyboardActivate() override;
 
 private:
+    bool toggle();    ///< 开关翻转（Tap 与键盘激活共用）
     SwitchProps sp_;
     // 受控回写门基准（同 Slider.lastParsedValue_/ProgressBar.lastParsedValue_
     // 惯例）：上一轮 reconcile 解析的声明式 checked 字面量，显式构造时取构造

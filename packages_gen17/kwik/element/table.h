@@ -76,15 +76,23 @@ public:
 
 	/**
 	 * @brief 设置表格数据源 (element_parser 注入)
-	 * @param ds 数据源实例, Table 接管所有权
-	 *
-	 * 数据源为引擎中立接口; JS 数组实现 (JsTableDataSource) 在 bridge 层。
-	 * 重复调用 (reconcile 复用) 时旧数据源随 unique_ptr 覆盖自动析构。
+	 * @param ds 数据源实例 (unique_ptr 转 shared_ptr, Table 共享持有)
 	 */
 	void setData(std::unique_ptr<TableDataSource> ds) {
+		setDataSource(std::shared_ptr<TableDataSource>(std::move(ds)));
+	}
+
+	/** @brief 设置数据源（Native Source 适配器 / 自定义 TableDataSource 共用） */
+	void setDataSource(std::shared_ptr<const TableDataSource> ds) {
 		data_ = std::move(ds);
-		clampScrollY();    // 行数变化（JS 原地增删）后偏移可能越界
+		refreshData();
+	}
+
+	/** @brief 数据源内容变化：行数/单元格更新后重新夹紧滚动并重绘 */
+	void refreshData() {
+		clampScrollY();    // 行数变化（JS/native 原地增删）后偏移可能越界
 		markDirty();
+		requestLayout();
 	}
 
 	/**
@@ -93,7 +101,7 @@ public:
 	 *
 	 * 供 bridge 层 event_adapter 在 onRowClick 时回取行数据。
 	 */
-	TableDataSource *dataSource() const { return data_.get(); }
+	const TableDataSource *dataSource() const { return data_.get(); }
 
 	// ── EventTarget 接口（虚拟化滚动）──
 	bool scrollable() const override { return true; }
@@ -124,7 +132,7 @@ private:
 	TableProps tp_;
 
 	// ─── 数据源 (引擎中立, 可为空) ────────────────────
-	std::unique_ptr<TableDataSource> data_;
+	std::shared_ptr<const TableDataSource> data_;
 
 	// ─── 字体缓存 ─────────────────────────────────────
 	FontId fontId_ = kInvalidFontId;    // TextRenderPipeline 字体 ID, 首次 onDraw 初始化

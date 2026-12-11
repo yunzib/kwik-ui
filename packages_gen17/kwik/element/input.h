@@ -59,6 +59,11 @@ public:
         text_ = val;
         cursorPos_ = val.length();
         selectionStart_ = cursorPos_;    // 换值选区失效（偏移随旧文本作废）
+        undoStack_.clear();    // 外部权威写入重置编辑历史
+        redoStack_.clear();
+        undoCursor_.clear();
+        redoCursor_.clear();
+        lastTypeMs_ = 0;
         textDirty_ = false;    // 外部权威写入（State notify / setProp）覆盖待回写标记
         markDirty();           // 文本/光标已变：驱动重绘并让会话快照刷新
     }
@@ -138,6 +143,8 @@ protected:
     Size onMeasure(Constraints constraints) override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /// 聚焦边框自绘（focusedBorderColor），不叠加基类焦点环
+    bool drawsOwnFocusIndicator() const override { return true; }
 
 private:
     InputProps input_;
@@ -152,6 +159,12 @@ private:
     std::uint64_t lastTapMs_ = 0;    // 双击检测：上次 Tap 时间戳 ms（<400ms 且 <6px 判双击）
     float lastTapX_ = 0;
     float lastTapY_ = 0;
+
+    // ── 编辑历史（Ctrl+Z/Y；连续字符输入 500ms 合并）──
+    static constexpr std::size_t kMaxUndoSteps_ = 100;
+    std::vector<std::string> undoStack_, redoStack_;
+    std::vector<std::size_t> undoCursor_, redoCursor_;
+    long long lastTypeMs_ = 0;
 
     std::shared_ptr<TextLayoutResult> textResult_;           // 文字排版结果
     std::shared_ptr<TextLayoutResult> placeholderResult_;    // 占位符排版结果
@@ -169,10 +182,13 @@ private:
     bool insertAtCursor(const std::string &utf8);
     void deleteBeforeCursor();
     void deleteAfterCursor();
-    void moveCursorLeft();
-    void moveCursorRight();
-    void cursorToHome();
-    void cursorToEnd();
+    void pushUndo(bool coalesceTyping = false);
+    void undo();
+    void redo();
+    void moveCursorLeft(bool extend = false);
+    void moveCursorRight(bool extend = false);
+    void cursorToHome(bool extend = false);
+    void cursorToEnd(bool extend = false);
     // ── 点击定位光标 ──
     /** Tap 坐标 → 光标字节位（与 onDraw 同口径排版；空文本恒 0，无字形退端点） */
     std::size_t tapCursorByte(const DispatchEvent &event);

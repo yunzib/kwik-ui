@@ -95,6 +95,17 @@ int Application::run() {
                     quitIfAllClosed();
                     return;
                 }
+                if (rawEvent.action == RawEvent::Action::WindowSurfaceLost) {
+                    // 切后台/挂起：surface 没了但窗口还活着——运行时保活，
+                    // 只挂起渲染（移动端 Android/鸿蒙；桌面不产生该事件）
+                    rtPtr->onSurfaceLost();
+                    return;
+                }
+                if (rawEvent.action == RawEvent::Action::WindowSurfaceReady) {
+                    // 回前台/新 surface：重建 VkSurface+swapchain，恢复渲染
+                    rtPtr->onSurfaceReady(rawEvent.width, rawEvent.height);
+                    return;
+                }
                 if (rawEvent.action == RawEvent::Action::WindowResize && rawEvent.width > 0 &&
                     rawEvent.height > 0) {
                     rtPtr->onWindowResize(rawEvent.width, rawEvent.height);

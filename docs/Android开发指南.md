@@ -1,9 +1,17 @@
 # KwiK UI Android 开发指南
 
 > 面向应用开发者的 Android 集成手册。框架在 Android 上走 **cxx17 快照线**
-> （`packages_gen17/`，经典头/TU，零模块零转译零 Python），窗口壳为
-> NativeActivity + `android_native_app_glue`，渲染走系统 Vulkan，JS 以字节码
-> 嵌入最终 so。Android 应用 = 单个 `libkwik-android.so` + 资源，零 Java 代码。
+> （`packages_gen17/`，经典头/TU，零模块零转译零 Python），渲染走系统 Vulkan，
+> JS 以字节码嵌入最终 so。Android 应用 = 单个 `libkwik-android.so` + 资源 +
+> 一个很小的 Java 窗口壳（`com.kwik.KwikActivity`，`classes.dex` 随 APK 打包；
+> 业务仍全在 C++/JS）。
+>
+> 窗口壳为什么需要 Java：NativeActivity 会把窗口 surface 交给 native
+> （`Window.takeSurface`），窗口 surface 一被系统回收就没有任何内容可呈现，
+> 任务切换/重启过渡期间会漏出桌面。`KwikActivity` 在窗口 attach 之前把
+> surface 交还框架（主题背景由框架绘制），另挂全屏 `SurfaceView` 作为
+> native 渲染目标（`ANativeWindow_fromSurface` 经 JNI 交给 Vulkan）——
+> 与 QtActivity + QtSurface 同构。
 
 效果（微信风格示例，`examples/external-android`）：
 
@@ -13,15 +21,16 @@
 
 ## 一、环境安装
 
-### 1.1 JDK（APK 签名用）
+### 1.1 JDK（APK 签名 / dex 用）
 
-`keytool` / `apksigner` 是 JDK 自带工具，需要 Java 运行环境：
+`keytool` / `apksigner` / `javac` / `d8` 需要 JDK：
 
 ```powershell
-java -version    # 有输出即可（JDK 8+）
+java -version    # 需要 11+（d8.jar 是 class file 55；JDK 8 会报 JNI 错误）
 ```
 
-未安装时装任意发行版并把 `bin` 加入 PATH。
+未安装时装任意发行版并把 `bin` 加入 PATH；也可用 `KWIK_JAVA_HOME` 显式指定
+（`build_apk.py` 按 `KWIK_JAVA_HOME` → `JAVA_HOME` → 常见安装位置查找）。
 
 ### 1.2 Android NDK r27c（约 1GB zip，解压约 4GB）
 
@@ -140,15 +149,15 @@ Debug 档不嵌入字节码，仅适合框架自检。
 
 ```
 examples/external-android/
-├─ CMakeLists.txt          # 源级集成 + NativeActivity 壳 + kwik_js 嵌入
+├─ CMakeLists.txt          # 源级集成 + 窗口壳（KwikActivity）+ kwik_js 嵌入
 ├─ main.cpp                # android_main：attach 窗口 → createRuntime → run()
-├─ AndroidManifest.xml     # NativeActivity 声明（hasCode=false）
-├─ res/                    # 启动图标（自适应图标，纯 XML）
+├─ AndroidManifest.xml     # com.kwik.KwikActivity 声明（hasCode=true）
+├─ res/                    # 启动图标 + 主题（windowBackground = 应用底色）
 │  ├─ mipmap-anydpi-v26/ic_launcher.xml
 │  ├─ drawable/ic_launcher_foreground.xml
-│  └─ values/ic_launcher_background.xml
+│  └─ values/{ic_launcher_background,styles}.xml
 ├─ js/main.js              # 应用入口（微信风格示例）
-└─ build_apk.py            # aapt2 → 塞 so → zipalign → apksigner → adb install
+└─ build_apk.py            # javac/d8 → aapt2 → 塞 so+dex → zipalign → apksigner
 ```
 
 ### 3.2 CMakeLists 要点
@@ -166,7 +175,7 @@ set_target_properties(kwik-ui::compile_js_bundle PROPERTIES
     IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/../../build/tools/compile_js_bundle.exe")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/Bytecode.cmake")
 
-# ③ NativeActivity 壳（SHARED）
+# ③ 窗口壳（KwikActivity 继承 NativeActivity，SHARED）
 add_library(kwik-android SHARED main.cpp)
 # glue 源必须随最终 so 编入：ANativeActivity_onCreate 是系统 dlsym 入口、
 # 无内部引用——放进静态库会因无人拉取而缺失，加载时报 UnsatisfiedLinkError
@@ -181,15 +190,19 @@ kwik_js(kwik-android ENTRY "${CMAKE_CURRENT_SOURCE_DIR}/js/main.js")
 ### 3.3 AndroidManifest.xml
 
 ```xml
-<manifest package="com.kwik.demo" android:versionCode="1" android:versionName="0.4.0">
+<manifest package="com.kwik.demo" android:versionCode="1" android:versionName="0.5.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
     <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
     <application android:label="KwiK Demo"
                  android:icon="@mipmap/ic_launcher"
                  android:roundIcon="@mipmap/ic_launcher"
-                 android:hasCode="false">
-        <activity android:name="android.app.NativeActivity"
+                 android:hasCode="true"
+                 android:enableOnBackInvokedCallback="true"
+                 android:theme="@style/KwikTheme">
+        <activity android:name="com.kwik.KwikActivity"
                   android:exported="true"
+                  android:launchMode="singleTask"
+                  android:windowSoftInputMode="adjustNothing"
                   android:configChanges="orientation|keyboardHidden|screenSize">
             <!-- so 名（lib 前缀/扩展名由系统补全） -->
             <meta-data android:name="android.app.lib_name" android:value="kwik-android"/>
@@ -202,8 +215,14 @@ kwik_js(kwik-android ENTRY "${CMAKE_CURRENT_SOURCE_DIR}/js/main.js")
 </manifest>
 ```
 
-`hasCode=false` = 零 Java/dex；入口由 glue 的
-`ANativeActivity_onCreate` → `android_main` 驱动。
+- `hasCode=true`：APK 带 `classes.dex`（`KwikActivity` 窗口壳 +
+  `KwikImeBridge` 系统输入法桥），入口仍是 glue 的
+  `ANativeActivity_onCreate` → `android_main`（`KwikActivity` 继承
+  NativeActivity，只接管窗口 surface 与输入法，不碰业务）
+- `KwikTheme.windowBackground` 取应用主背景色（示例 `#EDEDED`）：窗口
+  surface 回收/重建的那几帧，框架画的就是这个底色
+- `adjustNothing`：surface 不随键盘缩放，键盘遮挡由框架从布局视口扣除
+- `singleTask`：点图标回前台复用同一 Activity/运行时（后台保活）
 
 ### 3.4 启动图标
 
@@ -223,15 +242,42 @@ python build_apk.py            # 打包 + 签名
 python build_apk.py --install  # 打包 + adb install + 启动
 ```
 
-脚本内部五步：
+脚本内部步骤：
 
 1. `keytool` 生成本地 debug.keystore（首跑）+ 转 PKCS12
-2. `aapt2 compile --dir res` → 资源 zip；`aapt2 link --manifest …` → 基础 APK
-3. zipfile 塞入 `lib/arm64-v8a/libkwik-android.so`
-4. `zipalign -f 4`
-5. `apksigner sign`（v2；debug 库）
+2. `javac`（`packages/platform/android/java` 下的 `KwikActivity` +
+   `KwikImeBridge`）→ `d8` 生成 `classes.dex`
+3. `aapt2 compile --dir res` → 资源 zip；`aapt2 link --manifest …` → 基础 APK
+4. zipfile 塞入 `lib/arm64-v8a/libkwik-android.so` 与 `classes.dex`
+5. `zipalign -f 4`
+6. `apksigner sign`（v2；debug 库）
+7. `--install` 时 `adb install -r` 并 `am start` 到
+   `com.kwik.demo/com.kwik.KwikActivity`
 
-### 3.6 改名 / 定制
+### 3.6 窗口壳与 surface 生命周期（KwikActivity）
+
+`packages/platform/android/java/com/kwik/KwikActivity.java`：
+
+- `onCreate` 里 `super.onCreate` 之后立刻 `getWindow().takeSurface(null)`：
+  NativeActivity 已把窗口 surface 拿走，此时窗口还没 attach
+  （`ViewRootImpl.setView` 在 `handleResumeActivity` 里才读这个状态），
+  取回一定生效——窗口恢复由框架绘制主题背景
+- 全屏：`setDecorFitsSystemWindows(false)` + 旧版
+  `SYSTEM_UI_FLAG_LAYOUT_*`（MIUI/HyperOS 上仅靠前者仍会 inset，视口会缩水）
+- 全屏 `SurfaceView`（`setZOrderOnTop(true)`，窗口不打洞）：
+  `surfaceChanged` 经 `nativeSurfaceChanged` 把 `Surface` 交给 native，
+  `ANativeWindow_fromSurface` 取得独立引用入队，`PollEvents` 在框架线程
+  按序派发 `WindowSurfaceReady/Lost`；`surfaceDestroyed` 派发 Lost
+- 首绘门槛（`GateSurfaceView`）：每次新 surface 建好后先跳过 2 次窗口
+  绘制——系统按“Activity 这次重绘”同步开窗转场（`BLASTSyncEngine`），
+  重绘推迟两帧后 Vulkan 首帧能赶在转场第一帧之前入队，快速重开时不会再
+  出现“只有窗口背景”的空窗（表现为闪一下/关掉又弹出）
+
+native 侧（`packages/platform/src/window_android.cpp`）同时保留 glue 的
+`APP_CMD_INIT_WINDOW/TERM_WINDOW` 路径：换成普通 `android.app.NativeActivity`
+壳（无 Java）时仍可运行，只是没有上面这些窗口兜底。
+
+### 3.7 改名 / 定制
 
 | 项 | 位置 |
 |---|---|
@@ -297,8 +343,11 @@ Root({
 ```
 
 - 返回 `true` = 树内消费（页面栈返回）
-- 返回 `false` = 未消费 → 框架调 `CloseWindow()` → `ANativeActivity_finish`
-  → 关 Activity 回桌面（等价系统默认行为）
+- 返回 `false` = 未消费 → 框架调 `CloseWindow()` → 任务级回退
+  （`moveTaskToBack`，与底部上滑同一任务过渡）：Activity 只 stop 不销毁，
+  surface 销毁 → 运行时挂起；点图标热恢复（同一 Activity/JS 状态）
+- Android 13+ 走 `OnBackInvokedCallback`（不注入 BACK 键）；系统认定返回
+  已被 app 处理，不会 finish 重建 Activity
 - `onBack` **只认根节点**（与 `onWindowResize` 同落点）；挂在子节点不会生效
 
 ### 4.5 布局要点（小屏适配）
@@ -351,7 +400,7 @@ Input({
 
 ```powershell
 C:\software\platform-tools\adb.exe install -r kwik-demo.apk
-C:\software\platform-tools\adb.exe shell am start -n com.kwik.demo/android.app.NativeActivity
+C:\software\platform-tools\adb.exe shell am start -n com.kwik.demo/com.kwik.KwikActivity
 C:\software\platform-tools\adb.exe logcat -c
 C:\software\platform-tools\adb.exe logcat -s kwik      # 框架日志（tag=kwik）
 ```
@@ -377,7 +426,8 @@ C:\software\platform-tools\adb.exe pull /sdcard/demo.mp4 .
 | 启动白屏/黑屏 | 等 `[android] surface 就绪` 日志；首帧前 surface 异步下发 |
 | 点击后长时间无响应（ANR） | 主循环在无 fd 平台已做 4ms 轮询钳；自定义平台回调/JS 死循环会复现——看 `FPS` 日志是否归零 |
 | 返回键/侧滑无效 | `onBack` 必须声明在 `Root` 上；子节点声明不生效 |
-| 返回不到桌面 | 根 `onBack` 需返回 `false`（未消费）才走默认关 Activity |
+| 返回不到桌面 | 根 `onBack` 需返回 `false`（未消费）才走任务级回退（`moveTaskToBack`） |
+| 侧滑退桌面后快速点图标闪一下 | 已由 `KwikActivity` 首绘门槛修复（surface 重建后挡两帧，等 Vulkan 首帧）；自绘壳需保留同等同步，见 §3.6 |
 | 中文显示为方块 | `fontDirs` 未包含 `/system/fonts` 或该目录不可读 |
 | 画面只有屏幕 1/4 / 模糊 | 旧版遗留坑：壳端已 `ANativeWindow_setBuffersGeometry` 设全尺寸；确认用的是当前 `window_android` |
 | 点击卡片无反应 | 布局问题（容器宽度收缩/遮挡）优先于事件问题——见 §4.5 |
@@ -395,8 +445,11 @@ C:\software\platform-tools\adb.exe pull /sdcard/demo.mp4 .
 - **扩展边界**：video（FFmpeg）/ g3d（fastgltf C++23）未入 Android 构建；
   chart / gauge 可用
 - **多点触控**：当前只取主指针（pointer 0），多指手势未支持
-- **预测式返回**（Android 14+ `OnBackInvokedCallback` 跟手动画）：未接入，
-  走传统 BACK 键路径（targetSdk 34）
+- **预测式返回**（Android 14+ `OnBackInvokedCallback` 跟手动画）：只注册了
+  返回回调（手势统一走 app 处理），未接入跟手预览动画
+- **MIUI/HyperOS 转场**：快速侧滑返回后立刻点图标时，系统会先 stop 应用再
+  启动；`KwikActivity` 用首绘门槛把“窗口重绘”压后两帧，让系统开窗转场等
+  Vulkan 首帧（详见 §3.6）。去掉这个门槛会复现“关掉又弹出”的闪动
 - **横竖屏切换**：`configChanges` 抑制了 Activity 重建，旋转后需重启应用
   才能按新尺寸重建 swapchain
 - **软件渲染**：Android 只支持 Vulkan 路径（`LockBackBuffer` 不可用）

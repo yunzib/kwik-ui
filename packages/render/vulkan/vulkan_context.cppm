@@ -114,6 +114,10 @@ public:
     bool initialize(void *nativeHandle, bool enable3D = false, int width = 0, int height = 0);
     void shutdown();
     bool resize(int width, int height);    // 返回 bool
+    /** @brief 释放 surface 绑定资源（切后台/挂起；设备/管线/纹理保留） */
+    void releaseSurface();
+    /** @brief 用新原生窗口重建 surface + swapchain（回前台/窗口重建） */
+    bool rebindSurface(void *nativeHandle, int width, int height);
 
     // ── 帧控制 ──
     /** @brief 结转伤害账本 + 开帧（无持久画布的增量绘制核心）
@@ -277,6 +281,7 @@ private:
     bool createLogicalDevice();
     bool createDepthImage();
     void destroyCanvas();
+    bool createSurface(void *nativeHandle);
     bool createSwapchain(VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE);
     void cleanupSwapchain();
     bool createRenderPass();

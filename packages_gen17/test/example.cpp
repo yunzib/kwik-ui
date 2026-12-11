@@ -330,6 +330,9 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "treemenu") return "../../test/ui/treemenu.js";
         if (arg == "expansion") return "../../test/ui/expansion.js";    // Expansion 可展开容器原子（A1）
         if (arg == "lazylist") return "../../test/ui/lazylist.js";
+        if (arg == "scroll_events") return "../../test/ui/scroll_events.js";    // onScroll/onReachEnd/refreshItems 自检
+        if (arg == "form_keyboard") return "../../test/ui/form_keyboard.js";    // 纯键盘表单（焦序/激活/焦点环）
+        if (arg == "pointer_cursor") return "../../test/ui/pointer_cursor.js";  // pointerEvents 穿透 + cursor 形状
         if (arg == "keyboard") return "../../test/ui/keyboard.js";
         if (arg == "datepicker") return "../../test/ui/datepicker.js";
         if (arg == "chart") return "../../test/ui/chart.js";

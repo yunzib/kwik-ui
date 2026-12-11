@@ -125,6 +125,8 @@ protected:
     Size onMeasure(Constraints constraints) override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /// 聚焦边框自绘（focusedBorderColor），不叠加基类焦点环
+    bool drawsOwnFocusIndicator() const override { return true; }
 
 private:
     TextAreaProps props_;
@@ -139,6 +141,11 @@ private:
     std::uint64_t lastTapMs_ = 0;    // 双击检测：上次 Tap 时间戳 ms（<400ms 且 <6px 判双击）
     float lastTapX_ = 0;
     float lastTapY_ = 0;
+    // ── 编辑历史（Ctrl+Z/Y；连续字符输入 500ms 合并）──
+    static constexpr std::size_t kMaxUndoSteps_ = 100;
+    std::vector<std::string> undoStack_, redoStack_;
+    std::vector<std::size_t> undoCursor_, redoCursor_;
+    long long lastTypeMs_ = 0;
     // ── 排版结果（元素自己持有，无全局缓存） ─────────
     mutable std::shared_ptr<TextLayoutResult> textResult_;
     std::shared_ptr<TextLayoutResult> placeholderResult_;
@@ -154,10 +161,13 @@ private:
     bool insertAtCursor(const std::string &utf8);
     void deleteBeforeCursor();
     void deleteAfterCursor();
-    void moveCursorLeft();
-    void moveCursorRight();
-    void moveCursorUp();
-    void moveCursorDown();
+    void pushUndo(bool coalesceTyping = false);
+    void undo();
+    void redo();
+    void moveCursorLeft(bool extend = false);
+    void moveCursorRight(bool extend = false);
+    void moveCursorUp(bool extend = false);
+    void moveCursorDown(bool extend = false);
     bool updateCursorBlink();
     void fireChange();
     // ── 行工具 ──────────────────────────────────────

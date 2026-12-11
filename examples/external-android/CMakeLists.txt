@@ -1,5 +1,5 @@
 # ============================================================================
-# KwiK UI Android 应用模板——NativeActivity 壳 + JS 字节码嵌入
+# KwiK UI Android 应用模板——KwikActivity 窗口壳 + JS 字节码嵌入
 #
 # 与 examples/external17（桌面 cxx17 模板）同源的源级集成，Android 差异：
 #   - 交叉编译：configure 由消费方传 NDK 工具链（android.toolchain.cmake +
@@ -43,7 +43,7 @@ set_target_properties(kwik-ui::compile_js_bundle PROPERTIES
     IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/../../build/tools/compile_js_bundle.exe")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/Bytecode.cmake")
 
-# ── NativeActivity 壳（glue 的 android_main 由 glue 宏驱动）──────
+# ── 窗口壳（KwikActivity 继承 NativeActivity；android_main 由 glue 宏驱动）──
 add_library(kwik-android SHARED main.cpp)
 # glue 源随**最终 so** 编入：ANativeActivity_onCreate 是系统 dlsym 入口、
 # 无内部引用——静态库语义不拉取该 obj（进 .a 再链 = so 缺入口，加载即

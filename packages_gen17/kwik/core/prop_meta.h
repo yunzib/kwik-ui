@@ -247,6 +247,8 @@ inline constexpr KeyMeta kPropKeys[] = {
      [](ViewProps &p, const TypedProp &v) {
          if (auto *s = std::get_if<std::string>(&v)) { p.gradient = parseGradient(*s); }
      }},
+    // ── 交互状态（事件/焦点拦截，子树级联；不参与布局/插值）──
+    {"disabled",            PropUnit::None,   PropFlags::None,   false},                        // 生成
 };
 
 inline constexpr std::size_t kPropRowCount = sizeof(kPropKeys) / sizeof(kPropKeys[0]);

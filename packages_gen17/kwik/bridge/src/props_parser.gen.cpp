@@ -242,7 +242,32 @@ ViewProps parseViewProps(PropsExtractor &ex) {
     if (ex.has("margin")) result.margin = parseEdgeInsets(ex.raw().getProperty("margin"));
     ex.get("visible", result.visible);
     ex.get("opacity", result.opacity);
+    ex.get("disabled", result.disabled);
     ex.get("transitionDuration", result.transitionDuration);
+    // pointerEvents: "auto"(默认) / "none" / "box-none"（CSS 对应物）
+    ex.getEnum("pointerEvents", result.pointerEvents,
+               {
+                   {"auto", PointerEvents::Auto},
+                   {"none", PointerEvents::None},
+                   {"box-none", PointerEvents::BoxNone},
+                   {"boxNone", PointerEvents::BoxNone},
+                   {"box_none", PointerEvents::BoxNone},
+               });
+    // cursor: 桌面悬停指针形状（移动端忽略）
+    ex.getEnum("cursor", result.cursor,
+               {
+                   {"default", CursorShape::Default},
+                   {"pointer", CursorShape::Pointer},
+                   {"text", CursorShape::Text},
+                   {"move", CursorShape::Move},
+                   {"resize-h", CursorShape::ResizeH},
+                   {"resize-v", CursorShape::ResizeV},
+                   {"ew-resize", CursorShape::ResizeH},
+                   {"ns-resize", CursorShape::ResizeV},
+                   {"col-resize", CursorShape::ResizeH},
+                   {"row-resize", CursorShape::ResizeV},
+                   {"not-allowed", CursorShape::NotAllowed},
+               });
 
     {
         // scale 已并入 Transform：独立 scale 属性合并进 transform.scale（默认 1.0）

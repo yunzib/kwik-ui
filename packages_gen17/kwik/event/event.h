@@ -66,6 +66,8 @@ struct RawEvent {
         WindowFocusOut,
         WindowStateChanged,    // 最大化/还原/最小化翻转（windowState 载荷）
         WindowBack,            // 系统返回（Android 侧滑/BACK 合成）
+        WindowSurfaceLost,     // 图形 surface 失效（后台/挂起）：运行时保活，暂停渲染
+        WindowSurfaceReady,    // 新 surface 就绪（width/height 载荷）：重建 surface 并恢复渲染
     };
 
     Device device = Device::Mouse;
@@ -135,6 +137,7 @@ struct DispatchEvent {
 
         // Keyboard (键盘)
         KeyAction,
+        KeyUp,        // 键盘抬起（onKeyUp 观察面；路由同 KeyAction）
         CharInput,
 
         // Focus (焦点)
@@ -241,9 +244,49 @@ public:
     virtual EventTarget *hitTest(Point point) = 0;
 
     /**
+     * @brief 是否可交互（disabled 态及其子树返回 false）
+     *
+     * 分发器据此拦截事件；View 覆写为 props.disabled 或祖先 disabled。
+     * 默认 true（非 View 目标如 LayerStack 不参与禁用语义）。
+     */
+    virtual bool isEnabled() const { return true; }
+
+    /**
      * @brief 是否可聚焦 (Input/TextArea 等)
      */
     virtual bool acceptsFocus() const { return false; }
+
+    /**
+     * @brief 键盘激活（聚焦状态下 Enter/Space 触发；可交互控件覆写）
+     *
+     * View::onEvent 收到 KeyAction 13/32 时先调本方法：返回 true = 已响应
+     *（按钮点击 / 勾选翻转 / 选中切换）。默认 false = 不消费，按键继续
+     * 走普通处理器链。
+     */
+    virtual bool keyboardActivate() { return false; }
+
+    /**
+     * @brief 指针命中开关：pointerEvents:none（自身与子树整体不命中）
+     *
+     * 纯装饰/纯视觉层声明 none 后，点击/滚轮/hover/焦点四路全部穿透到
+     * 下层兄弟或图层；默认 false（正常参与命中）。
+     */
+    virtual bool hitTestNone() const { return false; }
+
+    /**
+     * @brief 指针命中开关：自身是否参与命中（pointerEvents:box-none 为 false）
+     *
+     * 透明容器只要子节点可交互时声明 box-none：子级照常命中，容器自身
+     * 空白区放行。默认 true（auto）。
+     */
+    virtual bool hitTestSelfAllowed() const { return true; }
+
+    /**
+     * @brief 鼠标指针形状（桌面悬停时由 EventRouter 沿命中链取最近声明）
+     *
+     * Default = 不声明（沿用平台默认箭头）；移动端忽略。
+     */
+    virtual CursorShape cursorShape() const { return CursorShape::Default; }
 
     /**
      * @brief 是否消费 ESC 键（H6 显式查询：浮层/弹出组件开合态返回 true）
@@ -547,6 +590,9 @@ public:
      */
     void reset() { lastHoverTarget_ = nullptr;  panStarted_.clear();}
 
+    /// 当前悬停目标（最近一次 Move 命中的最深节点；按压拖拽期间不更新）
+    EventTarget *hoverTarget() const { return lastHoverTarget_; }
+
     /**
      * @brief 仅剪除已销毁的 hover 缓存（树重建路径专用）
      *
@@ -818,6 +864,16 @@ public:
     void setBackUnconsumedHandler(std::function<void()> handler) { backUnconsumed_ = std::move(handler); }
 
     /**
+     * @brief 鼠标指针形状钩子（平台→框架；桌面悬停链取最近声明值）
+     *
+     * EventRouter 在鼠标移动/按下后沿 hover 命中链上溯，取第一个非
+     * Default 的 cursorShape 下发；形状未变不重复调用。未接钩子
+     *（移动端/无鼠标平台）零开销。
+     */
+    using CursorHook = std::function<void(CursorShape)>;
+    void setCursorHook(CursorHook hook) { cursorHook_ = std::move(hook); }
+
+    /**
      * @brief 窗口尺寸变更专投——以根为预设目标直投
      *
      * 窗口事件非坐标事件：走 feedRawEvent 常规路径会按 (globalX, globalY)
@@ -878,6 +934,11 @@ private:
     std::atomic<std::int64_t> inputStampNs_{0};    // 最近键入到达时刻（ns；0=无）
 
     std::function<void()> backUnconsumed_;    // WindowBack 未消费默认行为（壳端接）
+    CursorHook cursorHook_;                   // 鼠标指针形状下发（桌面平台接）
+    CursorShape lastCursor_ = CursorShape::Default;    // 上次下发形状（去重）
+
+    /// 悬停命中链解析并下发指针形状（鼠标移动/按下后调用）
+    void updateCursor();
 
     PointerTracker pointerTracker_;
     GestureRecognizer gestureRecognizer_;

@@ -13,6 +13,7 @@
 #include "kwik/engine/js_value.h"
 #include "kwik/element/lazy_list.h"
 #include "kwik/element/lazy_list_source.h"
+#include "kwik/core/data_source.h"
 
 #include "kwik/std_umbrella.h"
 // ============================================================================
@@ -184,4 +185,17 @@ using LazyListSourceFactory = std::function<std::unique_ptr<LazyListSource>(JSCo
 void registerLazyListSourceFactory(LazyListSourceFactory f);
 /// 读取当前创建器（未注册时返回空 std::function）
 const LazyListSourceFactory &lazyListSourceFactory();
+
+// Native Source → LazyList 适配器工厂（ValueSource 根数组 + itemBuilder）。
+// 同样用钩子避免 element_parser ↔ host_lazy_list_source 成环。
+using ValueLazyListSourceFactory = std::function<std::shared_ptr<LazyListSource>(
+    SourceRegistry *, const std::string &, JSContext *, JSValue, LazyList *)>;
+void registerValueLazyListSourceFactory(ValueLazyListSourceFactory f);
+const ValueLazyListSourceFactory &valueLazyListSourceFactory();
+
+// 自定义 LazyListSource 的命名包装工厂（attach 失效 → refreshItems）。
+using NamedLazyListSourceFactory = std::function<std::shared_ptr<LazyListSource>(
+    SourceRegistry *, const std::string &, LazyList *)>;
+void registerNamedLazyListSourceFactory(NamedLazyListSourceFactory f);
+const NamedLazyListSourceFactory &namedLazyListSourceFactory();
 #endif // KWIK_BRIDGE_ELEMENT_PARSER_H

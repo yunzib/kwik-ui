@@ -13,7 +13,7 @@
  *
  * 定位：面向仅暴露 /dev/fb*（无 /dev/dri 或不希望接管 KMS）的嵌入式设备。
  *
- * 落地路径（待接，对应任务清单 T4-61）：
+ * 落地路径（待接）：
  * - 窗口：open("/dev/fb0") → FBIOGET_VSCREENINFO/FIXEDSCREENINFO 取当前
  *   mode（width/height/bpp/stride；全屏接管，无标题栏/形状语义）
  * - 呈现：Vulkan **VK_KHR_display**（直接到显示器，无需合成器/原生句柄）

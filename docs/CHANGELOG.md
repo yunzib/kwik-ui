@@ -1,5 +1,28 @@
 # 更新日志
 
+# 0.6.16 — 2026-12-11
+### 新增（Android 窗口壳与系统 IME）
+- **KwikActivity 窗口壳**：`NativeActivity` 子类在 `super.onCreate` 后
+  `takeSurface(null)`，窗口 surface 交还框架（主题背景先绘），另挂全屏
+  `SurfaceView`，其 Surface 经 JNI（`surfaceChanged`）转 `ANativeWindow*`
+  下发渲染；surface 销毁/重建只发 `WindowSurfaceLost/Ready`，运行时保活。
+  普通 `NativeActivity` 壳仍走 glue `INIT_WINDOW`（兼容）。
+- **首绘门槛**：`surfaceCreated` 后阻断窗口重绘 2 帧（preDraw），系统过渡
+  等 Vulkan 首帧入队再开场，修复侧滑返回后快速点图标“关掉又弹出”的闪帧。
+- **任务级返回**：根 BACK 未消费改走 `moveTaskToBack(true)`（不在任务栈根
+  时退化启动 HOME）；退场可被启动器反向成开场，Activity 只 stop 不 finish。
+- **系统 IME**：`KwikImeBridge` 透明 EditText + TextWatcher/选区/EditorAction，
+  JNI `RegisterNatives`；`ShowKeyboard/HideKeyboard/SetImeTextCallback` 接通，
+  中文组合/上屏、密码/数字、多行、BACK 先收键盘。
+- **insets**：`adjustNothing` + `setDecorFitsSystemWindows(false)`（并保留
+  旧版 layout 标志）维持全屏视口；安全区与键盘高度经同一 JNI 桥下发，框架
+  从布局视口扣键盘。
+
+### 修复
+- **IME 抖动**：键盘收起后每帧输入会话刷新按 caretRect 变化重新
+  `showSoftInput`，BACK 收键盘后键盘反复弹出、无法返回；平台层加
+  dismissed/hideRequested 闩锁，按输入语义（忽略 caretRect）抑制重复显示。
+
 # 0.6.15 — 2026-12-09
 ### 新增（四通道数据面）
 - **Native Source**：`rt.series()/table()/value()` 返回 move-only Writer，宿主

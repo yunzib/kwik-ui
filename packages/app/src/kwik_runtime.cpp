@@ -817,6 +817,32 @@ void KwikRuntime::handleResize(int width, int height) {
 }
 
 // ============================================================================
+// onSurfaceLost / onSurfaceReady — 移动端 surface 生命周期（运行时保活）
+//
+// Android TERM_WINDOW / 鸿蒙 surfaceDestroyed 只表示图形 surface 被系统
+// 回收（切后台/挂起），Activity/页面与运行时仍在。与桌面 WindowClose 的
+// 语义分离：这里不退出运行时，只挂起渲染；回前台用新原生窗口重建
+// VkSurface + swapchain，UI 状态/JS 状态/字形图集全部保留。
+// ============================================================================
+void KwikRuntime::onSurfaceLost() {
+    window_.HideKeyboard();          // 面板随 surface 一起收走，防悬留
+    renderThread_.suspendSurface();    // 渲染线程异步释放 surface 资源并丢帧
+    Log::info("[surface] 失效 → 运行时保活，挂起渲染");
+}
+
+void KwikRuntime::onSurfaceReady(int width, int height) {
+    renderThread_.rebindSurface(window_.GetNativeHandle(), width, height);
+    if (width > 0 && height > 0) {
+        handleResize(width, height);    // 视口/排版跟随新 surface 尺寸
+    } else if (tree_) {
+        tree_->markAllMeasureDirty();
+        tree_->markAllDirty();
+    }
+    needsRedraw_ = true;
+    Log::info("[surface] 就绪 {}x{} → 重建 surface/swapchain，恢复渲染", width, height);
+}
+
+// ============================================================================
 // 热重载 — Debug 模式 JS 文件轮询
 // ============================================================================
 void KwikRuntime::pollHotReload() {

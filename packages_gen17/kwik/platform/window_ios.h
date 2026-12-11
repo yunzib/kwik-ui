@@ -11,7 +11,7 @@
  * 接线），不依赖 UIKit 头文件，全平台可编译。真实实现需要 Objective-C++
  * （.mm 翻译单元），接线时由 CMake 引入。
  *
- * 落地路径（待接，对应任务清单 T4-61）：
+ * 落地路径（待接）：
  * - 窗口：UIWindow/root UIViewController（AppDelegate 生命周期
  *   applicationDidBecomeActive 等桥接 Show/Hide）；Create 的 title/
  *   width/height 被忽略（窗口由设备全屏给定）

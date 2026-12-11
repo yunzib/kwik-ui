@@ -24,14 +24,16 @@ public:
      * @brief 构建第 index 行（内部：itemBuilder(index) → parseNode）
      * @param index 数据行索引（0 起）
      * @return 行节点（所有权转移）；失败时实现应返回空 View 占位，保证索引对齐
+     *
+     * const：数据源只读；实现内部若需缓存须自行 mutable（行窗口由 LazyList 管理）。
      */
-    virtual std::unique_ptr<View> buildItem(int index) = 0;
+    virtual std::unique_ptr<View> buildItem(int index) const = 0;
 
     /**
      * @brief 出窗/销毁前回调（bridge 实现在此解绑整棵 item 子树的 BindingRegistry，
      *        防 State 悬空指针 UAF——bindings 是逐 View 注册的，须递归解绑）
      */
-    virtual void discardItem(int index, View *item) = 0;
+    virtual void discardItem(int index, View *item) const = 0;
 
     /**
      * @brief 数据内容身份标识（E1 reconcile 内容 diff 用，同 TableDataSource）

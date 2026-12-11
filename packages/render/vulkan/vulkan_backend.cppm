@@ -47,6 +47,8 @@ public:
     bool initialize(void *nativeHandle, bool enable3D = false, int width = 0, int height = 0) override;
     void shutdown() override;
     bool resize(int width, int height) override;
+    void releaseSurface() override;
+    bool rebindSurface(void *nativeHandle, int width, int height) override;
     bool beginFrame(const Rect &dirtyRectPhysical, const Rect &dirtyRectLogical, Rect &outDrawablePhysical,
                     Rect &outDrawableLogical) override;
     void endFrame() override;

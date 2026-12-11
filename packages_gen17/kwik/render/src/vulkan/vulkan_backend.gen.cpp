@@ -119,6 +119,14 @@ bool VulkanBackend::resize(int w, int h) {
     return ctx_.resize(w, h);
 }
 
+void VulkanBackend::releaseSurface() {
+    ctx_.releaseSurface();
+}
+
+bool VulkanBackend::rebindSurface(void *nativeHandle, int width, int height) {
+    return ctx_.rebindSurface(nativeHandle, width, height);
+}
+
 // ================================================================
 // prePassRecord — 帧首预处理（VulkanContext 钩子回调：fence 已等待、
 // 命令缓冲已开始、主 render pass 未开）

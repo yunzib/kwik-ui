@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 窗口底色 = 应用主背景（#EDEDED）：后台恢复时若系统没有可用任务快照，
+         首帧 Vulkan surface 就绪前的空窗与页面同色，不出现白/黑闪。 -->
+    <style name="KwikTheme" parent="@android:style/Theme.DeviceDefault.Light">
+        <item name="android:windowBackground">#FFEDEDED</item>
+    </style>
+</resources>

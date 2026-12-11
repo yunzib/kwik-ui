@@ -319,6 +319,65 @@ bool VulkanContext::resize(int w, int h) {
     return true;
 }
 
+/**
+ * @brief 释放 surface 绑定资源（移动端切后台/挂起）
+ *
+ * 只销毁 swapchain/帧缓冲/VkSurface，保留 instance/device/队列/管线/
+ * 纹理/管线缓存——回前台 rebindSurface 后立即可画，无需重建设备。
+ */
+void VulkanContext::releaseSurface() {
+    if (vkDevice_ == VK_NULL_HANDLE) return;
+    vkDeviceWaitIdle(vkDevice_);
+    destroyCanvas();
+    cleanupSwapchain();
+    if (vkSurface_ != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(vkInstance_, vkSurface_, nullptr);
+        vkSurface_ = VK_NULL_HANDLE;
+    }
+    // 图像数量/尺寸随新 surface 走；resize 的短路比较不能沿用旧值
+    swapchainExtent_ = {0, 0};
+    Log::info("[surface] Vulkan surface 已释放（设备/管线保留）");
+}
+
+/**
+ * @brief 用新原生窗口重建 surface + swapchain（回前台/窗口重建）
+ *
+ * 与 initialize 的区别：不重建 instance/device/队列/管线，只重做
+ * surface 相关链。render pass 按 swapchainFormat_ 创建；本实现统一选
+ * R8G8B8A8_UNORM（createSwapchain 内固定），跨 surface 格式稳定，
+ * 因此 render pass/管线无需重建。
+ */
+bool VulkanContext::rebindSurface(void *nativeHandle, int width, int height) {
+    (void)width;
+    (void)height;
+    if (vkDevice_ == VK_NULL_HANDLE || vkInstance_ == VK_NULL_HANDLE) return false;
+    vkDeviceWaitIdle(vkDevice_);
+    destroyCanvas();
+    cleanupSwapchain();
+    if (vkSurface_ != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(vkInstance_, vkSurface_, nullptr);
+        vkSurface_ = VK_NULL_HANDLE;
+    }
+    if (!createSurface(nativeHandle)) {
+        Log::error("[surface] 新原生窗口创建 VkSurface 失败");
+        return false;
+    }
+    if (!createSwapchain()) {
+        Log::error("[surface] 重建 swapchain 失败");
+        return false;
+    }
+    // present 等待信号量按图像数索引：新链图像数可能变化，整体重建
+    if (!createRenderFinishedSemaphores()) return false;
+    if (depthEnabled_ && !createDepthImage()) return false;
+    if (!createScFramebuffers()) return false;
+
+    currentImageIndex_ = 0;
+    frameIndex_ = 0;
+    justRecreated_ = true;    // 新链内容全部失效 → 下一成功帧全量重绘
+    Log::info("[surface] 重建 swapchain 完成 {}x{}", swapchainExtent_.width, swapchainExtent_.height);
+    return true;
+}
+
 // ================================================================
 // createInstance — Vulkan 实例 + 平台 Surface
 // ================================================================
@@ -395,15 +454,27 @@ bool VulkanContext::createInstance(void *nativeHandle) {
         }
     }
 
-#if defined(_WIN32)
-    VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
-    si.hinstance = GetModuleHandle(nullptr);
-    si.hwnd = static_cast<HWND>(nativeHandle);
-    if (vkCreateWin32SurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
+    if (!createSurface(nativeHandle)) {
         vkDestroyInstance(vkInstance_, nullptr);
         vkInstance_ = VK_NULL_HANDLE;
         return false;
     }
+    return true;
+}
+
+/**
+ * @brief 创建平台 surface（从当前 vkInstance_ 与原生窗口句柄）
+ *
+ * 与 createInstance 拆开：移动端切后台/回前台只需换 surface（Qt/引擎
+ * 通用做法），instance/device/管线全部保留。
+ */
+bool VulkanContext::createSurface(void *nativeHandle) {
+    if (vkSurface_ != VK_NULL_HANDLE) return true;
+#if defined(_WIN32)
+    VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+    si.hinstance = GetModuleHandle(nullptr);
+    si.hwnd = static_cast<HWND>(nativeHandle);
+    if (vkCreateWin32SurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) return false;
 #elif defined(__ANDROID__)
     // Android 原生：nativeHandle 即 ANativeWindow*（窗口壳经
     // GetNativeHandle 下发，glue 的 APP_CMD_INIT_WINDOW 时取得）
@@ -411,22 +482,14 @@ bool VulkanContext::createInstance(void *nativeHandle) {
     if (!anWindow) return false;
     VkAndroidSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     si.window = anWindow;
-    if (vkCreateAndroidSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
-        vkDestroyInstance(vkInstance_, nullptr);
-        vkInstance_ = VK_NULL_HANDLE;
-        return false;
-    }
+    if (vkCreateAndroidSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) return false;
 #elif defined(__OHOS__)
     // 鸿蒙原生：nativeHandle 即 OHNativeWindow*（XComponent surface 回调下发）
     auto *ohWindow = static_cast<OHNativeWindow *>(nativeHandle);
     if (!ohWindow) return false;
     VkSurfaceCreateInfoOHOS si{VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS};
     si.window = ohWindow;
-    if (vkCreateSurfaceOHOS(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
-        vkDestroyInstance(vkInstance_, nullptr);
-        vkInstance_ = VK_NULL_HANDLE;
-        return false;
-    }
+    if (vkCreateSurfaceOHOS(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) return false;
 #elif defined(__linux__)
     // Wayland 原生：nativeHandle 即 wl_surface*；wl_display 由 surface 反查，
     // 与窗口后端同一连接（合成器要求 surface 与 display 同源）
@@ -435,11 +498,7 @@ bool VulkanContext::createInstance(void *nativeHandle) {
     VkWaylandSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR};
     si.display = wl_proxy_get_display(reinterpret_cast<wl_proxy *>(wlSurface));
     si.surface = wlSurface;
-    if (vkCreateWaylandSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) {
-        vkDestroyInstance(vkInstance_, nullptr);
-        vkInstance_ = VK_NULL_HANDLE;
-        return false;
-    }
+    if (vkCreateWaylandSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) return false;
 #endif
     return true;
 }
@@ -582,7 +641,6 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
     // ── ② 获取 swapchain 图像 ──
     VkResult r = vkAcquireNextImageKHR(vkDevice_, swapchain_, std::numeric_limits<std::uint64_t>::max(), imageAvailableSemaphores_[frameIndex_],
                                        VK_NULL_HANDLE, &currentImageIndex_);
-    Log::debug("[Ctx] acquire result={} image={}", static_cast<int>(r), currentImageIndex_);
 
     // ── swapchain out-of-date → 重建后跳过当前帧 ──
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {

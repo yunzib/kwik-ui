@@ -53,6 +53,8 @@ bool CommandQueue::acquire(bool block) {
         std::uint64_t seq = wakeSeq_.load(std::memory_order_acquire);
         while (r == w) {
             if (stopping_.load(std::memory_order_acquire)) return false;
+            // surface 挂起/重建请求：中断本次等待，让调用方回循环顶部处理
+            if (interrupted_.exchange(false, std::memory_order_acq_rel)) return false;
             wakeSeq_.wait(seq, std::memory_order_acquire);
             if (stopping_.load(std::memory_order_acquire)) return false;
             seq = wakeSeq_.load(std::memory_order_acquire);
@@ -85,6 +87,13 @@ void CommandQueue::wake() {
     wakeSeq_.fetch_add(1, std::memory_order_release);
     wakeSeq_.notify_one();
     releaseIdx_.notify_one();
+}
+
+void CommandQueue::interrupt() {
+    // 只改等待字 + 中断位，不置 stopping_：处理完 surface 请求后队列继续消费
+    interrupted_.store(true, std::memory_order_release);
+    wakeSeq_.fetch_add(1, std::memory_order_release);
+    wakeSeq_.notify_one();
 }
 
 /**

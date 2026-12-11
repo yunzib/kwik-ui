@@ -7,6 +7,7 @@
 #include "kwik/element/view.h"
 #include "kwik/element/typed_prop.h"
 #include "kwik/core/types.h"
+#include "kwik/core/data_source.h"
 #include "kwik/std_umbrella.h"
 
 /**
@@ -29,11 +30,13 @@ public:
      * @param key      State 上的属性名
      * @param view     绑定的目标 View 实例
      * @param propName View 上对应的属性名
+     * @param dataOnly true=纯数据绑定（State 变更只直写 View，不触发根 render）
      *
      * state.key 变更时，notify 通过 (statePtr, key) 查到 view，
      * 调用 view->setPropertyTyped(propName, typedValue)。
      */
-    void bind(void* statePtr, const std::string& key, View* view, const std::string& propName);
+    void bind(void* statePtr, const std::string& key, View* view, const std::string& propName,
+              bool dataOnly = false);
 
     /**
      * @brief 通知 State 属性已变更
@@ -52,6 +55,18 @@ public:
      *   5. 调用 view->markDirty()
      */
     bool notify(void* statePtr, const std::string& key, JSContext* ctx, JSValueConst newValue);
+
+    /**
+     * @brief 最近一次 notify 是否全部命中了 dataOnly 绑定
+     *
+     * state_set_property / state.update 据此决定是否跳过根 render：
+     * true = 所有实际写入的绑定都声明了 dataOnly，派生 UI 未参与，
+     * 调用方可以只保留脏区重绘。
+     */
+    bool lastNotifyDataOnly() const { return lastNotifyDataOnly_; }
+
+    /** @brief 指定 (View, prop) 是否已有 State 绑定（setProp 冲突检查用） */
+    bool hasBinding(View *view, std::string_view propName) const;
 
     /**
      * @brief 清空所有注册（rebuildTree 开头调用）
@@ -82,6 +97,7 @@ private:
     struct Entry {
         View* view;
         std::string propName;
+        bool dataOnly = false;
     };
 
     struct BindingKey {
@@ -101,7 +117,16 @@ private:
     };
 
     std::unordered_multimap<BindingKey, Entry, BindingKeyHash> bindings_;
+    bool lastNotifyDataOnly_ = false;
 };
+
+/**
+ * @brief 查询最近一次 State 增量通知是否全部为 dataOnly 绑定
+ *
+ * 由 state_set_property / state.update 在 incCb 返回 true 后调用：
+ * true 表示绑定视图已直写且无需根 render；false（含无 registry）走原路径。
+ */
+bool lastBindingNotifyDataOnly();
 
 /**
  * @brief 运行期窗口钩 — JS 查询面（getWindowSize/getViewport）与
@@ -132,6 +157,15 @@ void *getRegisteredFrameStats();
  */
 void setRegisteredClipboard(void *svc);
 void *getRegisteredClipboard();
+
+/**
+ * @brief 运行期数据源注册表钩 — Table/LazyList/Chart/JS 快照的 Native Source 来源
+ *
+ * KwikRuntime::init 时挂本运行时的 SourceRegistry，teardown/HMR 时摘除
+ * （树重建后重新挂同一实例，数据源跨 HMR 保留）。桥面不持有所有权。
+ */
+void setRegisteredSourceRegistry(SourceRegistry *registry);
+SourceRegistry *getRegisteredSourceRegistry();
 
 // ============================================================================
 // 工具函数 — JSValue → TypedProp 按类型转换

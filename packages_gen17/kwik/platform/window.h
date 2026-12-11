@@ -304,6 +304,14 @@ public:
      */
     virtual void SetResizable(bool resizable) = 0;
 
+    /**
+     * @brief 设置鼠标指针形状（桌面悬停；移动端 no-op）
+     *
+     * EventRouter 在悬停命中选择变化时下发（子级覆盖祖先，Default=平台
+     * 默认箭头）。未接线平台保持默认箭头，零行为变化。
+     */
+    virtual void SetCursorShape(CursorShape shape) { (void)shape; }
+
     // ==================== 系统输入法（移动端） ====================
 
     /**

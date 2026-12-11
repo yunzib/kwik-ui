@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- NativeActivity 壳：hasCode=false = 零 Java/dex（全 C++ so）；
+<!-- NativeActivity 壳：hasCode=true（classes.dex 内含 com.kwik.KwikActivity
+     窗口壳与 com.kwik.KwikImeBridge 透明 EditText）；业务仍全在 C++ so。
+     KwikActivity 把窗口 surface 交还框架绘制（主题背景兜底），另挂全屏
+     SurfaceView 经 JNI 交给 native 渲染——窗口 surface 回收的瞬间不再漏
+     桌面（与 QtActivity + QtSurface 同构）。
      android.app.lib_name 指向 SHARED 库名（ANativeActivity_onCreate 由
      native_app_glue 导出）。minSdk 26 = Android 8.0（系统 Vulkan 稳定面）-->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -12,13 +16,16 @@
         android:label="KwiK Demo"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:hasCode="false"
+        android:hasCode="true"
         android:allowBackup="false"
-        android:theme="@android:style/Theme.DeviceDefault.Light">
+        android:enableOnBackInvokedCallback="true"
+        android:theme="@style/KwikTheme">
         <activity
-            android:name="android.app.NativeActivity"
+            android:name="com.kwik.KwikActivity"
             android:label="KwiK Demo"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustNothing"
             android:configChanges="orientation|keyboardHidden|screenSize">
             <meta-data
                 android:name="android.app.lib_name"

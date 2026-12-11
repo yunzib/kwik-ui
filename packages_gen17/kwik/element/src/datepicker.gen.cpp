@@ -193,6 +193,7 @@ protected:
     /** 全屏命中：开启期间吞下所有点击/键盘（原生 select 语义） */
     EventTarget *hitTest(Point) override {
         if (!registered_ || !props.visible) return nullptr;
+        if (!hitTestSelfAllowed()) return nullptr;    // pointerEvents 放行（浮层不吞点）
         return this;
     }
 
@@ -523,6 +524,7 @@ private:
         float centerY = y + h * 0.5f;
         TextLayoutConfig cfg;
         cfg.maxWidth = w - 8;
+        const float dim = isEnabled() ? 1.0f : 0.45f;    // disabled 与逐行淡出一致叠加
         for (int i = -half; i <= half; ++i) {
             int val = center + i;
             if (val < 0 || val >= count) continue;
@@ -539,10 +541,10 @@ private:
             g.save();
             g.translate(x + (w - r->totalWidth) * 0.5f, rowY);
             // 非中心行渐变淡出
-            if (!isCenter) g.setOpacity(1.0f - (float)std::abs(i) * 0.25f);
+            if (!isCenter) g.setOpacity((1.0f - (float)std::abs(i) * 0.25f) * dim);
             g.drawTextCached(r->glyphs, col);
             g.restore();
-            g.setOpacity(1.0f);
+            g.setOpacity(dim);
         }
     }
 

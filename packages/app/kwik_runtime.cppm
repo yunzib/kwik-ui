@@ -89,6 +89,18 @@ public:
         eventRouter_.feedWindowResize(static_cast<int>(ls.width), static_cast<int>(ls.height));
     }
 
+    /** @brief 图形 surface 失效（切后台/挂起；窗口与运行时保活）
+     *
+     * 移动端语义：Activity/页面只是退到后台，surface 随系统回收。运行时
+     * 不退出——挂起渲染、收起系统输入法，回前台后由 onSurfaceReady 用
+     * 新 ANativeWindow/OHNativeWindow 重建 VkSurface 与 swapchain。
+     * 桌面平台不会产生此事件。 */
+    void onSurfaceLost();
+
+    /** @brief 新图形 surface 就绪（回前台/窗口重建）：重建 surface + swapchain
+     *  @param width/height 新 surface 物理尺寸（0 = 由后端从 surface 读取） */
+    void onSurfaceReady(int width, int height);
+
     // ═══════════════ 访问器 ═══════════════
     QuickJSContext &jsContext() { return jsCtx_; }
     PlatformWindow &window() { return window_; }

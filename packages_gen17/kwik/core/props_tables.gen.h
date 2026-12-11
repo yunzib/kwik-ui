@@ -52,6 +52,7 @@ inline constexpr KW17Reader kW17GenReaders[] = {
     nullptr,  /* 31 align（手写行） */
     nullptr,  /* 32 borderStyle（手写行） */
     nullptr,  /* 33 gradient（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{p.disabled}; },  /* 34 disabled */
 };
 
 inline constexpr KW17Writer kW17GenWriters[] = {
@@ -89,6 +90,7 @@ inline constexpr KW17Writer kW17GenWriters[] = {
     nullptr,
     nullptr,
     nullptr,
+    [](ViewProps &p, const TypedProp &v) { p.disabled = std::get<bool>(v); },
 };
 
 #endif // KWIK_CORE_PROPS_TABLES_GEN_H

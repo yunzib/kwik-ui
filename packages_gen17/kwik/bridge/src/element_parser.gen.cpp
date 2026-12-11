@@ -52,6 +52,7 @@
 #include "kwik/bridge/theme_bridge.h"
 #include "kwik/element/theme_provider.h"
 #include "kwik/bridge/js_table_data_source.h"
+#include "kwik/bridge/host_source.h"
 #include "kwik/element/stack_index.h"
 #include "kwik/element/layer_view.h"
 #include "kwik/element/scroll_view.h"
@@ -64,6 +65,7 @@
 #include "kwik/element/progressring.h"
 #include "kwik/element/spinbox.h"
 #include "kwik/bridge/element_spec.h"
+#include "kwik/core/data_source.h"
 
 #include "kwik/std_umbrella.h"
 
@@ -73,6 +75,13 @@
 // rebuildTree 据此决定 renderFrame 的 structuralChange（GPU 缓存重置 +
 // 全屏重绘）——纯 props 更新轮次不再全屏重绘。
 static bool s_reconcileStructural = true;    // 首轮默认 true（首帧全量）
+
+// Native Source 名字（Table/LazyList/Chart 的 source prop；非字符串/空 = 未使用）
+static std::string sourceNameOf(const JSValueRef &props) {
+    if (!props.isObject() || !props.hasProperty("source")) return {};
+    auto value = props.getProperty("source");
+    return value.isString() ? value.toString() : std::string{};
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 批量补记绑定元数据
@@ -163,8 +172,10 @@ void applyBindings(View *view, const JSValueRef &pv) {
     meta.forEachBinding([&](const std::string &propName, const PropEntry &) {
         std::string stateName = "__bind_" + propName + "State";
         std::string keyName = "__bind_" + propName + "Key";
+        std::string dataOnlyName = "__bind_" + propName + "DataOnly";
         auto stateVal = pv.getProperty(stateName.c_str());
         auto keyVal = pv.getProperty(keyName.c_str());
+        auto dataOnlyVal = pv.getProperty(dataOnlyName.c_str());
 
         if (!stateVal.isUndefined() && !keyVal.isUndefined() && !JS_IsNull(stateVal.raw())) {
             // ── View → State 反向绑定（基类统一存储，组件无需覆写）──
@@ -175,7 +186,8 @@ void applyBindings(View *view, const JSValueRef &pv) {
             // ── State → View 增量绑定（通用，所有组件受益）──
             if (auto *reg = getRegisteredRegistry()) {
                 void *statePtr = JS_VALUE_GET_PTR(stateVal.raw());
-                reg->bind(statePtr, keyVal.toString(), view, propName);
+                bool dataOnly = !dataOnlyVal.isUndefined() && JS_ToBool(ctx, dataOnlyVal.raw()) > 0;
+                reg->bind(statePtr, keyVal.toString(), view, propName, dataOnly);
             }
 
             // Dropdown 特殊处理：ref 已将 value 替换为 State 当前值，
@@ -488,8 +500,13 @@ static struct InitBuiltinTypes {
             PropsExtractor ex(pv, &meta);
             auto table = std::make_unique<Table>(parseViewProps(ex), parseTableProps(ex));
 
-            // 注入数据源 (JS 数组 → JsTableDataSource, 内部 Dup 持有)
-            if (pv.hasProperty("data")) {
+            // 数据源：source 名字（Native Source）优先；否则 JS data 数组
+            (void)ex.has("source");    // 数据面键：标记已消费，避免未知属性告警
+            const auto sourceName = sourceNameOf(pv);
+            if (!sourceName.empty()) {
+                if (pv.hasProperty("data")) Log::warn("Table: source 与 data 同时存在，按 source 单写者语义忽略 data");
+                table->setDataSource(createNamedTableDataSource(getRegisteredSourceRegistry(), sourceName, table.get()));
+            } else if (pv.hasProperty("data")) {
                 auto dataVal = pv.getProperty("data");
                 if (dataVal.isArray()) { table->setData(createJsTableDataSource(dataVal.context(), dataVal.raw())); }
             }
@@ -597,9 +614,32 @@ static struct InitBuiltinTypes {
                 list->setFooter(ElementParser::parseNode(node));
             }
 
-            // 数据源：items 数组 + itemBuilder 函数 → 经钩子创建的 bridge 数据源
-            const auto &fac = lazyListSourceFactory();
-            if (fac && pv.hasProperty("items") && pv.getProperty("items").isArray()) {
+            // 数据源：source 名字（Native Source）优先；否则 JS items 数组
+            (void)ex.has("source");
+            const auto sourceName = sourceNameOf(pv);
+            if (!sourceName.empty()) {
+                auto *registry = getRegisteredSourceRegistry();
+                auto source = registry ? registry->find(sourceName) : nullptr;
+                if (source) {
+                    if (auto custom = std::dynamic_pointer_cast<const LazyListSource>(source)) {
+                        const auto &namedFactory = namedLazyListSourceFactory();
+                        if (namedFactory) list->setSharedDataSource(namedFactory(registry, sourceName, list.get()));
+                    } else if (std::dynamic_pointer_cast<const ValueSource>(source)) {
+                        const auto &sourceFactory = valueLazyListSourceFactory();
+                        if (sourceFactory) {
+                            JSValue bv = pv.hasProperty("itemBuilder") ? pv.getProperty("itemBuilder").raw()
+                                                                       : JS_UNDEFINED;
+                            list->setSharedDataSource(
+                                sourceFactory(registry, sourceName, pv.context(), bv, list.get()));
+                        }
+                    } else {
+                        Log::warn("LazyList: source '{}' 既不是 LazyListSource 也不是 ValueSource", sourceName);
+                    }
+                } else {
+                    Log::warn("LazyList: source '{}' 未注册（先 rt.sources().add/rt.value）", sourceName);
+                }
+            } else if (const auto &fac = lazyListSourceFactory();
+                       fac && pv.hasProperty("items") && pv.getProperty("items").isArray()) {
                 auto itemsVal = pv.getProperty("items");
                 JSValue bv = pv.hasProperty("itemBuilder") ? pv.getProperty("itemBuilder").raw() : JS_UNDEFINED;
                 list->setDataSource(fac(itemsVal.context(), itemsVal.raw(), bv));
@@ -1114,10 +1154,30 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
             if (fraw) resolveThemeTree(fraw);
         }
 
-        // 数据源重建（items/itemBuilder 变更 → applyLazyListProps 已清窗，
-        // setDataSource 再以新数据源重出窗）
-        const auto &fac = lazyListSourceFactory();
-        if (fac && propsVal.hasProperty("items") && propsVal.getProperty("items").isArray()) {
+        // 数据源重建（items/source/itemBuilder 变更 → 重出窗）
+        (void)ex.has("source");
+        const auto sourceName = sourceNameOf(propsVal);
+        if (!sourceName.empty()) {
+            auto *registry = getRegisteredSourceRegistry();
+            auto source = registry ? registry->find(sourceName) : nullptr;
+            if (source && ll->dataSource() && ll->dataSource()->sourceIdentity() == source.get()) {
+                // 同一命名源：窗口由源 attach 回调 refreshItems 维护，无需重建
+            } else if (source) {
+                if (auto custom = std::dynamic_pointer_cast<const LazyListSource>(source)) {
+                    const auto &namedFactory = namedLazyListSourceFactory();
+                    if (namedFactory) ll->setSharedDataSource(namedFactory(registry, sourceName, ll));
+                } else if (std::dynamic_pointer_cast<const ValueSource>(source)) {
+                    const auto &sourceFactory = valueLazyListSourceFactory();
+                    if (sourceFactory) {
+                        JSValue bv = propsVal.hasProperty("itemBuilder")
+                                         ? propsVal.getProperty("itemBuilder").raw()
+                                         : JS_UNDEFINED;
+                        ll->setSharedDataSource(sourceFactory(registry, sourceName, propsVal.context(), bv, ll));
+                    }
+                }
+            }
+        } else if (const auto &fac = lazyListSourceFactory();
+                   fac && propsVal.hasProperty("items") && propsVal.getProperty("items").isArray()) {
             auto itemsVal = propsVal.getProperty("items");
             // E1 内容 diff（对象身份）：数据源持活引用，同一 JS 数组原地变更
             // 自动生效；仅数组对象身份变化才重建（原实现每轮 reconcile 双
@@ -1176,10 +1236,15 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     case ElementType::Table: {
         auto *t = static_cast<Table *>(oldView.get());
         t->applyTableProps(parseTableProps(ex));
-        // data 变更 → 数据源重建（与创建路径同源；Table 渲染活读取 columns）。
+        // data/source 变更 → 数据源重建（与创建路径同源；Table 渲染活读取 columns）。
         // E1 内容 diff（对象身份）：数据源持活引用读原数组，同一 JS 数组对象
         // 原地变更自动生效，仅身份变化才重建（原实现每轮 State 变更重建数据源）
-        if (propsVal.hasProperty("data") && propsVal.getProperty("data").isArray()) {
+        (void)ex.has("source");
+        const auto sourceName = sourceNameOf(propsVal);
+        if (!sourceName.empty()) {
+            auto *named = dynamic_cast<const NamedTableDataSource *>(t->dataSource());            if (!named || named->sourceName() != sourceName)
+                t->setDataSource(createNamedTableDataSource(getRegisteredSourceRegistry(), sourceName, t));
+        } else if (propsVal.hasProperty("data") && propsVal.getProperty("data").isArray()) {
             auto dataVal = propsVal.getProperty("data");
             const void *srcId = JS_VALUE_GET_PTR(dataVal.raw());
             auto *curSrc = t->dataSource();
@@ -1351,6 +1416,14 @@ LazyListSourceFactory &lazyFactory() {
     static LazyListSourceFactory f;    // 函数局部静态：注册/读取共享，无初始化顺序问题
     return f;
 }
+ValueLazyListSourceFactory &valueLazyFactory() {
+    static ValueLazyListSourceFactory f;
+    return f;
+}
+NamedLazyListSourceFactory &namedLazyFactory() {
+    static NamedLazyListSourceFactory f;
+    return f;
+}
 }    // namespace
 
 void registerLazyListSourceFactory(LazyListSourceFactory f) {
@@ -1358,4 +1431,18 @@ void registerLazyListSourceFactory(LazyListSourceFactory f) {
 }
 const LazyListSourceFactory &lazyListSourceFactory() {
     return lazyFactory();
+}
+
+void registerValueLazyListSourceFactory(ValueLazyListSourceFactory f) {
+    valueLazyFactory() = std::move(f);
+}
+const ValueLazyListSourceFactory &valueLazyListSourceFactory() {
+    return valueLazyFactory();
+}
+
+void registerNamedLazyListSourceFactory(NamedLazyListSourceFactory f) {
+    namedLazyFactory() = std::move(f);
+}
+const NamedLazyListSourceFactory &namedLazyListSourceFactory() {
+    return namedLazyFactory();
 }

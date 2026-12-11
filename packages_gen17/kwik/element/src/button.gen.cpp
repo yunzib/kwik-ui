@@ -58,6 +58,7 @@ Size Button::onMeasure(Constraints constraints) {
 // Button::onEvent — 状态机驱动
 // ============================================================================
 bool Button::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
     switch (event.type) {
     case DispatchEvent::Type::HoverEnter:
         state_ = ButtonState::Hovered;
@@ -91,6 +92,19 @@ bool Button::onEvent(const DispatchEvent &event) {
     default: break;
     }
     return View::onEvent(event);
+}
+
+// ============================================================================
+// Button::keyboardActivate — 键盘激活（Enter/Space）：以中心点触发 onClick
+// 与指针点击同槽（handlers.onClick）；坐标口径同 View::onEvent：
+// global = local + frame - scrollCompensation
+// ============================================================================
+bool Button::keyboardActivate() {
+    if (!handlers.onClick) return false;
+    Point comp = scrollCompensationOf(*this);
+    float cx = frame.width * 0.5f;
+    float cy = frame.height * 0.5f;
+    return handlers.onClick(PointerArgs{cx, cy, frame.x + cx - comp.x, frame.y + cy - comp.y});
 }
 
 // ============================================================================

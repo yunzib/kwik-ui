@@ -30,6 +30,7 @@
 #include "kwik/element/progressring.h"
 #include "kwik/element/slider.h"
 #include "kwik/element/checkbox.h"
+#include "kwik/element/switch.h"
 #include "kwik/element/radiobutton.h"
 #include "kwik/element/layout/radio_group.h"
 #include "kwik/element/lazy_list_source.h"
@@ -874,12 +875,12 @@ class StubListSource : public LazyListSource {
 public:
     int items = 5;
     int itemCount() const override { return items; }
-    std::unique_ptr<View> buildItem(int) override {
+    std::unique_ptr<View> buildItem(int) const override {
         auto v = std::make_unique<View>();
         v->props.height = 20.0f;    // 每行实测高 20（可变模式写 sizes_）
         return v;
     }
-    void discardItem(int, View *) override {}
+    void discardItem(int, View *) const override {}
 };
 
 static void test_lazy_list_sizes_growth() {
@@ -948,6 +949,130 @@ static void test_scroll_view_events() {
     CHECK(flatEnds == 0);
 }
 
+// ============================================================================
+// pointerEvents + cursor：命中三态与悬停指针形状
+//   none     → 自身+子树整体放行（点击/滚轮/hover/焦点同源）
+//   box-none → 子节点照常、自身空白区放行
+//   cursor   → 悬停链取最近非 Default 声明下发（形状变化才回调）
+// ============================================================================
+static void test_pointer_events_and_cursor() {
+    auto makeBtn = [](float x, float y, float w, float h) {
+        ViewProps p;
+        p.x = x;
+        p.y = y;
+        p.width = w;
+        p.height = h;
+        return std::make_unique<Button>(p, TextContent{});
+    };
+
+    // ① none：透明遮罩不挡下层按钮（点击/焦点路径与 hitTest 同源）
+    View rootA;
+    auto base = makeBtn(0, 0, 100, 60);
+    Button *baseBtn = base.get();
+    baseBtn->props.cursor = CursorShape::Pointer;    // ⑤ 悬停光标来源
+    rootA.addChild(std::move(base));
+    ViewProps ovp;
+    ovp.width = 200.0f;
+    ovp.height = 200.0f;
+    ovp.pointerEvents = PointerEvents::None;
+    auto overlay = std::make_unique<View>(ovp);
+    View *overlayPtr = overlay.get();
+    rootA.addChild(std::move(overlay));
+    baseBtn->layout(Rect{0, 0, 100, 60});
+    overlayPtr->layout(Rect{0, 0, 200, 200});
+    rootA.layout(Rect{0, 0, 200, 200});
+    CHECK(rootA.hitTest(Point{10, 10}) == baseBtn);           // 穿透遮罩命中按钮
+    CHECK(rootA.hitTest(Point{150, 150}) != overlayPtr);      // 空白区不落遮罩
+
+    // ② box-none：仅自身放行，子节点照常命中
+    View rootB;
+    auto under = makeBtn(0, 0, 100, 60);
+    Button *underBtn = under.get();
+    rootB.addChild(std::move(under));
+    ViewProps ovp2;
+    ovp2.width = 100.0f;
+    ovp2.height = 60.0f;
+    ovp2.pointerEvents = PointerEvents::BoxNone;
+    auto box = std::make_unique<View>(ovp2);
+    View *boxPtr = box.get();
+    auto boxChild = makeBtn(10, 10, 20, 20);
+    Button *boxBtn = boxChild.get();
+    box->addChild(std::move(boxChild));
+    rootB.addChild(std::move(box));
+    underBtn->layout(Rect{0, 0, 100, 60});
+    boxPtr->layout(Rect{0, 0, 100, 60});
+    boxBtn->layout(Rect{10, 10, 20, 20});
+    // 不再调 rootB.layout：View 默认流式布局会把 box 排到 under 下方，
+    // 覆盖上面手工设置的坐标（命中测试只看子级 frame，根 frame 非必需）
+    CHECK(rootB.hitTest(Point{15, 15}) == boxBtn);       // 子节点可命中
+    CHECK(rootB.hitTest(Point{80, 50}) == underBtn);     // 自身空白放行到下层
+
+    // ③ none 遮罩下滚轮照常滚下层 ScrollView（阶段② hitTest 同源）
+    View rootC;
+    auto svOwn = std::make_unique<ScrollView>(ViewProps{}, ScrollViewProps{});
+    ScrollView *sv = svOwn.get();
+    auto content = std::make_unique<View>();
+    content->props.width = 180.0f;
+    content->props.height = 500.0f;
+    sv->addChild(std::move(content));
+    ViewProps ovp3;
+    ovp3.width = 200.0f;
+    ovp3.height = 100.0f;
+    ovp3.pointerEvents = PointerEvents::None;
+    auto wheelOverlay = std::make_unique<View>(ovp3);
+    View *wheelOverlayPtr = wheelOverlay.get();
+    rootC.addChild(std::move(svOwn));
+    rootC.addChild(std::move(wheelOverlay));
+    sv->layout(Rect{0, 0, 200, 100});
+    wheelOverlayPtr->layout(Rect{0, 0, 200, 100});
+    rootC.layout(Rect{0, 0, 200, 100});
+
+    EventRouter wheelRouter;
+    wheelRouter.setRootTarget(&rootC);
+    RawEvent wheelEv;
+    wheelEv.device = RawEvent::Device::Mouse;
+    wheelEv.action = RawEvent::Action::Scroll;
+    wheelEv.x = 50.0f;
+    wheelEv.y = 50.0f;
+    wheelEv.scrollY = -1.0f;
+    wheelRouter.feedRawEvent(wheelEv);
+    CHECK(std::stof(sv->getProperty("scrollY")) > 0.5f);
+
+    // ④ 点击穿透：none 遮罩 -> 焦点落到下层按钮（FocusManager 命中链同源）
+    EventRouter clickRouter;
+    clickRouter.setRootTarget(&rootA);
+    RawEvent down;
+    down.device = RawEvent::Device::Mouse;
+    down.action = RawEvent::Action::Down;
+    down.x = 50.0f;
+    down.y = 30.0f;
+    down.button = 1;
+    clickRouter.feedRawEvent(down);
+    RawEvent up = down;
+    up.action = RawEvent::Action::Up;
+    clickRouter.feedRawEvent(up);
+    CHECK(clickRouter.focusManager().focused() == baseBtn);
+
+    // ⑤ cursor：悬停链取最近声明；移动离开变回 Default（形状变化才回调）
+    std::vector<CursorShape> shapes;
+    wheelRouter.setRootTarget(&rootA);
+    wheelRouter.setCursorHook([&](CursorShape s) { shapes.push_back(s); });
+    RawEvent mv;
+    mv.device = RawEvent::Device::Mouse;
+    mv.action = RawEvent::Action::Move;
+    mv.x = 10.0f;
+    mv.y = 10.0f;
+    wheelRouter.feedRawEvent(mv);
+    CHECK(!shapes.empty() && shapes.back() == CursorShape::Pointer);
+    const std::size_t before = shapes.size();
+    wheelRouter.feedRawEvent(mv);    // 同目标再移动：形状未变不重复回调
+    CHECK(shapes.size() == before);
+    mv.x = 150.0f;
+    mv.y = 150.0f;
+    wheelRouter.feedRawEvent(mv);
+    CHECK(shapes.size() == before + 1 && shapes.back() == CursorShape::Default);
+}
+
 // ── 行为锁: LazyList onReachEnd + refreshItems 显式刷新 ──
 // 数据数组原地 push 后 refreshItems 按最新 count 重开窗口；内容增长使
 // 当前偏移离开末尾阈值 → onReachEnd 重新武装，再次触底再报一次。
@@ -1003,14 +1128,14 @@ class DrawCountSource : public LazyListSource {
 public:
     int *counter = nullptr;
     int itemCount() const override { return 100; }
-    std::unique_ptr<View> buildItem(int) override {
+    std::unique_ptr<View> buildItem(int) const override {
         auto v = std::make_unique<DrawCountRow>();
         v->counter = counter;
         v->props.height = 20.0f;
         v->props.background = Color{0, 128, 0, 255};    // 行背景：直绘命令标记
         return v;
     }
-    void discardItem(int, View *) override {}
+    void discardItem(int, View *) const override {}
 };
 
 static void test_lazy_list_wheel_scroll_draws() {
@@ -1770,10 +1895,11 @@ public:
     int panMoves = 0;
     int pointerCancels = 0;
     bool escapeConsumer = false;
+    bool consumeKeys = true;    // false → KeyAction 不消费，验证祖先冒泡
     bool acceptsEscape() const override { return escapeConsumer; }
     bool onEvent(const DispatchEvent &event) override {
         switch (event.type) {
-        case DispatchEvent::Type::KeyAction: ++keyActions; return true;
+        case DispatchEvent::Type::KeyAction: ++keyActions; return consumeKeys;
         case DispatchEvent::Type::PanBegin: ++panBegins; return true;
         case DispatchEvent::Type::PanMove: ++panMoves; return true;
         case DispatchEvent::Type::PointerCancel: ++pointerCancels; return true;
@@ -1783,13 +1909,14 @@ public:
 };
 
 static void feed(EventRouter &router, RawEvent::Device dev, RawEvent::Action act, float x, float y, std::uint32_t key = 0,
-                 std::uint64_t ts = 0) {
+                 std::uint64_t ts = 0, std::uint32_t mods = 0) {
     RawEvent raw;
     raw.device = dev;
     raw.action = act;
     raw.x = x;
     raw.y = y;
     raw.keyCode = key;
+    raw.modifiers = mods;
     raw.timestamp = ts;
     router.feedRawEvent(raw);
 }
@@ -1805,9 +1932,17 @@ static void test_t07a_event_focus() {
         CHECK(fm.focused() == nullptr);
     }
 
-    // ②③ H6 + Gesture Cancel（EventRouter 全程）
+    // ②③ 键盘投递 + KeyAction 投根 + Gesture Cancel（EventRouter 全程）
     EventRouter router;
     View tree;
+    std::uint32_t rootKey = 0, rootMods = 0;
+    int rootKeyActions = 0;
+    tree.handlers.onKeyDown = [&](const PointerArgs &a) {
+        ++rootKeyActions;
+        rootKey = static_cast<std::uint32_t>(a.x);
+        rootMods = static_cast<std::uint32_t>(a.y);
+        return true;
+    };
     auto escProbe = std::make_unique<EventProbeView>();
     escProbe->layout(Rect{0, 0, 100, 400});
     auto normal = std::make_unique<EventProbeView>();
@@ -1817,22 +1952,33 @@ static void test_t07a_event_focus() {
     tree.addChild(std::move(normal));
     router.setRootTarget(&tree);
 
-    // 无焦点：普通 KeyAction 丢弃（原落 hitTest(0,0) 误投 escProbe）
+    // 无焦点：KeyAction 投根（全局快捷键）；不落 hitTest(0,0) 误投子节点
     feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 'A');
+    CHECK(rootKeyActions == 1 && rootKey == 'A');
     CHECK(nP->keyActions == 0 && escP->keyActions == 0);
 
-    // 无焦点 + ESC + 浮层消费者 → 显式查询路由至浮层（优先于聚焦控件）
+    // 无焦点 + ESC + 浮层消费者 → 显式查询路由至浮层（优先于根）
     escP->escapeConsumer = true;
     feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 27);
     CHECK(escP->keyActions == 1);    // ESC 达浮层消费者
-    CHECK(nP->keyActions == 0);
+    CHECK(rootKeyActions == 1);      // 浮层已消费，根不收
 
-    // 有焦点：普通 KeyAction 至聚焦控件；ESC 仍优先路由浮层
+    // 有焦点：普通 KeyAction 至聚焦控件；聚焦控件消费 → 根不收
     router.focusManager().focus(nP);
     feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 'B');
     CHECK(nP->keyActions == 1);
+    CHECK(rootKeyActions == 1);
+
+    // 聚焦控件未消费 → 沿祖先冒泡至根（编辑器聚焦时 Ctrl+S 仍可达）
+    nP->consumeKeys = false;
+    feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 'S', 400, 0x1);
+    CHECK(nP->keyActions == 2);
+    CHECK(rootKeyActions == 2 && rootKey == 'S' && rootMods == 0x1);
+    nP->consumeKeys = true;
+
+    // ESC 仍优先路由浮层（浮层优先级不变）
     feed(router, RawEvent::Device::Keyboard, RawEvent::Action::KeyDown, 0, 0, 27);
-    CHECK(escP->keyActions == 2 && nP->keyActions == 1);
+    CHECK(escP->keyActions == 2 && nP->keyActions == 2 && rootKeyActions == 2);
 
     // ③ Gesture Cancel：pan 中被夺 → PointerCancel 透传 + pan 状态清零，
     //    同 pointerId 再拖可重新 PanBegin（原残留 PanMove 永无 PanBegin）
@@ -1846,6 +1992,56 @@ static void test_t07a_event_focus() {
     feed(router, RawEvent::Device::Mouse, RawEvent::Action::Down, 200, 200, 0, 300);
     feed(router, RawEvent::Device::Mouse, RawEvent::Action::Move, 235, 200, 0, 350);
     CHECK(nP->panBegins == 2);    // Cancel 清状态后新拖动能重新 PanBegin（原永无）
+}
+
+// ── 行为锁: disabled 态 ──
+// 事件/焦点/键盘激活全部拦截；祖先 disabled 级联；getProp/setProp 可读写；
+// 悬停光标降为 not-allowed。
+static void test_disabled_state() {
+    Button btn;
+    int clicks = 0;
+    btn.handlers.onClick = [&](const PointerArgs &) { ++clicks; return true; };
+    btn.layout(Rect{0, 0, 100, 40});
+    btn.props.disabled = true;
+    CHECK(!btn.isEnabled());
+    CHECK(!btn.acceptsFocus());
+    CHECK(btn.cursorShape() == CursorShape::NotAllowed);
+
+    DispatchEvent tap;
+    tap.type = DispatchEvent::Type::Tap;
+    tap.globalX = 10;
+    tap.globalY = 10;
+    View &vb = btn;
+    CHECK(!vb.onEvent(tap) && clicks == 0);
+
+    DispatchEvent key;
+    key.type = DispatchEvent::Type::KeyAction;
+    key.keyCode = 13;    // Enter → keyboardActivate
+    CHECK(!vb.onEvent(key) && clicks == 0);
+
+    // 运行时 getProp/setProp（表驱动 prop_meta）
+    btn.setProperty("disabled", "false");
+    CHECK(btn.isEnabled());
+    CHECK(btn.getProperty("disabled") == "false");
+
+    // 祖先级联：父容器 disabled → 子树全部不可交互/不可聚焦
+    View parent;
+    parent.props.disabled = true;
+    auto child = std::make_unique<Button>();
+    Button *c = child.get();
+    parent.addChild(std::move(child));
+    CHECK(!c->isEnabled());
+    CHECK(!c->acceptsFocus());
+
+    // 编辑器：disabled 后 CharInput 不写入
+    Input in;
+    in.props.disabled = true;
+    View &ivb = in;
+    DispatchEvent ch;
+    ch.type = DispatchEvent::Type::CharInput;
+    ch.charCode = 'x';
+    CHECK(!ivb.onEvent(ch));
+    CHECK(in.getProperty("value").empty());
 }
 
 // ── 行为锁: 剪贴板接线 ──
@@ -3924,6 +4120,144 @@ static void test_focus_programmatic_and_tab() {
 }
 
 // ============================================================================
+// 键盘焦点闭环：表单控件焦序 / Enter·Space 激活 / 统一焦点环
+//   - Button/Checkbox/RadioButton/Switch/Tabs/Slider 进 Tab 焦序（DFS 先序）
+//   - Enter(13)/Space(32) → keyboardActivate：按钮 onClick / 勾选翻转 onChange
+//   - Slider 方向键、Tabs 左右切页（可聚焦后按键才可达）
+//   - FocusGained/Lost 绘制 2px #4285F4 焦点环；编辑器自绘不叠加
+// ============================================================================
+static void test_keyboard_focus_loop() {
+    ViewProps vp;
+    vp.width = 100.0f;
+    vp.height = 30.0f;
+
+    // ① 焦序覆盖表单控件（DFS 先序；Input 语义未变）
+    View page;
+    auto btn = std::make_unique<Button>(vp, TextContent{});
+    Button *b = btn.get();
+    auto inp = std::make_unique<Input>(vp, InputProps{});
+    auto chk = std::make_unique<Checkbox>(vp, TextContent{}, CheckboxProps{});
+    Checkbox *c = chk.get();
+    auto sw = std::make_unique<Switch>(vp, SwitchProps{});
+    Switch *s = sw.get();
+    auto sl = std::make_unique<Slider>(vp, SliderProps{});
+    Slider *slr = sl.get();
+    TabsProps tp;
+    tp.items = {"A", "B", "C"};
+    auto tabs = std::make_unique<Tabs>(vp, tp);
+    Tabs *t = tabs.get();
+    page.addChild(std::move(btn));
+    page.addChild(std::move(inp));
+    page.addChild(std::move(chk));
+    page.addChild(std::move(sw));
+    page.addChild(std::move(sl));
+    page.addChild(std::move(tabs));
+
+    std::vector<EventTarget *> order;
+    page.collectFocusables(order);
+    CHECK(order.size() == 6);
+    CHECK(order[0] == b && order[2] == c && order[3] == s && order[4] == slr && order[5] == t);
+
+    DispatchEvent key;
+    key.type = DispatchEvent::Type::KeyAction;
+    key.keyCode = 32;    // Space
+    EventDispatcher dispatcher;
+
+    // ② Button：Space/Enter → onClick（中心点；局部坐标口径）
+    int clicks = 0;
+    PointerArgs lastClick;
+    b->handlers.onClick = [&](const PointerArgs &a) {
+        ++clicks;
+        lastClick = a;
+        return true;
+    };
+    b->layout(Rect{0, 0, 100, 30});
+    key.presetTarget = b;    // 键盘路由：EventRouter 以焦点目标作预设目标同形
+    CHECK(dispatcher.dispatch(&page, key));
+    CHECK(clicks == 1);
+    CHECK(lastClick.x == 50.0f && lastClick.y == 15.0f);
+    DispatchEvent enterKey = key;
+    enterKey.keyCode = 13;
+    CHECK(dispatcher.dispatch(&page, enterKey));
+    CHECK(clicks == 2);
+
+    // ③ Checkbox/Switch：Space 翻转 + onChange
+    int chkChanges = 0;
+    bool chkVal = false;
+    c->handlers.onChange = [&](const ChangeArgs &a) {
+        ++chkChanges;
+        chkVal = std::get<bool>(a.value);
+    };
+    key.presetTarget = c;
+    CHECK(dispatcher.dispatch(&page, key));
+    CHECK(chkChanges == 1 && chkVal == true);
+    CHECK(dispatcher.dispatch(&page, key));
+    CHECK(chkChanges == 2 && chkVal == false);
+
+    int swChanges = 0;
+    bool swVal = false;
+    s->handlers.onChange = [&](const ChangeArgs &a) {
+        ++swChanges;
+        swVal = std::get<bool>(a.value);
+    };
+    key.presetTarget = s;
+    CHECK(dispatcher.dispatch(&page, key));
+    CHECK(swChanges == 1 && swVal == true);
+
+    // ④ Slider：→ 方向键 +step（原有 KeyAction 逻辑，可聚焦后按键才可达）
+    int sliderChanges = 0;
+    double sliderVal = -1;
+    slr->handlers.onChange = [&](const ChangeArgs &a) {
+        ++sliderChanges;
+        sliderVal = std::get<double>(a.value);
+    };
+    DispatchEvent rightKey = key;
+    rightKey.keyCode = 39;
+    rightKey.presetTarget = slr;
+    CHECK(dispatcher.dispatch(&page, rightKey));
+    CHECK(sliderChanges == 1);
+    CHECK(std::abs(sliderVal - 1.0) < 1e-6);    // 默认 value=0 / step=1
+
+    // ⑤ Tabs：←/→ 切页
+    DispatchEvent tabRight = rightKey;
+    tabRight.presetTarget = t;
+    CHECK(dispatcher.dispatch(&page, tabRight));
+    CHECK(t->selectedIndex() == 1);
+    DispatchEvent leftKey = key;
+    leftKey.keyCode = 37;
+    leftKey.presetTarget = t;
+    CHECK(dispatcher.dispatch(&page, leftKey));
+    CHECK(t->selectedIndex() == 0);
+
+    // ⑥ 统一焦点环：FocusGained 后清单含 #4285F4 2px 描边；失焦后消失
+    Button ringBtn(ViewProps{}, TextContent{});
+    ringBtn.props.width = 120.0f;
+    ringBtn.props.height = 40.0f;
+    ringBtn.layout(Rect{10, 20, 120, 40});
+    FocusManager fm;
+    fm.applyFocus(&ringBtn);
+    Graphics g;
+    auto hasRing = [&]() {
+        ringBtn.markAllDirty();
+        g.beginFrame();
+        ringBtn.draw(g);
+        g.endFrame();
+        auto pub = ringBtn.publishedList();
+        if (!pub) return false;
+        for (const auto &cmd : pub->commands()) {
+            if (auto *sr = std::get_if<StrokeRoundedRectCmd>(&cmd)) {
+                if (sr->color.r == 66 && sr->color.g == 133 && sr->color.b == 244 && sr->strokeWidth == 2.0f)
+                    return true;
+            }
+        }
+        return false;
+    };
+    CHECK(hasRing());
+    fm.applyBlur();
+    CHECK(!hasRing());
+}
+
+// ============================================================================
 // Enter 提交观察面（观察面批次）：Input '\n' → onEnter{value} + 次序
 //   onChange→onEnter→onBlur（数字模式 commitNumber 产 onChange）；
 //   Enter 经本树路由统一失焦（FocusManager 清空——会话快照落空 / OSK
@@ -4480,6 +4814,105 @@ static void test_baking_container_subtree_reencode() {
 
 // 行为锁：Input 选区——Ctrl+A 全选 / Ctrl+C 复制选区 / Ctrl+X 剪切折叠；
 // 键入/导航折叠选区（编辑即清）；全局互斥驱逐（他处开选区折叠本组件）
+// ── 行为锁: Shift+方向键扩展选区 ──
+// 折叠态 Shift+Left ×2 后 Ctrl+C 复制 "lo"（锚点停在原光标、活动端左移）；
+// Input/TextArea/TextView 三编辑器同口径。
+static void test_shift_arrow_selection() {
+    RecordingClipboard clip;
+
+    auto typeHello = [](View &vb) {
+        DispatchEvent focus;
+        focus.type = DispatchEvent::Type::FocusGained;
+        vb.onEvent(focus);
+        for (char ch : std::string("hello")) {
+            DispatchEvent c;
+            c.type = DispatchEvent::Type::CharInput;
+            c.charCode = static_cast<std::uint32_t>(ch);
+            vb.onEvent(c);
+        }
+    };
+    auto key = [](View &vb, std::uint32_t vk, std::uint32_t mods) {
+        DispatchEvent k;
+        k.type = DispatchEvent::Type::KeyAction;
+        k.keyCode = vk;
+        k.modifiers = mods;
+        vb.onEvent(k);
+    };
+
+    {
+        Input in;
+        in.setTreeService(View::kSvcClipboard, &clip);
+        typeHello(in);
+        key(in, 0x25, 0x02);    // Shift+Left → "o"
+        key(in, 0x25, 0x02);    // Shift+Left → "lo"
+        key(in, 0x43, 0x01);    // Ctrl+C
+        CHECK(clip.lastSet == "lo");
+    }
+    {
+        TextArea ta;
+        ta.setTreeService(View::kSvcClipboard, &clip);
+        typeHello(ta);
+        key(ta, 0x25, 0x02);
+        key(ta, 0x25, 0x02);
+        key(ta, 0x43, 0x01);
+        CHECK(clip.lastSet == "lo");
+    }
+    {
+        TextView tv;
+        tv.setTreeService(View::kSvcClipboard, &clip);
+        typeHello(tv);
+        key(tv, 0x25, 0x02);
+        key(tv, 0x25, 0x02);
+        key(tv, 0x43, 0x01);
+        CHECK(clip.lastSet == "lo");
+    }
+}
+
+// ── 行为锁: Input/TextArea 撤销/重做 ──
+// 连续字符输入 500ms 合并为一个单元：abc → Ctrl+Z 清空 → Ctrl+Y 恢复。
+static void test_input_textarea_undo_redo() {
+    auto type = [](View &vb, const char *s) {
+        for (const char *p = s; *p; ++p) {
+            DispatchEvent c;
+            c.type = DispatchEvent::Type::CharInput;
+            c.charCode = static_cast<std::uint32_t>(*p);
+            vb.onEvent(c);
+        }
+    };
+    auto key = [](View &vb, std::uint32_t vk) {
+        DispatchEvent k;
+        k.type = DispatchEvent::Type::KeyAction;
+        k.keyCode = vk;
+        k.modifiers = 0x01;    // Ctrl
+        vb.onEvent(k);
+    };
+    DispatchEvent focus;
+    focus.type = DispatchEvent::Type::FocusGained;
+
+    {
+        Input in;
+        View &vb = in;
+        vb.onEvent(focus);
+        type(vb, "abc");
+        CHECK(in.value() == "abc");
+        key(vb, 0x5A);
+        CHECK(in.value().empty());
+        key(vb, 0x59);
+        CHECK(in.value() == "abc");
+    }
+    {
+        TextArea ta;
+        View &vb = ta;
+        vb.onEvent(focus);
+        type(vb, "abc");
+        CHECK(ta.value() == "abc");
+        key(vb, 0x5A);
+        CHECK(ta.value().empty());
+        key(vb, 0x59);
+        CHECK(ta.value() == "abc");
+    }
+}
+
 static void test_input_selection() {
     RecordingClipboard clip;
     TextSelectionService svc;
@@ -5014,6 +5447,7 @@ static void test_input_session_snapshot() {
 
 int main() {
     test_t07a_event_focus();
+    test_disabled_state();
     test_text_layout_wrap_rules();
     test_flex_line_capacity_and_grow();
     test_flex_space_justify_every_gap();
@@ -5035,6 +5469,7 @@ int main() {
     test_lazy_list_sizes_growth();
     test_lazy_list_wheel_scroll_draws();
     test_scroll_view_events();
+    test_pointer_events_and_cursor();
     test_lazy_list_reach_end_refresh();
     test_radiobutton_no_untoggle();
     test_input_control_chars_and_home_end();
@@ -5083,6 +5518,7 @@ int main() {
     test_treemenu_e2e_events();
     test_treemenu_controlled_keys();
     test_focus_programmatic_and_tab();
+    test_keyboard_focus_loop();
     test_enter_observation();
     test_horizontal_scroll_dispatch();
     test_scroll_consume_drag_delta();
@@ -5094,6 +5530,8 @@ int main() {
     test_text_selection_dispatch();
     test_baking_container_subtree_reencode();
     test_input_selection();
+    test_shift_arrow_selection();
+    test_input_textarea_undo_redo();
     test_video_stream_layout();               // V1 推流：帧布局（8 格式 / 奇数尺寸 / 4:2:2 偶宽）
     test_video_stream_latest_wins();          // 最新帧优先 / 未提交归还 / 非法描述
     test_video_stream_pool_full_and_pin();    // 池满丢帧不阻塞 / 固定槽不复用

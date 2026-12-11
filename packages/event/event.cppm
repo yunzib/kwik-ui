@@ -65,6 +65,8 @@ export struct RawEvent {
         WindowFocusOut,
         WindowStateChanged,    // 最大化/还原/最小化翻转（windowState 载荷）
         WindowBack,            // 系统返回（Android 侧滑/BACK 合成）
+        WindowSurfaceLost,     // 图形 surface 失效（后台/挂起）：运行时保活，暂停渲染
+        WindowSurfaceReady,    // 新 surface 就绪（width/height 载荷）：重建 surface 并恢复渲染
     };
 
     Device device = Device::Mouse;

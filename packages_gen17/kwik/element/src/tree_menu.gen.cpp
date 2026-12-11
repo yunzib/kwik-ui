@@ -66,6 +66,7 @@ protected:
     // 行矩形内命中自身（滚动偏移已由 ScrollView::hitTest 换算）
     EventTarget *hitTest(Point p) override {
         if (!props.visible) return nullptr;
+        if (!hitTestSelfAllowed()) return nullptr;    // pointerEvents 放行（行不吞点）
         return frame.contains(p) ? this : nullptr;
     }
 

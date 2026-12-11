@@ -83,6 +83,7 @@ target_include_directories(kwik17_gen_deps INTERFACE
     "${PROJECT_SOURCE_DIR}/third_party/quickjs"
     "${PROJECT_SOURCE_DIR}/third_party/nanosvg/src"
     "${PROJECT_SOURCE_DIR}/packages/element/src"      # svg_decoder.h（包私有头）
+    "${PROJECT_SOURCE_DIR}/packages/bridge/src"       # state_data.h（HostState 私有定义）
     "${PROJECT_SOURCE_DIR}/packages/ext/g3d/impl"     # g3d_gltf.h（包私有头）
     ${Vulkan_INCLUDE_DIRS}
 )

@@ -127,6 +127,13 @@ public:
     /** @brief 唤醒阻塞的线程 */
     void wake();
 
+    /** @brief 唤醒阻塞的 acquire()，但不停止队列、不产生帧
+     *
+     * 用于 surface 挂起/重建等线程级请求：渲染线程须立即回到主循环处理
+     * 请求，但队列随后仍可正常提交（与 wake() 的停止语义区分）。
+     * acquire() 被中断时返回 false，调用方回到循环顶部处理挂起/重建。 */
+    void interrupt();
+
 private:
     static constexpr std::size_t kMaxInFlight = 3;    // 3缓冲：录制/解析/GPU 各一槽
 
@@ -146,6 +153,7 @@ private:
      * 唤醒误当帧。
      */
     WaitAtomic<std::uint64_t> wakeSeq_{0};   /**< 唤醒序号（等待字：同 releaseIdx_ 形态） */
+    std::atomic<bool> interrupted_{false};   /**< acquire 中断请求（surface 挂起/重建） */
 
     std::size_t pendingIdx_ = 0;
     std::atomic<bool> stopping_{false};

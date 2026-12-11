@@ -268,10 +268,6 @@ void Graphics::drawShadow(const Rect &rect, float radius, const Shadow &shadow) 
 // 文字
 // ════════════════════════════════════════════
 
-void Graphics::drawText(const std::string &, const std::string &, float, float, float, const Color &) {
-    // 已废弃，保持空实现
-}
-
 void Graphics::drawTextCached(const std::vector<ShapedGlyph> &glyphs, const Color &color) {
     if (glyphs.empty() || !recording_) return;
     for (auto &g : glyphs) {

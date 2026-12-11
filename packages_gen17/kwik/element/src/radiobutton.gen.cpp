@@ -72,25 +72,33 @@ void RadioButton::setChecked(bool val) {
 }
 
 // ============================================================================
+// select — 选中（Tap 与键盘激活共用；已选中保持，不可取消）
+// ============================================================================
+bool RadioButton::select() {
+    // radio 语义：点击已选中项保持选中（不可取消——否则组内全空，
+    // 且与 RadioGroup::selected 回填互相打架）
+    if (!radio_.checked) {
+        setChecked(true);
+        // JS 侧收到 { checked: bool }（此时必为 true）
+        if (handlers.onChange) {
+            handlers.onChange(ChangeArgs{TypedProp{radio_.checked}});
+        }
+    }
+    // 已消费不冒泡（祖先 onClick 不再双触发）；所属 RadioGroup 经
+    // onDescendantTapConsumed 通知同步组选中（不再依赖 Tap 冒泡）
+    return true;
+}
+
+// ============================================================================
 // onEvent — Tap 切换选中 + 触发 onChange
 // ============================================================================
 bool RadioButton::onEvent(const DispatchEvent &event) {
-    if (event.type == DispatchEvent::Type::Tap) {
-        // radio 语义：点击已选中项保持选中（不可取消——否则组内全空，
-        // 且与 RadioGroup::selected 回填互相打架）
-        if (!radio_.checked) {
-            setChecked(true);
-            // JS 侧收到 { checked: bool }（此时必为 true）
-            if (handlers.onChange) {
-                handlers.onChange(ChangeArgs{TypedProp{radio_.checked}});
-            }
-        }
-        // 已消费不冒泡（祖先 onClick 不再双触发）；所属 RadioGroup 经
-        // onDescendantTapConsumed 通知同步组选中（不再依赖 Tap 冒泡）
-        return true;
-    }
+    if (event.type == DispatchEvent::Type::Tap) return select();
     return View::onEvent(event);
 }
+
+/// 键盘激活（Enter/Space）：与点击同语义
+bool RadioButton::keyboardActivate() { return select(); }
 
 // ============================================================================
 // onDraw — 绘制外圈 + 内圆点 + 文字

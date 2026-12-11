@@ -39,6 +39,25 @@ public:
     virtual void shutdown() = 0;
     virtual bool resize(int width, int height) = 0;
 
+    /** @brief 释放图形 surface（移动端切后台/挂起；设备/管线/纹理保留）
+     *
+     * 与 shutdown 不同：只销毁 surface 绑定的 swapchain/帧缓冲/VkSurface，
+     * 保留下层 instance/device/队列/管线/纹理。默认空实现——桌面平台
+     * 不产生 surface 失效事件。 */
+    virtual void releaseSurface() {}
+
+    /** @brief 用新原生窗口重建 surface（回前台/窗口重建）
+     *  @param nativeHandle 新原生窗口句柄（ANativeWindow* / OHNativeWindow*）
+     *  @return 成功=true（调用方恢复渲染）
+     *
+     * 由 releaseSurface 之后的同一渲染线程调用；默认返回 false（不支持） */
+    virtual bool rebindSurface(void *nativeHandle, int width, int height) {
+        (void)nativeHandle;
+        (void)width;
+        (void)height;
+        return false;
+    }
+
     /**
      * @brief 开始一帧渲染（直渲 swapchain，无持久画布）
      *

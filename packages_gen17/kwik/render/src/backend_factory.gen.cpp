@@ -13,6 +13,6 @@ std::unique_ptr<RenderBackend> createBackend(BackendType type) {
     case BackendType::Vulkan:
         return std::make_unique<VulkanBackend>();
     default:
-        return nullptr;    // Software/OpenGL/Metal：随 §十四 多呈现目标落地
+        return nullptr;    // Software/OpenGL/Metal：后续扩展
     }
 }

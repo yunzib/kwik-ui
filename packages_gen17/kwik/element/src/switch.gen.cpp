@@ -121,23 +121,32 @@ void Switch::onDraw(Graphics &graphics) {
 }
 
 // ============================================================================
+// toggle — 开关翻转（Tap 与键盘激活共用；绑定回写 + onChange）
+// ============================================================================
+bool Switch::toggle() {
+    setChecked(!sp_.checked);
+
+    // ① 双向绑定：自动更新 State
+    if (binding_) binding_->setBool(bindKey_, sp_.checked);
+
+    // ② 显式 onChange 回调（向下兼容）, JS 侧收到 { checked: bool }
+    if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{sp_.checked}}); }
+    return true;
+}
+
+// ============================================================================
 // onEvent — Tap 切换 checked + 双向绑定 + 触发 onChange
 //
 // 事件通过 DispatchEvent 统一事件系统分发。
 // ============================================================================
 bool Switch::onEvent(const DispatchEvent &event) {
-    if (event.type == DispatchEvent::Type::Tap) {
-        setChecked(!sp_.checked);
-
-        // ① 双向绑定：自动更新 State
-        if (binding_) binding_->setBool(bindKey_, sp_.checked);
-
-        // ② 显式 onChange 回调（向下兼容）, JS 侧收到 { checked: bool }
-        if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{sp_.checked}}); }
-        return true;
-    }
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    if (event.type == DispatchEvent::Type::Tap) return toggle();
     return View::onEvent(event);
 }
+
+/// 键盘激活（Enter/Space）：与点击同语义
+bool Switch::keyboardActivate() { return toggle(); }
 
 // ============================================================================
 // getProperty — getProp("switchId", "checked") 支持

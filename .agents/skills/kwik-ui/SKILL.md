@@ -163,10 +163,27 @@ compatibility: opencode
 
 ## Android（cxx17 快照线，用户手册见 docs/Android开发指南.md）
 
-- **形态**：NativeActivity + `android_native_app_glue` 壳（
-  `packages/platform/window_android.cpp`：attach/onAppCmd/onInputEvent 桥）
+- **形态**：`com.kwik.KwikActivity`（NativeActivity 子类，Java 壳）+ glue
+  （`packages/platform/window_android.cpp`：attach/onAppCmd/onInputEvent 桥）
   + 系统 Vulkan（`-lvulkan`，无第三方 loader）+ JS 字节码嵌入单个
-  `libkwik-android.so`（`kwik_js()`，Release=嵌入态）。
+  `libkwik-android.so`（`kwik_js()`，Release=嵌入态）。APK `hasCode=true`：
+  `KwikActivity`（`takeSurface(null)` + 全屏 SurfaceView + 首绘门槛）与
+  `KwikImeBridge`（系统 IME/insets/返回回调）随 `classes.dex` 打包。
+- **窗口 surface**：`KwikActivity` 在 `super.onCreate` 后立刻
+  `Window.takeSurface(null)`（早于窗口 attach，框架恢复绘制主题背景），
+  全屏 SurfaceView 的 `Surface` 经 JNI（`ANativeWindow_fromSurface`）入队，
+  `PollEvents` 派发 `WindowSurfaceReady/Lost`；glue 的 INIT/TERM 路径保留，
+  普通 NativeActivity 壳仍可运行（无 Java 兜底）。
+- **首绘门槛（闪帧红线）**：`GateSurfaceView` 在 `surfaceCreated` 后跳过
+  2 次窗口绘制——系统按 Activity 重绘同步开窗转场（BLASTSyncEngine），
+  重绘压后两帧让 Vulkan 首帧先入队；去掉会复现“侧滑快速点图标闪一下”。
+- **系统返回链**：AKEYCODE_BACK UP → `RawEvent::WindowBack` → 分发根
+  LayerStack 转发 base_ 树根（`LayerStack::onEvent`）→ `View::onEvent`
+  码 30 → `onBack` 槽（唯一落点 = Root）。Android 13+ 由
+  `OnBackInvokedCallback` 触发（不注入 BACK 键）；未消费（JS 返回 false）→
+  EventRouter 的 backUnconsumed 钩子 → `CloseWindow()` → 任务级回退
+  （`moveTaskToBack`，Activity 只 stop 不销毁，运行时保活）→ 点图标热恢复。
+  DOWN 吞、UP 产事件，不透传键盘管线。
 - **构建两棵树**：框架自检树 = 仓根 `build-android`（12 静态库 + 5 个
   arm64 测试 ELF，ctest 不适用）；应用树 = `examples/external-android/build-android`
   （产 so）。configure 一律显式传 NDK 工具链 + `KWIK_BUILD_STD=cxx17` +
@@ -180,14 +197,10 @@ compatibility: opencode
 - **主循环 ANR 红线**：glue 输入/命令不接入 run() 的 fd poll 集——
   `BeginBlockingPoll` 返回 -1 且 `readHeld=false`，让空闲帧走 4ms 轮询钳。
   改回阻塞会复现 MotionEvent 不 finish → ANR。
-- **系统返回链**：AKEYCODE_BACK UP → `RawEvent::WindowBack` → 分发根
-  LayerStack 转发 base_ 树根（`LayerStack::onEvent`）→ `View::onEvent`
-  码 30 → `onBack` 槽（唯一落点 = Root）。未消费（JS 返回 false）→
-  EventRouter 的 backUnconsumed 钩子 → `CloseWindow()` →
-  `ANativeActivity_finish` → APP_CMD_DESTROY → WindowClose 收口。
-  DOWN 吞、UP 产事件，不透传键盘管线。
 - **surface 全尺寸**：INIT_WINDOW 时 `ANativeWindow_setBuffersGeometry`
   设全尺寸（glue 默认半分辨率，swapchain 会减半成 1/4 屏）。
+- **打包**：`build_apk.py` = javac(JDK 11+)/d8 → aapt2 → 塞 so+classes.dex →
+  zipalign → apksigner；启动组件 `com.kwik.demo/com.kwik.KwikActivity`。
 - **字体**：`createRuntime({ fontDirs: {"/system/fonts"} })`；缺省
   NotoSansCJK-Regular.ttc。
 - **图标**：`res/mipmap-anydpi-v26/ic_launcher.xml` 自适应图标（纯 XML），

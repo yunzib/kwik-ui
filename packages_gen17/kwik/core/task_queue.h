@@ -23,6 +23,11 @@ class TaskQueue {
 public:
     using Task = std::function<void()>;
 
+    TaskQueue() : mainThreadId_(std::this_thread::get_id()) {}
+
+    /** @brief 当前线程是否为队列所属主线程（构造线程） */
+    bool isMainThread() const { return std::this_thread::get_id() == mainThreadId_; }
+
     /**
      * @brief 投递任务到主线程（跨线程安全）
      * @param task 可移动可调用对象
@@ -62,6 +67,7 @@ private:
     std::mutex mutex_;
     std::vector<Task> tasks_;
     WakeupEvent wake_;
+    std::thread::id mainThreadId_;
 };
 
 #if __cplusplus >= 202002L

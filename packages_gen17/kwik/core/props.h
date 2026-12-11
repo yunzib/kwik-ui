@@ -13,6 +13,15 @@ enum class BorderStyle {
     Dashed    // 虚线
 };
 
+/**
+ * @brief 指针命中选择（CSS pointer-events 对应物）
+ *
+ * Auto    = 自身与子树都参与命中（默认，行为不变）；
+ * None    = 自身与子树整体不命中（纯装饰层放行）；
+ * BoxNone = 仅自身不命中，子节点照常（透明容器只让内部控件可交互）。
+ */
+enum class PointerEvents { Auto, None, BoxNone };
+
 enum class FontWeight { Thin, ExtraLight, Light, Normal, Medium, SemiBold, Bold, ExtraBold, Black };
 enum class FontStyle { Normal, Italic, Oblique };
 enum class TextAlign { Left, Center, Right, Justify, Start, End };
@@ -71,7 +80,10 @@ struct ViewProps {
     EdgeInsets margin;
     bool visible = true;
     float opacity = 1.0f;
+    bool disabled = false;    ///< 不可交互（事件/焦点拦截，子树级联；视觉统一降透明度）
     float transitionDuration = 0.0f;   ///< 隐式过渡时长（秒，0=关闭）：ref 数据绑定更新时自动补间
+    PointerEvents pointerEvents = PointerEvents::Auto;    ///< 指针命中选择（auto/none/box-none）
+    CursorShape cursor = CursorShape::Default;            ///< 鼠标指针形状（桌面悬停）
     std::optional<Shadow> shadow;
     /** @brief 液态玻璃背板模糊半径（像素；0=关闭，零路径）。>0 时该元素就地模糊其下层内容作为底色。 */
     float backdropBlur = 0.0f;
@@ -442,12 +454,13 @@ struct TableProps {
  * @brief 文本段样式
  *
  * 每个 TextRun 的视觉呈现参数，用于 HarfBuzz + FreeType 排版管线。
- * italic 为留位字段，当前渲染阶段暂不做斜体变换（伪斜体待后续扩展 FontManager）。
+ * Italic/Oblique 走栅格化伪斜体剪切（text_layout 置 glyph.italic，
+ * text_cache 按此键区分字形缓存），FontManager 不选独立斜体字面。
  */
 struct TextStyle {
     float fontSize = 16.0f;                        ///< 字号（像素）
-    FontWeight fontWeight = FontWeight::Normal;    ///< 字重 Normal / Bold
-    FontStyle fontStyle = FontStyle::Normal;       ///< 字形（留位）
+    FontWeight fontWeight = FontWeight::Normal;    ///< 字重（Thin…Black 9 档；当前伪粗体仅 Bold 绘制）
+    FontStyle fontStyle = FontStyle::Normal;       ///< 字形（Normal / Italic / Oblique；后两者伪斜体）
     Color textColor{0, 0, 0, 255};                 ///< 文字颜色
     bool underline = false;                        ///< 下划线
     bool strikethrough = false;                    ///< 删除线

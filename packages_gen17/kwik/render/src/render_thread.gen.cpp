@@ -103,6 +103,22 @@ void RenderThread::resetFrameStats() {
     frameStats_ = FrameStats{};
 }
 
+void RenderThread::suspendSurface() {
+    // 先撤掉未消费的重建请求：挂起是更新状态（TERM 之后到达的 INIT 会
+    // 重新置位 rebind），避免旧句柄在挂起后又被使用
+    rebindSurfacePending_.store(false, std::memory_order_release);
+    suspendSurfacePending_.store(true, std::memory_order_release);
+    commandQueue_.interrupt();    // 唤醒 acquire 阻塞，尽快执行释放（不停止队列）
+}
+
+void RenderThread::rebindSurface(void *nativeHandle, int width, int height) {
+    pendingNativeHandle_.store(nativeHandle, std::memory_order_release);
+    pendingSurfaceW_.store(width, std::memory_order_release);
+    pendingSurfaceH_.store(height, std::memory_order_release);
+    rebindSurfacePending_.store(true, std::memory_order_release);
+    commandQueue_.interrupt();
+}
+
 void RenderThread::updateInputLatency(float ms) {
     std::lock_guard<std::mutex> lock(statsMutex_);
     frameStats_.lastInputToFrameMs = ms;
@@ -142,11 +158,49 @@ void RenderThread::threadMain() {
                 if (state_ == RenderThreadState::Stopping) break;
             }
 
+            // ── surface 生命周期（UI 线程请求 → 渲染线程执行）──
+            // 先挂起后重建：TERM/INIT 连续到达时同一轮内按序处理
+            if (suspendSurfacePending_.exchange(false, std::memory_order_acq_rel)) {
+                if (backend_) backend_->releaseSurface();
+                surfaceAvailable_ = false;
+                retryCount_ = 0;
+            }
+            if (rebindSurfacePending_.exchange(false, std::memory_order_acq_rel)) {
+                void *handle = pendingNativeHandle_.exchange(nullptr, std::memory_order_acq_rel);
+                const int w = pendingSurfaceW_.exchange(0, std::memory_order_acq_rel);
+                const int h = pendingSurfaceH_.exchange(0, std::memory_order_acq_rel);
+                if (backend_) {
+                    nativeHandle_ = handle;
+                    surfaceAvailable_ = backend_->rebindSurface(handle, w, h);
+                    if (surfaceAvailable_) {
+                        Log::info("[render] surface 重建完成，恢复渲染");
+                    } else {
+                        Log::error("[render] surface 重建失败，暂停渲染（等待下一次 INIT）");
+                    }
+                }
+                retryCount_ = 0;
+            }
+
             auto frameStartTime = std::chrono::high_resolution_clock::now();
 
             // 阻塞等待新帧；stop() 经唤醒序号 + notify 必达（不再 1ms 空转轮询）
             if (commandQueue_.acquire(true)) {
                 const auto &frame = commandQueue_.pendingFrame();
+                // 取帧期间到达的 surface 请求：先丢弃本帧回顶部处理，
+                // 避免用已失效的原生窗口 present
+                if (suspendSurfacePending_.load(std::memory_order_acquire) ||
+                    rebindSurfacePending_.load(std::memory_order_acquire)) {
+                    commandQueue_.releaseRead();
+                    commandQueue_.releaseGPU();
+                    continue;
+                }
+                // 无 surface（后台/挂起）：消费并丢弃帧，释放槽位——
+                // 不能停在这让 UI 线程的 submit 阻塞
+                if (!surfaceAvailable_) {
+                    commandQueue_.releaseRead();
+                    commandQueue_.releaseGPU();
+                    continue;
+                }
                 bool ok = processCommands(frame);
                 if (ok) {
                     if (retryCount_ > 0) Log::info("frame {} recovered after {} retries", frame.frameId, retryCount_);

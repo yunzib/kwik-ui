@@ -34,6 +34,8 @@ struct PointerArgs {
     float gy = 0.0f;
     float dx = 0.0f;    // pan 族专用：相对按下点的累计位移（PanBegin=0）；其余事件恒 0
     float dy = 0.0f;
+    std::int32_t pointerId = 0;    // 0=鼠标，1+=触摸/笔（原始指针槽位载荷）
+    std::uint8_t button = 0;       // 鼠标按钮: 0 无, 1 左, 2 右, 3 中
 };
 
 /**
@@ -147,7 +149,11 @@ struct ViewEventHandlers {
     std::function<bool(const PointerArgs &)> onClick;         ///< 点击, 返回 true=消费(阻止冒泡)
     std::function<bool(const PointerArgs &)> onLongPress;     ///< 长按
     std::function<bool(const PointerArgs &)> onHoverEnter;    ///< 鼠标进入
+    std::function<bool(const PointerArgs &)> onHoverMove;     ///< 悬停移动（原始坐标观察面）
     std::function<bool(const PointerArgs &)> onHoverLeave;    ///< 鼠标离开
+    std::function<bool(const PointerArgs &)> onPointerDown;   ///< 原始指针按下（含 pointerId/button）
+    std::function<bool(const PointerArgs &)> onPointerMove;   ///< 原始指针移动（含 pointerId/button）
+    std::function<bool(const PointerArgs &)> onPointerUp;     ///< 原始指针抬起（含 pointerId/button）
     std::function<bool(const PointerArgs &)> onContextMenu;   ///< 右键上下文菜单 (返回 true=消费，阻止冒泡)
     std::function<bool(const PointerArgs &)> onPanBegin;      ///< 拖动开始（位移超 5px 阈值；dx/dy=0）
     std::function<bool(const PointerArgs &)> onPanMove;       ///< 拖动中（dx/dy=相对按下点累计位移；绑定即消费阻止上溯）
@@ -155,6 +161,8 @@ struct ViewEventHandlers {
     std::function<bool(const PointerArgs &)> onWindowResize;  ///< 窗口尺寸变化（位置参数 x=width/y=height；dispatch 以根为唯一预设目标，仅根声明生效）
     std::function<bool(const PointerArgs &)> onWindowStateChange;  ///< 窗口状态翻转（x=0普通/1最大化/2最小化；根直投）
     std::function<bool(const PointerArgs &)> onBack;          ///< 系统返回（Android 侧滑/BACK 合成；根直投，返回 true=消费防系统默认行为）
+    std::function<bool(const PointerArgs &)> onKeyDown;       ///< 键盘按下（x=keyCode / y=modifiers；焦点未消费沿祖先冒泡，根声明即全局快捷键）
+    std::function<bool(const PointerArgs &)> onKeyUp;         ///< 键盘抬起（载荷同 onKeyDown；路由同按下）
     std::function<void(const ChangeArgs &)> onChange;         ///< 值变更 (Input/Checkbox/Slider/...)
     std::function<void()> onClose;                            ///< Dialog 关闭
     std::function<void(const RowArgs &)> onRowClick;          ///< Table 行点击
@@ -183,7 +191,8 @@ struct ViewEventHandlers {
      * @return true 表示事件已消费 (阻止冒泡)
      */
     bool dispatch(int code, float localX, float localY, float globalX = 0.0f, float globalY = 0.0f,
-                  float panDx = 0.0f, float panDy = 0.0f);
+                  float panDx = 0.0f, float panDy = 0.0f, std::int32_t pointerId = 0,
+                  std::uint8_t button = 0);
 };
 
 // ============================================================================
@@ -414,7 +423,11 @@ public:
 
     // ── EventTarget 接口实现 ──
     bool onEvent(const DispatchEvent &event) override;
+    bool isEnabled() const override;             // disabled 态：自身或祖先 disabled → false
     bool acceptsFocus() const override;
+    bool hitTestNone() const override;           // pointerEvents: none → 整棵子树不命中
+    bool hitTestSelfAllowed() const override;    // pointerEvents: auto（box-none 不命中自身）
+    CursorShape cursorShape() const override;    // cursor 声明（桌面悬停链）
     bool scrollable() const override { return false; }
     EventTarget *findEscapeConsumer() override;    // H6：顶层优先递归（逆 z 序）
     void collectFocusables(std::vector<EventTarget *> &out) override;    // Tab 焦序：顺 z 序先序递归
@@ -667,7 +680,7 @@ protected:
      */
     virtual void onDraw(Graphics &graphics);
 
-    // ── 保留式显示清单（清单挂载阶段，方案见 当前优化任务清单.md §1.6）──
+    // ── 保留式显示清单（清单挂载阶段）──
     //
     // onDraw 被包装：listDirty_ 时 Graphics 先 pushSink(&pendingList_)，
     // 现有绘制代码原样跑、命令落入本节点清单；编码完 popSink 并把
@@ -687,7 +700,7 @@ public:
      *  同时置 listDirty_，重新可见/激活时强制重编 */
     void publishEmptyList(Graphics &graphics);
 
-    // ── 树级服务槽（多呈现，清单 §十四）──
+    // ── 树级服务槽（多呈现）──
     // 每棵 UI 树一份的服务（LayerStack/AnimationEngine）经根节点接线，
     // 组件沿 parent_ 链上行访问。View 基类只存不透明指针——服务类型对
     // 本模块不可见（LayerStack 依赖 View，反向 import 即循环）；
@@ -716,9 +729,17 @@ protected:
      *  glow 外圈会被回放 scissor 裁掉（截断 + 残影） */
     virtual Rect effectBounds() const;
 
+    /** @brief 是否自绘键盘焦点指示（编辑器族 true：已有聚焦边框，基类不叠加） */
+    virtual bool drawsOwnFocusIndicator() const { return false; }
+
 private:
     /** @brief onDraw 开头的清单编码（三明治 + 虚 onDraw 全捕获 + 内联发布），见 view.cpp */
     void encodeList(Graphics &graphics);
+
+    /** @brief 统一键盘焦点环绘制（焦点态且组件不自绘时；encodeList 内 onDraw 之后） */
+    void drawFocusIndicator(Graphics &graphics);
+
+    bool keyboardFocused_ = false;    ///< 键盘焦点态（FocusGained/Lost 维护；焦点环判据）
 
     std::shared_ptr<const DisplayList> publishedList_;   ///< 已发布快照（render 线程只读）
     static constexpr int kSvcSlotCount = 7;    // 槽容量（加槽同步扩容 treeSvc_，见下）
