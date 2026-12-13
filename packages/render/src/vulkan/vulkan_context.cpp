@@ -27,10 +27,14 @@ module;
 // VK_USE_PLATFORM_OHOS 由构建定义；WSI 由系统 swapchain 层提供
 #include <vulkan/vulkan_ohos.h>
 #include <native_window/external_window.h>
-#elif defined(__linux__)
-// Wayland 原生呈现：nativeHandle = wl_surface*，display 经 wl_surface_get_display 取回
+#elif defined(__linux__) && !defined(KWIK_RENDER_DRM)
+// Wayland 原生呈现：nativeHandle = wl_surface*，display 经 wl_surface_get_display 取回。
+// DRM 后端（KWIK_RENDER_DRM）无 Wayland 依赖：Vulkan 走 surfaceless + dma-buf。
 #include <vulkan/vulkan_wayland.h>
 #include <wayland-client.h>
+#endif
+#if defined(__linux__) && defined(KWIK_RENDER_DRM)
+#include <unistd.h>    // close（销毁导出的 dma-buf fd）
 #endif
 // memcpy/strcmp 族 std 模块不导出（using 声明不可导出），文本 string.h 提供全局名（无 C++ 包装，与 std 模块无冲突）
 #include <string.h>
@@ -38,8 +42,42 @@ module kwik.render.vulkan.context;
 import std;
 import kwik.core.types;
 import kwik.core.log;
+#if defined(KWIK_RENDER_DRM)
+// DRM WSI 配对：RenderThread 在 DRM 构建把 PlatformWindow* 作为 nativeHandle
+// 下发，这里换成 KMS 扫描输出端（PresentDmabuf）
+import kwik.platform.window;
+import kwik.platform.drm_window;
+#endif
 
 #include "kwik/compat.h"    // kwik::source_location / kwik::format（须在 import std 之后）
+
+// DRM 扫描输出图的 pass 终态：外部 dma-buf 不是 swapchain 图，不能停在
+// PRESENT_SRC_KHR；停在 COLOR_ATTACHMENT 供 KMS 直接扫描，下帧同布局复用。
+#if defined(KWIK_RENDER_DRM)
+constexpr VkImageLayout kScanoutLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+// DRM_FORMAT_MOD_LINEAR（drm_fourcc.h：linear 恒为 0，避免 render 依赖 libdrm 头）
+constexpr std::uint64_t kDrmFormatModLinear = 0;
+#else
+constexpr VkImageLayout kScanoutLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+#endif
+
+#if defined(KWIK_RENDER_DRM)
+struct VulkanContext::DrmImpl {
+    struct Image {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        int fd = -1;               ///< 导出的 dma-buf fd（本侧持有，销毁时关闭）
+        std::uint32_t stride = 0;  ///< 行跨距（字节）
+        std::uint32_t offset = 0;  ///< 首像素偏移
+        std::uint64_t modifier = 0;///< DRM_FORMAT_MOD_LINEAR（=0）
+    };
+    PlatformWindowDRM *window = nullptr;    ///< KMS 扫描输出端（平台持有 master/mode/翻页）
+    int fd = -1;                            ///< DRM 设备 fd（能力查询/日志）
+    std::vector<Image> images;
+    PFN_vkGetMemoryFdKHR getMemoryFd = nullptr;
+};
+#endif
 
 // ── 单位四边形（所有管线复用）──────────────────────────────────
 namespace {
@@ -66,6 +104,10 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityF
 // ================================================================
 VulkanContext::~VulkanContext() {
     shutdown();
+#if defined(KWIK_RENDER_DRM)
+    delete drm_;    // 初始化早退（vkDevice_ 未建）时的收尾
+    drm_ = nullptr;
+#endif
 }
 void VulkanContext::shutdown() {
     if (vkDevice_ == VK_NULL_HANDLE) return;
@@ -109,12 +151,36 @@ void VulkanContext::shutdown() {
     }
     if (vkInstance_ != VK_NULL_HANDLE) vkDestroyInstance(vkInstance_, nullptr);
     vkDevice_ = VK_NULL_HANDLE;
+#if defined(KWIK_RENDER_DRM)
+    delete drm_;    // 图像环已在 cleanupSwapchain 释放
+    drm_ = nullptr;
+#endif
 }
 // ================================================================
 // initialize — 核心初始化（Instance → Device → Swapchain → ...）
 // ================================================================
 bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int height) {
     depthEnabled_ = enable3D;    // 114：静态声明，pass/framebuffer/depth 全链据此
+#if defined(KWIK_RENDER_DRM)
+    // DRM 构建：nativeHandle 是 PlatformWindow*（RenderThread 下发），换成
+    // KMS 扫描输出端；没有它就无法呈现，直接失败而不是建出不能上屏的链
+    drm_ = new DrmImpl();
+    auto *platformWindow = static_cast<PlatformWindow *>(nativeHandle);
+    drm_->window = platformWindow ? AsDrmWindow(platformWindow) : nullptr;
+    if (!drm_->window) {
+        Log::error("DRM: nativeHandle 不是 PlatformWindowDRM（RenderThread 未下发窗口）");
+        delete drm_;
+        drm_ = nullptr;
+        return false;
+    }
+    drm_->fd = drm_->window->GetDeviceFd();
+    if (drm_->fd < 0) {
+        Log::error("DRM: 窗口未持有 DRM 设备 fd（Create 失败？）");
+        delete drm_;
+        drm_ = nullptr;
+        return false;
+    }
+#endif
     // Wayland（及任何 currentExtent undefined 的 WSI）首次建链的唯一尺寸来源；
     // Win32 的 caps.currentExtent 恒有定义，传入值在 createSwapchain 内被覆盖
     if (width > 0 && height > 0) {
@@ -211,10 +277,14 @@ bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int
     // env 开启逐帧回读（test/tools/golden.py 注入）。写成 env 而非公开 API
     // 调用点，是为了让 example 在两个构建线（cxx26/cxx17 快照）零改动即可
     // 出图；生产运行无此 env 时零开销。
+    // DRM：扫描输出图是 B8G8R8A8 + 外部内存，回读通路（R8G8B8A8 swapchain）
+    // 不适用，直接忽略该 env。
+#if !defined(KWIK_RENDER_DRM)
     if (const char *capture = std::getenv("KWIK_CAPTURE"); capture && *capture) {
         capturePath_ = capture;
         Log::info("[capture] golden image readback -> {}", capturePath_);
     }
+#endif
     // ── [测试专用] golden image end ──
     return true;
 }
@@ -227,6 +297,13 @@ bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int
 // 成功重建后置位 justRecreated_，通知下一成功帧强制全量重绘。
 // ================================================================
 bool VulkanContext::resize(int w, int h) {
+#if defined(KWIK_RENDER_DRM)
+    // KMS mode 固定（面板原生分辨率）：窗口不可缩放，扫描输出图必须与 mode
+    // 同尺寸。尺寸事件与当前 extent 不一致也不重建，保持既有图像环。
+    (void)w;
+    (void)h;
+    return drm_ && !drm_->images.empty();
+#endif
     // ── ① 查询 surface 当前真实尺寸（Windows 上 currentExtent 恒为窗口客户区）──
     VkSurfaceCapabilitiesKHR caps;
     VkResult capsResult = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
@@ -336,6 +413,10 @@ bool VulkanContext::resize(int w, int h) {
  * 纹理/管线缓存——回前台 rebindSurface 后立即可画，无需重建设备。
  */
 void VulkanContext::releaseSurface() {
+#if defined(KWIK_RENDER_DRM)
+    // 无 VkSurface；KMS 扫描输出图环常驻（裸屏无切后台语义）
+    return;
+#endif
     if (vkDevice_ == VK_NULL_HANDLE) return;
     vkDeviceWaitIdle(vkDevice_);
     destroyCanvas();
@@ -358,6 +439,13 @@ void VulkanContext::releaseSurface() {
  * 因此 render pass/管线无需重建。
  */
 bool VulkanContext::rebindSurface(void *nativeHandle, int width, int height) {
+#if defined(KWIK_RENDER_DRM)
+    // 无 surface 可重绑；图像环随窗口生命周期常驻
+    (void)nativeHandle;
+    (void)width;
+    (void)height;
+    return drm_ && !drm_->images.empty();
+#endif
     (void)width;
     (void)height;
     if (vkDevice_ == VK_NULL_HANDLE || vkInstance_ == VK_NULL_HANDLE) return false;
@@ -395,7 +483,10 @@ bool VulkanContext::createInstance(void *nativeHandle) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "KwiK UI";
     app.apiVersion = VK_API_VERSION_1_1;
-    std::vector<const char *> ext = {VK_KHR_SURFACE_EXTENSION_NAME};
+    std::vector<const char *> ext;
+#if !(defined(__linux__) && defined(KWIK_RENDER_DRM))
+    ext.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+#endif
 #if defined(_WIN32)
     ext.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 #elif defined(__ANDROID__)
@@ -405,8 +496,29 @@ bool VulkanContext::createInstance(void *nativeHandle) {
     // 鸿蒙：系统 libvulkan.so（Vulkan 1.4 接口面，实际能力由 GPU 驱动决定）；
     // 表面扩展为 VK_OHOS_surface（系统 swapchain 层隐式提供）
     ext.push_back(VK_OHOS_SURFACE_EXTENSION_NAME);
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(KWIK_RENDER_DRM)
     ext.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+#endif
+#if defined(__linux__) && defined(KWIK_RENDER_DRM)
+    // 1.0 设备（PanVK）导出 dma-buf 需要的能力查询入口：external_memory_capabilities
+    // 提供 vkGetPhysicalDeviceExternalImageFormatProperties，properties2 提供
+    // 带 pNext 的格式查询。1.1 实例上已核心化，但显式启用无害。
+    {
+        std::uint32_t n = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> props(n);
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, props.data());
+        auto has = [&props](const char *name) {
+            for (const auto &p : props)
+                if (strcmp(p.extensionName, name) == 0) return true;
+            return false;
+        };
+        for (const char *name :
+             {VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
+              VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME}) {
+            if (has(name)) ext.push_back(name);
+        }
+    }
 #endif
     ext.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -505,6 +617,9 @@ bool VulkanContext::createSurface(void *nativeHandle) {
     VkSurfaceCreateInfoOHOS si{VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS};
     si.window = ohWindow;
     if (vkCreateSurfaceOHOS(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) return false;
+#elif defined(__linux__) && defined(KWIK_RENDER_DRM)
+    // DRM surfaceless：无 VkSurfaceKHR；呈现走 dma-buf → KMS 页翻转
+    (void)nativeHandle;
 #elif defined(__linux__)
     // Wayland 原生：nativeHandle 即 wl_surface*；wl_display 由 surface 反查，
     // 与窗口后端同一连接（合成器要求 surface 与 display 同源）
@@ -522,8 +637,11 @@ bool VulkanContext::createSurface(void *nativeHandle) {
 // ================================================================
 bool VulkanContext::pickPhysicalDevice() {
     std::uint32_t n = 0;
-    vkEnumeratePhysicalDevices(vkInstance_, &n, nullptr);
-    if (n == 0) return false;
+    VkResult enumResult = vkEnumeratePhysicalDevices(vkInstance_, &n, nullptr);
+    if (enumResult != VK_SUCCESS || n == 0) {
+        Log::error("pickPhysicalDevice: 枚举设备失败 result={} n={}", static_cast<int>(enumResult), n);
+        return false;
+    }
     std::vector<VkPhysicalDevice> devs(n);
     vkEnumeratePhysicalDevices(vkInstance_, &n, devs.data());
     vkPhysicalDevice_ = devs[0];
@@ -533,14 +651,21 @@ bool VulkanContext::pickPhysicalDevice() {
     vkGetPhysicalDeviceQueueFamilyProperties(vkPhysicalDevice_, &fn, fams.data());
     for (std::uint32_t i = 0; i < fn; i++) {
         if (fams[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+#if defined(KWIK_RENDER_DRM)
+            // surfaceless：无 surface 可查 present 支持，取首个图形队列
+            queueFamilyIndex_ = i;
+            return true;
+#else
             VkBool32 present = VK_FALSE;
             vkGetPhysicalDeviceSurfaceSupportKHR(vkPhysicalDevice_, i, vkSurface_, &present);
             if (present) {
                 queueFamilyIndex_ = i;
                 return true;
             }
+#endif
         }
     }
+    Log::error("pickPhysicalDevice: 无图形队列（队列族数={}，设备={}）", fn, n);
     return false;
 }
 // ================================================================
@@ -549,7 +674,38 @@ bool VulkanContext::pickPhysicalDevice() {
 bool VulkanContext::createLogicalDevice() {
     float pri = 1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, queueFamilyIndex_, 1, &pri};
+#if defined(KWIK_RENDER_DRM)
+    // surfaceless：无 swapchain。导出 dma-buf 扫描输出所需的四条扩展缺一不可，
+    // 缺任何一条直接失败（比建出不能上屏的链更好排查）。
+    std::vector<const char *> exts;
+    {
+        std::uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> props(n);
+        vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, props.data());
+        auto has = [&props](const char *name) {
+            for (const auto &p : props)
+                if (strcmp(p.extensionName, name) == 0) return true;
+            return false;
+        };
+        const char *required[] = {
+            VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
+            VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+            VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+            VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
+        };
+        for (const char *name : required) {
+            if (!has(name)) {
+                Log::error("DRM: 设备缺少扩展 {}（dma-buf 扫描输出不可用）", name);
+                return false;
+            }
+            exts.push_back(name);
+        }
+        Log::info("DRM: dma-buf 扫描输出扩展就绪（external_memory_fd + dma_buf + drm_format_modifier）");
+    }
+#else
     std::vector<const char *> exts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+#endif
 
     // ── 宿主内存导入（V1 推流批 3 零拷贝）：设备支持即启用；
     //    KWIK_VK_NO_HOST_IMPORT=1 强制关（回退 memcpy 路径，A/B 对比与兜底）。
@@ -595,7 +751,19 @@ bool VulkanContext::createLogicalDevice() {
     di.enabledExtensionCount = static_cast<std::uint32_t>(exts.size());
     di.ppEnabledExtensionNames = exts.data();
     di.pEnabledFeatures = &enabled;
-    if (vkCreateDevice(vkPhysicalDevice_, &di, nullptr, &vkDevice_) != VK_SUCCESS) return false;
+    VkResult devResult = vkCreateDevice(vkPhysicalDevice_, &di, nullptr, &vkDevice_);
+    if (devResult != VK_SUCCESS) {
+        Log::error("createLogicalDevice: vkCreateDevice 失败 {}", static_cast<int>(devResult));
+        return false;
+    }
+#if defined(KWIK_RENDER_DRM)
+    drm_->getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(
+        vkGetDeviceProcAddr(vkDevice_, "vkGetMemoryFdKHR"));
+    if (!drm_->getMemoryFd) {
+        Log::error("DRM: 取 vkGetMemoryFdKHR 失败（loader/驱动不一致）");
+        return false;
+    }
+#endif
 
 #if !defined(__ANDROID__) && !defined(__OHOS__)
     if (hostImport) {
@@ -629,6 +797,15 @@ bool VulkanContext::createLogicalDevice() {
 // ================================================================
 std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysical,
                                                     const Rect &frameDamageLogical) {
+#if defined(KWIK_RENDER_DRM)
+    // surfaceless：没有 acquire/out-of-date；图像环常驻，按帧槽轮转。
+    // 帧槽与图像一一对应（3 槽 3 图），槽 fence 等待即该图 GPU 完成。
+    if (!drm_ || drm_->images.empty()) return std::nullopt;
+    if (drm_->images.size() != MAX_FRAMES_IN_FLIGHT) {
+        Log::error("beginFrame: DRM 图像数({})与帧槽数({})不一致", drm_->images.size(), MAX_FRAMES_IN_FLIGHT);
+        return std::nullopt;
+    }
+#else
     // ── ⓪' swapchain 缺失（上次 resize 失败遗留）：先尝试重建——缺失态下
     //    每帧对 NULL 句柄 acquire 属非法调用（画面永久冻结且无法自愈）；
     //    surface 仍不可用（最小化等）则跳帧，下帧再试 ──
@@ -645,6 +822,7 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
         resize(0, 0);
         return std::nullopt;
     }
+#endif
     // ── ① 等待当前帧槽完成 ──
     VkResult fenceWait = vkWaitForFences(vkDevice_, 1, &inFlightFences_[frameIndex_], VK_TRUE, std::numeric_limits<std::uint64_t>::max());
     if (fenceWait != VK_SUCCESS) {
@@ -653,6 +831,10 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
         return std::nullopt;
     }
 
+#if defined(KWIK_RENDER_DRM)
+    // ── ② DRM：图像环按帧槽轮转（present 内翻页完成才返回，复用安全）──
+    currentImageIndex_ = frameIndex_ % static_cast<std::uint32_t>(drm_->images.size());
+#else
     // ── ② 获取 swapchain 图像 ──
     VkResult r = vkAcquireNextImageKHR(vkDevice_, swapchain_, std::numeric_limits<std::uint64_t>::max(), imageAvailableSemaphores_[frameIndex_],
                                        VK_NULL_HANDLE, &currentImageIndex_);
@@ -695,6 +877,7 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
         Log::info("beginFrame: acquire SUBOPTIMAL -> schedule recreate");
         suboptimalPending_ = true;
     }
+#endif    // KWIK_RENDER_DRM
 
     // Log::info("beginFrame: acquired img={} slot={} result={}", currentImageIndex_, frameIndex_, (int)r);
 
@@ -814,13 +997,15 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
 // ================================================================
 void VulkanContext::endFrame() {
     vkCmdEndRenderPass(commandBuffers_[frameIndex_]);
-    // pass finalLayout 已把颜色附件转到 PRESENT_SRC——记账供下帧 beginFrame
-    // 的布局就位 barrier（PRESENT→COLOR）与首用判定（UNDEFINED）使用
-    swapchainImageLayouts_[currentImageIndex_] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    // pass finalLayout 已把颜色附件转到扫描输出终态——记账供下帧 beginFrame
+    // 的布局就位 barrier（终态→COLOR）与首用判定（UNDEFINED）使用
+    swapchainImageLayouts_[currentImageIndex_] = kScanoutLayout;
     // ── [测试专用] golden image begin ──
-    // 布局往返（PRESENT→TRANSFER_SRC→copy→PRESENT）录在同帧命令缓冲尾部；
-    // present 语义不变，未开启时零命令、零开销
+    // 布局往返（终态→TRANSFER_SRC→copy→终态）录在同帧命令缓冲尾部；
+    // present 语义不变，未开启时零命令、零开销（DRM 无回读通路）
+#if !defined(KWIK_RENDER_DRM)
     if (!capturePath_.empty()) recordCapture(commandBuffers_[frameIndex_]);
+#endif
     // ── [测试专用] golden image end ──
     vkEndCommandBuffer(commandBuffers_[frameIndex_]);
 }
@@ -830,22 +1015,38 @@ void VulkanContext::endFrame() {
 // ================================================================
 bool VulkanContext::present() {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+#if defined(KWIK_RENDER_DRM)
+    // surfaceless：无 acquire 信号量。帧槽 fence 即 GPU 完成信号；present
+    // 等待该 fence 后才把 dma-buf 交给 KMS 扫描（写入可见性由 fence 保证）
+    si.waitSemaphoreCount = 0;
+    si.signalSemaphoreCount = 0;
+#else
     VkPipelineStageFlags stages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
     si.waitSemaphoreCount = 1;
     si.pWaitSemaphores = &imageAvailableSemaphores_[frameIndex_];
     si.pWaitDstStageMask = stages;
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &commandBuffers_[frameIndex_];
     // present 等待信号量必须按被呈现的图像索引：该图完成呈现前它仍被
     // swapchain 占用，按帧槽复用会与上一轮同槽的 present 重叠（VUID 00067）
     VkSemaphore renderDone = renderFinishedSemaphores_[currentImageIndex_];
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &renderDone;
+#endif
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &commandBuffers_[frameIndex_];
 
     VkResult submitResult = vkQueueSubmit(vkQueue_, 1, &si, inFlightFences_[frameIndex_]);
     if (submitResult != VK_SUCCESS) {
         Log::error("present: vkQueueSubmit failed: {}", static_cast<int>(submitResult),
                    kwik::source_location::current());
+#if defined(KWIK_RENDER_DRM)
+        // 无 acquire 信号量需回收：本帧 fence 已 reset 但无人 signal，
+        // 后续轮回到该槽会永久阻塞——这里不轮转槽位，直接留给下一帧
+        // 重新提交同一命令缓冲不可行（内容已失效），故显式空提交 signal。
+        VkSubmitInfo recovery{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        if (vkQueueSubmit(vkQueue_, 1, &recovery, inFlightFences_[frameIndex_]) != VK_SUCCESS) {
+            Log::error("present: DRM recovery submit failed", kwik::source_location::current());
+        }
+#else
         // 恢复槽位不变量：本帧 fence 已在 beginFrame reset、imageAvailable 已被
         // acquire signal——失败帧无提交者，轮转回本槽时 vkWaitForFences
         // (std::numeric_limits<std::uint64_t>::max()) 将永久阻塞；且已 signal 的信号量复用给下轮 acquire
@@ -862,10 +1063,25 @@ bool VulkanContext::present() {
             Log::error("present: recovery submit failed: {}", static_cast<int>(recoveryResult),
                        kwik::source_location::current());
         }
+#endif
         frameIndex_ = (frameIndex_ + 1) % MAX_FRAMES_IN_FLIGHT;    // 保持槽位轮转
         return false;
     }
 
+    bool ok = false;
+#if defined(KWIK_RENDER_DRM)
+    // 等 GPU 写完 → dma-buf 交 KMS 页翻转；PresentDmabuf 同步等翻转完成，
+    // 返回时该图可安全复用（下一轮 acquire 语义由帧槽轮转承担）
+    VkResult wait = vkWaitForFences(vkDevice_, 1, &inFlightFences_[frameIndex_], VK_TRUE,
+                                    std::numeric_limits<std::uint64_t>::max());
+    if (wait == VK_SUCCESS) {
+        const DrmImpl::Image &img = drm_->images[currentImageIndex_];
+        ok = drm_->window->PresentDmabuf(img.fd, img.stride, img.offset, img.modifier);
+        if (!ok) Log::warn("present: DRM 页翻转失败（帧丢弃，img={}）", currentImageIndex_);
+    } else {
+        Log::error("present: vkWaitForFences failed: {}", static_cast<int>(wait));
+    }
+#else
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
     pi.pWaitSemaphores = &renderDone;
@@ -901,8 +1117,9 @@ bool VulkanContext::present() {
     }
     // ── [测试专用] golden image end ──
 
+    ok = presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR;
+#endif
     frameIndex_ = (frameIndex_ + 1) % MAX_FRAMES_IN_FLIGHT;
-    const bool ok = presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR;
     if (ok) {
         // 呈现成功：本图 U 区已上屏，陈旧账清零（物理+逻辑双域）。账本在此清
         // 而非 beginFrame——present 失败重试时 H_i 未消费，重试帧 U 不缩水
@@ -1041,6 +1258,10 @@ void VulkanContext::destroyCaptureBuffer() {
 // 交换链
 // ======================================================================
 bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
+#if defined(KWIK_RENDER_DRM)
+    (void)oldSwapchain;    // 无 swapchain：DRM 扫描输出图像环
+    return createDrmImages();
+#else
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
     std::uint32_t fmtCount;
@@ -1175,8 +1396,232 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
         }
     }
     return true;
+#endif    // KWIK_RENDER_DRM
 }
+
+#if defined(KWIK_RENDER_DRM)
+// ================================================================
+// createDrmImages — DRM 扫描输出图像环（surfaceless 零拷贝）
+//
+// 3× B8G8R8A8_UNORM（内存序 B,G,R,A = DRM_FORMAT_ARGB8888）+ 显式
+// DRM_FORMAT_MOD_LINEAR（=0）→ 外部 dma-buf 内存 → vkGetMemoryFdKHR
+// 导出 fd/stride/offset，交给 PlatformWindowDRM 导入 FB 并页翻转。
+// 图像同时作 COLOR_ATTACHMENT 与 TRANSFER_SRC（玻璃捕获源）。
+// ================================================================
+bool VulkanContext::createDrmImages() {
+    DrmImpl &d = *drm_;
+    // B8G8R8A8 与 KMS 的 XRGB8888 同字节序（平台侧忽略 alpha，UI 全不透明）
+    swapchainFormat_ = VK_FORMAT_B8G8R8A8_UNORM;
+
+    auto getFormatProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties2>(
+        vkGetInstanceProcAddr(vkInstance_, "vkGetPhysicalDeviceFormatProperties2"));
+    if (!getFormatProps2)
+        getFormatProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties2>(
+            vkGetInstanceProcAddr(vkInstance_, "vkGetPhysicalDeviceFormatProperties2KHR"));
+    auto getImageProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+        vkGetInstanceProcAddr(vkInstance_, "vkGetPhysicalDeviceImageFormatProperties2"));
+    if (!getImageProps2)
+        getImageProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+            vkGetInstanceProcAddr(vkInstance_, "vkGetPhysicalDeviceImageFormatProperties2KHR"));
+    if (!getFormatProps2 || !getImageProps2) {
+        Log::error("DRM: 取 PhysicalDevice*Properties2 入口失败（实例未启用 properties2）");
+        return false;
+    }
+
+    // ── 线性 modifier 能力 ──
+    VkDrmFormatModifierPropertiesListEXT modList{VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT};
+    VkFormatProperties2 fmtProps{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};
+    fmtProps.pNext = &modList;
+    getFormatProps2(vkPhysicalDevice_, swapchainFormat_, &fmtProps);
+    std::vector<VkDrmFormatModifierPropertiesEXT> modProps(modList.drmFormatModifierCount);
+    modList.pDrmFormatModifierProperties = modProps.data();
+    getFormatProps2(vkPhysicalDevice_, swapchainFormat_, &fmtProps);
+    bool linear = false;
+    VkFormatFeatureFlags linearFeatures = 0;
+    for (const auto &m : modProps) {
+        if (m.drmFormatModifier == kDrmFormatModLinear) {
+            linear = true;
+            linearFeatures = m.drmFormatModifierTilingFeatures;
+            break;
+        }
+    }
+    if (!linear || !(linearFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
+        Log::error("DRM: {} 不支持 linear modifier 颜色附件（mods={}）",
+                   static_cast<int>(swapchainFormat_), modProps.size());
+        return false;
+    }
+
+    // ── 外部 dma-buf 可导出能力 ──
+    // 规范要求：tiling=DRM_FORMAT_MODIFIER_EXT 时 pNext 必须带
+    // VkPhysicalDeviceImageDrmFormatModifierInfoEXT（缺了 PanVK 会空指针崩溃）
+    const VkImageUsageFlags usage =
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    VkPhysicalDeviceImageDrmFormatModifierInfoEXT modQuery{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT};
+    modQuery.drmFormatModifier = kDrmFormatModLinear;
+    modQuery.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkPhysicalDeviceExternalImageFormatInfo extInfo{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO};
+    extInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    extInfo.pNext = &modQuery;
+    VkExternalImageFormatProperties extProps{VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+    VkPhysicalDeviceImageFormatInfo2 fi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2};
+    fi.format = swapchainFormat_;
+    fi.type = VK_IMAGE_TYPE_2D;
+    fi.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+    fi.usage = usage;
+    fi.pNext = &extInfo;
+    VkImageFormatProperties2 ifp{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+    ifp.pNext = &extProps;
+    VkResult propsResult = getImageProps2(vkPhysicalDevice_, &fi, &ifp);
+    if (propsResult != VK_SUCCESS) {
+        Log::error("DRM: 格式/用途组合查询失败 {}", static_cast<int>(propsResult));
+        return false;
+    }
+    const auto extFeatures = extProps.externalMemoryProperties.externalMemoryFeatures;
+    if (!(extFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
+        Log::error("DRM: dma-buf 不可导出（externalMemoryFeatures={:#x}）",
+                   static_cast<std::uint32_t>(extFeatures));
+        return false;
+    }
+    Log::info("DRM: linear modifier 可导出（features={:#x}, maxExtent={}x{}）",
+              static_cast<std::uint32_t>(linearFeatures), ifp.imageFormatProperties.maxExtent.width,
+              ifp.imageFormatProperties.maxExtent.height);
+
+    // ── 建 3 张可扫描图 + 导出 fd ──
+    const std::uint32_t count = MAX_FRAMES_IN_FLIGHT;
+    d.images.clear();
+    d.images.reserve(count);
+    swapchainImages_.clear();
+    swapchainImages_.reserve(count);
+    swapchainImageViews_.clear();
+    swapchainImageViews_.reserve(count);
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+        DrmImpl::Image img;
+        std::uint64_t modifier = kDrmFormatModLinear;
+
+        VkImageDrmFormatModifierListCreateInfoEXT modCI{
+            VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT};
+        modCI.drmFormatModifierCount = 1;
+        modCI.pDrmFormatModifiers = &modifier;
+        VkExternalMemoryImageCreateInfo extCI{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+        extCI.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        extCI.pNext = &modCI;
+
+        VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ci.pNext = &extCI;
+        ci.imageType = VK_IMAGE_TYPE_2D;
+        ci.format = swapchainFormat_;
+        ci.extent = {swapchainExtent_.width, swapchainExtent_.height, 1};
+        ci.mipLevels = 1;
+        ci.arrayLayers = 1;
+        ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+        ci.usage = usage;
+        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkResult r = vkCreateImage(vkDevice_, &ci, nullptr, &img.image);
+        if (r != VK_SUCCESS) {
+            Log::error("DRM: vkCreateImage[{}] 失败 {}", i, static_cast<int>(r));
+            cleanupSwapchain();
+            return false;
+        }
+
+        VkMemoryRequirements mr{};
+        vkGetImageMemoryRequirements(vkDevice_, img.image, &mr);
+        // findMemoryType 无匹配时回退 0 并告警（驱动差异由内存类型日志暴露）
+        const std::uint32_t memType = findMemoryType(vkPhysicalDevice_, mr.memoryTypeBits,
+                                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+        // 外部内存导出按规范走专用分配（PanVK 的 dma-buf 导出要求 dedicated）
+        VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+        ded.image = img.image;
+        VkExportMemoryAllocateInfo exp{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
+        exp.pNext = &ded;
+        exp.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.pNext = &exp;
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = memType;
+        r = vkAllocateMemory(vkDevice_, &ai, nullptr, &img.memory);
+        if (r != VK_SUCCESS) {
+            Log::error("DRM: vkAllocateMemory[{}] 失败 {}（type={} size={}）", i, static_cast<int>(r),
+                       memType, mr.size);
+            cleanupSwapchain();
+            return false;
+        }
+        r = vkBindImageMemory(vkDevice_, img.image, img.memory, 0);
+        if (r != VK_SUCCESS) {
+            Log::error("DRM: vkBindImageMemory[{}] 失败 {}", i, static_cast<int>(r));
+            cleanupSwapchain();
+            return false;
+        }
+
+        // 线性图可取真实行跨距/偏移（modifier 非 LINEAR 时规范未定义）
+        VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+        VkSubresourceLayout layout{};
+        vkGetImageSubresourceLayout(vkDevice_, img.image, &sub, &layout);
+        img.stride = static_cast<std::uint32_t>(layout.rowPitch);
+        img.offset = static_cast<std::uint32_t>(layout.offset);
+        img.modifier = kDrmFormatModLinear;
+        if (img.stride == 0) img.stride = swapchainExtent_.width * 4;    // 兜底
+
+        VkMemoryGetFdInfoKHR gf{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+        gf.memory = img.memory;
+        gf.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        r = d.getMemoryFd(vkDevice_, &gf, &img.fd);
+        if (r != VK_SUCCESS || img.fd < 0) {
+            Log::error("DRM: vkGetMemoryFdKHR[{}] 失败 {}", i, static_cast<int>(r));
+            img.fd = -1;
+            cleanupSwapchain();
+            return false;
+        }
+
+        VkImageViewCreateInfo iv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        iv.image = img.image;
+        iv.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        iv.format = swapchainFormat_;
+        iv.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        r = vkCreateImageView(vkDevice_, &iv, nullptr, &img.view);
+        if (r != VK_SUCCESS) {
+            Log::error("DRM: vkCreateImageView[{}] 失败 {}", i, static_cast<int>(r));
+            cleanupSwapchain();
+            return false;
+        }
+
+        Log::info("DRM: scanout image[{}] fd={} stride={} offset={} modifier={:#x}", i, img.fd,
+                  img.stride, img.offset, img.modifier);
+        swapchainImages_.push_back(img.image);
+        swapchainImageViews_.push_back(img.view);
+        d.images.push_back(img);
+    }
+
+    accumulatedDirtyRects_.assign(count, {});
+    accumulatedDamageLogical_.assign(count, {});
+    swapchainImageLayouts_.assign(count, VK_IMAGE_LAYOUT_UNDEFINED);
+    Log::info("DRM: 扫描输出环就绪 {}x{} ×{}（linear dmabuf，零拷贝）",
+              swapchainExtent_.width, swapchainExtent_.height, count);
+    return true;
+}
+#endif    // KWIK_RENDER_DRM
+
 void VulkanContext::cleanupSwapchain() {
+#if defined(KWIK_RENDER_DRM)
+    for (auto &img : drm_->images) {
+        if (img.view) vkDestroyImageView(vkDevice_, img.view, nullptr);
+        if (img.image) vkDestroyImage(vkDevice_, img.image, nullptr);
+        if (img.memory) vkFreeMemory(vkDevice_, img.memory, nullptr);
+        if (img.fd >= 0) ::close(img.fd);
+    }
+    drm_->images.clear();
+    swapchainImages_.clear();
+    swapchainImageViews_.clear();
+    accumulatedDirtyRects_.clear();
+    accumulatedDamageLogical_.clear();
+    swapchainImageLayouts_.clear();
+    return;
+#endif
     for (auto &iv : swapchainImageViews_)
         if (iv) vkDestroyImageView(vkDevice_, iv, nullptr);
     swapchainImageViews_.clear();
@@ -1213,7 +1658,9 @@ bool VulkanContext::createRenderPass() {
     colorAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     colorAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     colorAtt.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    colorAtt.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;    // pass 结束直达 present（无 canvas→SC 拷贝段）
+    // pass 结束直达扫描输出终态：普通后端 = PRESENT_SRC_KHR（swapchain 呈现）；
+    // DRM = COLOR_ATTACHMENT_OPTIMAL（外部 dma-buf 图，KMS 直接扫描）
+    colorAtt.finalLayout = kScanoutLayout;
 
     VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
 
@@ -1718,14 +2165,14 @@ std::pair<Rect, Rect> VulkanContext::resolveFrameDamage(const Rect &frameDamageP
 }
 
 void VulkanContext::endRenderPass() {
-    // pass finalLayout 自动达 PRESENT_SRC——玻璃捕获需 TRANSFER_SRC 布局，
-    // 此处补转换并记账（PRESENT_SRC 不可作拷贝源，规范约束）
+    // pass finalLayout 自动达扫描输出终态——玻璃捕获需 TRANSFER_SRC 布局，
+    // 此处补转换并记账（终态不可作拷贝源，规范约束）
     vkCmdEndRenderPass(commandBuffers_[frameIndex_]);
     VkCommandBuffer cb = commandBuffers_[frameIndex_];
     VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     toSrc.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    toSrc.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    toSrc.oldLayout = kScanoutLayout;
     toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     toSrc.srcQueueFamilyIndex = toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toSrc.image = swapchainImages_[currentImageIndex_];

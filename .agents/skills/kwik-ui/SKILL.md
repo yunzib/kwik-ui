@@ -263,6 +263,34 @@ compatibility: opencode
 - **已知边界**：IME/软键盘未接入（输入框可聚焦无系统键盘）；多点触控取主
   指针；surface 销毁 = WindowClose（退出语义）；仅 arm64-v8a。
 
+## Linux ARM（Buildroot：Weston / DRM 裸屏，cxx17 快照线）
+
+- 两条显示栈共用 cxx17 快照线，构建树互不干扰：
+  `cmake --preset linux-aarch64`（Weston/Wayland → `build-aarch64/`）与
+  `cmake --preset linux-aarch64-drm`（KMS 直出 → `build-aarch64-drm/`）。
+  sysroot 默认 `$HOME/rk3566/SDK`（`KWIK_AARCH64_SDK` 覆盖）；工具链按
+  `KWIK_PLATFORM_BACKEND` 检查 libdrm 或 wayland+libdecor。
+- DRM 架构：`PlatformWindow` 保持纯接口；KMS 所有权与 `PresentDmabuf` 在
+  `PlatformWindowDRM`，`AsDrmWindow()` 是唯一配对桥（仅 DRM 编译分支）。
+  渲染器 surfaceless：3× `B8G8R8A8_UNORM` + `DRM_FORMAT_MOD_LINEAR` 外部
+  dma-buf，导出 fd/stride/offset；pass `finalLayout=COLOR_ATTACHMENT_OPTIMAL`
+  （外部图不能停 `PRESENT_SRC`）；present 等 GPU fence 后由平台页翻转。
+- `RenderThread` 在 `KWIK_RENDER_DRM` 构建把 `&window_` 当 nativeHandle 下发；
+  主线程不得抢读 drm fd 的 flip 事件（由 Present 同步消费）。
+- 输入：evdev 直读（触摸单主触点 + 键盘），键表
+  `packages/platform/src/input_evdev.h` 与 Wayland 共用；所有输入 fd 进
+  epoll，`BeginBlockingPoll` 返回 epoll fd 且 `readHeld=true`（否则主循环
+  4ms 轮询，空闲 CPU 3%）。
+- 设备坑（详见 `docs/linux-arm/Linux ARM Buildroot-DRM.md` §7）：
+  PanVK 必须 `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1`；DRM 零拷贝需 ICD ≥24.3
+  （系统 24.0.9 缺 `VK_KHR_external_memory`，用
+  `VK_ICD_FILENAMES=/root/kwik/panvk243/icd.json`）；linear 扫描输出用
+  `XRGB8888` + 经典 `drmModeAddFB2`（ARGB8888 + FB_MODIFIERS 会被 VOP 拒绝）；
+  modifier 能力查询 pNext 必须带 `VkPhysicalDeviceImageDrmFormatModifierInfoEXT`。
+- 示例：`examples/external-linux-arm`（Weston）/
+  `examples/external-linux-arm-drm`（DRM，`--kms-probe` 彩条自检）；运行前
+  `/etc/init.d/S49weston stop` 释放 DRM master。
+
 ## 验证门禁（提交前必跑）
 
 1. `cmake --build build -j`——零新增警告
@@ -282,6 +310,9 @@ compatibility: opencode
    门禁 6/6（含 golden）；smoke 用 `--exclude g3d,docs,video_stream,video_media`）
 5. 视觉相关改动：`cd build/test && ./example.exe <demo>` 目视复验
    （glass/car/animation 等，JS 示例在 test/ui/*.js）
+6. 改过 platform/render 的 Linux 分支时：WSL 下
+   `cmake --build build-aarch64 -j`（Wayland）与
+   `cmake --build build-aarch64-drm -j`（DRM 裸屏）均须通过。
 - 文档纪律：完成任务勾选 TODO.md 对应项（含完成日期与
   定案理由），docs/CHANGELOG.md 顶部加条目。CHANGELOG 只写做了什么：
   ### 修复 下每项一行（问题：改动），按现有条目风格；不写测试/复现锁/
@@ -336,6 +367,8 @@ compatibility: opencode
 - 独立示例:   examples/external（cxx26 SDK 消费）；examples/external17（cxx17 快照集成）
 - 数据源:     packages/element/table_data_source.cppm（抽象）+ packages/bridge/src/js_table_data_source.cpp
 - 平台窗口:   packages/platform/window_*.cppm（win32 / wayland / drm / fbdev / android / harmony）+ window_factory
+- 平台输入:   packages/platform/src/input_evdev.h（evdev→VK 键表，Wayland/DRM 共用）
+- Linux ARM:  docs/linux-arm/（移植指南 + Weston / DRM / PanVK 分册 + 内存基线）
 - 渲染后端:   packages/render/backend.cppm（抽象）+ backend_factory.cppm（选择工厂）
              packages/render/vulkan/（context / pipeline_factory / 6 渲染器 / clip_manager）
              packages/render/src/render_thread.cpp（回放调度）

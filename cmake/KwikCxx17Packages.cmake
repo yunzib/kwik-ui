@@ -84,6 +84,7 @@ target_include_directories(kwik17_gen_deps INTERFACE
     "${PROJECT_SOURCE_DIR}/third_party/nanosvg/src"
     "${PROJECT_SOURCE_DIR}/packages/element/src"      # svg_decoder.h（包私有头）
     "${PROJECT_SOURCE_DIR}/packages/bridge/src"       # state_data.h（HostState 私有定义）
+    "${PROJECT_SOURCE_DIR}/packages/platform/src"     # input_evdev.h（Wayland/DRM 共享键表）
     "${PROJECT_SOURCE_DIR}/packages/ext/g3d/impl"     # g3d_gltf.h（包私有头）
     ${Vulkan_INCLUDE_DIRS}
 )
@@ -118,6 +119,11 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
     pkg_check_modules(LIBDECOR REQUIRED IMPORTED_TARGET libdecor-0)
     target_link_libraries(kwik_platform PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::LIBDECOR)
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
+    # KMS 直出：libdrm（connector/mode/dumb buffer/页翻转）
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBDRM REQUIRED IMPORTED_TARGET libdrm)
+    target_link_libraries(kwik_platform PRIVATE PkgConfig::LIBDRM)
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "android")
     # native_app_glue：include 路径经 gen_deps 下发（window_android.cpp 的
     # glue 结构/API + 应用壳的 android_main）；glue 的 .c 源**不进静态库**——
@@ -144,6 +150,10 @@ else()
     target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz Vulkan::Vulkan)
 endif()
 target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_VULKAN)
+if(KWIK_PLATFORM_BACKEND STREQUAL "drm")
+    # DRM：Wayland WSI 分支编译掉，Vulkan 走 surfaceless + dma-buf
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_DRM=1)
+endif()
 include("${PROJECT_SOURCE_DIR}/packages/render/shaders.cmake")
 
 # ── app / 聚合 ──────────────────────────────────────────────

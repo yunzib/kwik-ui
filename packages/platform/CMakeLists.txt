@@ -59,11 +59,11 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "x11")
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     set(KWIK_PLATFORM_MODULE_FILE "window_drm.cppm")
     set(KWIK_PLATFORM_SOURCE_FILE "src/window_drm.cpp")
-    # 骨架占位不依赖 libdrm/GBM/EGL——探测降为可选；接线实现时恢复 REQUIRED
-    find_package(LibDRM QUIET)
-    find_package(GBM QUIET)
-    find_package(EGL QUIET)
-    set(KWIK_PLATFORM_LIBS ${LibDRM_LIBRARIES} ${GBM_LIBRARIES} ${EGL_LIBRARIES})
+    # KMS 直出：首版只需 libdrm（connector/mode/dumb buffer/页翻转）。
+    # dma-buf 由 Vulkan 侧导出，不需要 GBM/EGL。
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBDRM REQUIRED IMPORTED_TARGET libdrm)
+    set(KWIK_PLATFORM_LIBS PkgConfig::LIBDRM)
 
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "fbdev")
     set(KWIK_PLATFORM_MODULE_FILE "window_fbdev.cppm")

@@ -33,7 +33,9 @@ examples/external-android/debug.p12
 # 鸿蒙构建树与打包产物（示例工程的本地文件，不入仓）
 build-ohos/
 build-aarch64/
+build-aarch64-drm/
 examples/external-linux-arm/build*/
+examples/external-linux-arm-drm/build*/
 *.hap
 examples/external-harmony/hap/.hvigor/
 examples/external-harmony/hap/build/

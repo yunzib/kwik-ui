@@ -14,6 +14,7 @@
 - **同仓双构建**：一份源两种交付——cxx26 主线（GCC16 模块 + P2996 反射）；cxx17 兼容线（`packages_gen17/` 入仓快照，经典头/TU，零模块零转译零 Python，面向 C++17 工具链 / Android NDK）。详见 [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md)。
 - **Android 支持**：`KwikActivity` 薄壳（NativeActivity 子类：窗口 surface 交还框架绘制 + 全屏 SurfaceView 交给 native 渲染）与 `KwikImeBridge`（系统 IME/insets/返回）随 `classes.dex` 打包，业务仍全在 C++/JS；系统 Vulkan 渲染，cxx17 快照线交叉构建（arm64-v8a），JS 字节码嵌入单个 `libkwik-android.so`。模板 [examples/external-android](examples/external-android/)，完整手册 [docs/Android开发指南.md](docs/Android开发指南.md)。
 - **HarmonyOS 支持**：ArkTS 薄壳（`XComponent` surface，约 40 行）+ native napi 模块 `libentry.so` 自绘，Vulkan 经 `VK_OHOS_surface` / `vkCreateSurfaceOHOS` 上屏，cxx17 快照线交叉构建（arm64-v8a），JS 字节码嵌入 so；HAP 由 hvigor CLI 打包、`hap-sign-tool` 签名（无需 DevEco Studio）。模板 [examples/external-harmony](examples/external-harmony/)，完整手册 [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md)。
+- **Linux ARM 支持**：Buildroot 根文件系统上两条显示栈——Weston 合成器（Wayland 客户端）与 DRM/KMS 裸屏直出（Vulkan surfaceless + dma-buf 零拷贝页翻转 + evdev 触摸/键盘）；cxx17 快照线 aarch64 交叉构建，SDK 一次编译、示例独立消费。示例 [examples/external-linux-arm](examples/external-linux-arm/)（Weston）与 [examples/external-linux-arm-drm](examples/external-linux-arm-drm/)（DRM 裸屏），手册 [docs/linux-arm/Linux ARM 移植指南.md](docs/linux-arm/Linux%20ARM%20移植指南.md)。
 - 支持Debug和Release模式， 通过enableHotReload 配置启用
     - Debug： 支持ui文件热重载，实时预览
     - Release: ui文件直接编译为字节码嵌入可执行程序，单可执行程序发布，无运行时文件解析, 性能和原生C++持平。
@@ -193,7 +194,7 @@ export default () => Root(
 
 ## 3.3 Channel 通信示例
 
-Channel 提供 JS 与 C++ 之间的双向通信，支持单向通知和请求-响应两种模式（详见 [docs/2. State和channel.md](docs/2.%20State和channel.md)）。
+Channel 提供 JS 与 C++ 之间的双向通信，支持单向通知和请求-响应两种模式（详见 [docs/4. Channel.md](docs/4.%20Channel.md)）。
 
 **JS 端：**
 ```js
@@ -259,7 +260,7 @@ Channel::handle("process_file", [](const Channel::Data &d) -> Channel::CoroTask 
 | Vulkan SDK | 1.3 (可选，找不到则创建 stub target) |
 
 ## 4.2 工程编译
-工具链路径已固化在 `CMakePresets.json`（gcc 主链 Debug/Release 两档 + clang 考古档）。
+工具链路径已固化在 `CMakePresets.json`（gcc 主链 Debug/Release 两档 + clang cxx17 交叉验证档）。
 本仓为**单配置生成器**（Ninja）：编译档在 configure 阶段定死到构建树缓存，
 `cmake --build` 时无需（也无法）再传 `--config`——档位跟树走，按档分树互不踩
 （`build`=Debug、`build-release`=Release）：
@@ -351,6 +352,21 @@ C:\software\Huawei\command-line-tools\bin\hvigorw.bat --mode module -p module=en
 
 环境安装、HAP 打包与签名、应用编写（vp 口径 / 沉浸式 / 系统返回）与调试见
 [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md)。
+
+**路径 E · Linux ARM**（Buildroot/WSL 交叉构建，样板
+`examples\external-linux-arm`（Weston）与 `examples\external-linux-arm-drm`（DRM 裸屏））：
+
+```bash
+cmake --preset linux-aarch64             # Wayland/Weston 档
+cmake --build build-aarch64 -j"$(nproc)" && cmake --install build-aarch64
+
+cmake --preset linux-aarch64-drm         # DRM 裸屏档（独立构建树/安装前缀）
+cmake --build build-aarch64-drm -j"$(nproc)" && cmake --install build-aarch64-drm
+```
+
+SDK 默认取 `$HOME/rk3566/SDK`（`KWIK_AARCH64_SDK` 覆盖）；停 Weston、部署、
+屏幕与输入适配见
+[docs/linux-arm/Linux ARM 移植指南.md](docs/linux-arm/Linux%20ARM%20移植指南.md)。
 
 ## 4.5 测试
 

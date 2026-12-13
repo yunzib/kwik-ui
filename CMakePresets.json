@@ -74,14 +74,31 @@
       }
     },
     {
+      "name": "linux-aarch64-drm",
+      "displayName": "ARM Linux aarch64（RK3566 Buildroot sysroot，DRM 裸屏）——Debug 档",
+      "description": "cxx17 快照线 DRM/KMS 直出：无 Weston/libdecor，KMS + Vulkan surfaceless dma-buf。独立构建树/安装前缀，与 Wayland 档互不干扰。",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-aarch64-drm",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "TRUE",
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchain-linux-aarch64.cmake",
+        "KWIK_BUILD_STD": "cxx17",
+        "KWIK_CXX17_VERIFY": "OFF",
+        "KWIK_PLATFORM_BACKEND": "drm",
+        "KWIK_ENABLE_VIDEO": "OFF"
+      }
+    },
+    {
       "name": "clang",
-      "displayName": "Clang（llvm-mingw）——已退役：支持至 v0.1.1，反射桥（P2996）引入后不可用；仅供考古/bisect",
+      "displayName": "Clang 23（llvm-mingw）——cxx17 快照线（经典 TU）",
+      "description": "Clang 支持 cxx17 兼容线（packages_gen17 快照）；cxx26 模块线待 Clang 反射（P2996）支持后恢复。用于交叉验证快照线在 libc++/Clang 下的可移植性。",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-clang",
       "cacheVariables": {
         "CMAKE_EXPORT_COMPILE_COMMANDS": "TRUE",
         "CMAKE_C_COMPILER": "C:/software/llvm-mingw/bin/clang.exe",
-        "CMAKE_CXX_COMPILER": "C:/software/llvm-mingw/bin/clang++.exe"
+        "CMAKE_CXX_COMPILER": "C:/software/llvm-mingw/bin/clang++.exe",
+        "KWIK_BUILD_STD": "cxx17"
       }
     }
   ],
@@ -105,6 +122,10 @@
     {
       "name": "linux-aarch64",
       "configurePreset": "linux-aarch64"
+    },
+    {
+      "name": "linux-aarch64-drm",
+      "configurePreset": "linux-aarch64-drm"
     },
     {
       "name": "clang",

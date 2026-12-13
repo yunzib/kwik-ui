@@ -5,20 +5,20 @@
 #include "kwik/std_umbrella.h"
 
 /**
- * @brief DRM/KMS 平台窗口实现（骨架占位）——无合成器的裸 Linux 路径
+ * @brief DRM/KMS 平台窗口实现——无合成器的裸 Linux 路径
  *
- * 现状：按 PlatformWindow 现接口占位——Create() 返回 false（KMS/GBM 未接线），
- * 不依赖 libdrm/GBM/EGL 头文件（CMake 依赖探测已降为可选），全平台可编译。
+ * 全屏接管：Create() 打开 /dev/dri/cardN，挑 connected connector 的
+ * preferred mode（设备上是 DSI-1 480×800@60），保存原 CRTC 后 SetCrtc
+ * 到本地 dumb buffer 上；窗口无标题栏/拖动/缩放语义（SetDecoration/
+ * SetShape/SetResizable 为 no-op）。
  *
- * 落地路径（待接）：
- * - 窗口：/dev/dri/cardN 打开 → drmModeGetResources → KMS connector/mode
- *   （全屏接管，无标题栏语义；SetDecoration/SetShape 为天然 no-op）
- * - 呈现：GBM surface + drmModeAtomicCommit 页翻转；GPU 路径走 Vulkan
- *   （VK_EXT_physical_device_drm 枚举设备，GetNativeHandle 返回 GBM 表面），
- *   无 GPU 场景走软件光栅 + LockBackBuffer（drmModeMapFB/dumb buffer）
- * - 输入：libevdev 读 /dev/input/event*（无组合器，无 IME 系统输入——
- *   文本输入依赖软键盘注入，同 win32 的 keyboard.cpp 注入通路）
- * - DPI：固定 1.0（物理像素直出）直至引入 per-connector 缩放策略
+ * 呈现两条路：
+ * - 软件：LockBackBuffer 直接写 dumb buffer 映射，Present 做页翻转
+ * - GPU：Vulkan surfaceless + dma-buf 零拷贝——渲染器出可扫描 VkImage，
+ *   导出 fd/stride/offset 经 PresentDmabuf 交给平台建 FB 并翻页
+ *
+ * 输入：evdev（/dev/input/event*）触摸 + 键盘。GetDpiScale 固定 1.0
+ * （物理像素直出）。
  */
 class PlatformWindowDRM : public PlatformWindow {
 public:
@@ -37,24 +37,52 @@ public:
     bool LockBackBuffer(void **pixels, int *stride) override;
     void UnlockBackBuffer() override;
     void Present() override;
-    // GPU 渲染
-    void *GetNativeHandle() const override { return gbmSurface_; }
+    // GPU 渲染（surfaceless；扫描输出由本窗口承担）
+    void *GetNativeHandle() const override { return nullptr; }
+
+    /**
+     * @brief DRM 设备 fd（card0，KMS/页翻转由本窗口独占）
+     *
+     * 渲染器的 DRM WSI 用它查询 dma-buf/modifier 能力（VkPhysicalDeviceDrmPropertiesEXT）。
+     */
+    int GetDeviceFd() const;
+
+    /**
+     * @brief 提交一帧 dma-buf 可扫描图像（零拷贝扫描输出）
+     *
+     * 渲染器出 DRM_FORMAT_MOD_LINEAR 的 VkImage 并导出 fd/stride/offset；
+     * 本方法导入成 FB 后页翻转，返回时翻转已完成（100ms 超时保护）。
+     * @return true 已上屏；false 导入/翻页失败（该帧丢弃）
+     */
+    bool PresentDmabuf(int dmabufFd, std::uint32_t stride, std::uint32_t offset, std::uint64_t modifier);
     // 事件
     void PollEvents() override;
     void WaitEvents() override;
+    /** @brief 输入 fd 聚合的 epoll fd（无输入设备返回 -1，主循环退回 4ms 轮询） */
+    int BeginBlockingPoll(bool *readHeld) override;
     void SetRawEventCallback(RawEventCallback callback) override;
-    // 窗口定制
+    // 窗口定制（全屏裸屏下无意义）
     void SetDecoration(WindowDecoration decoration) override;
     void SetShape(const std::vector<std::pair<int, int>> &polygon) override;
     void SetShapeMask(const std::uint8_t *maskData, int width, int height) override;
     void SetResizable(bool resizable) override;
 
 private:
-    void *gbmSurface_ = nullptr;    // struct gbm_surface*（待接）
-    void *drmFd_ = nullptr;         // DRM 设备文件描述符语境（待接；int fd 存此）
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
     int width_ = 0;
     int height_ = 0;
-    bool created_ = false;          // KMS 接管中（Hide/Show 语义依赖）
+    bool created_ = false;
     RawEventCallback rawCallback_ = nullptr;
 };
+
+/**
+ * @brief DRM WSI 配对桥：从通用窗口取 KMS 扫描输出端
+ *
+ * DRM 渲染后端（KWIK_RENDER_DRM）与 DRM 窗口是编译期绑定的 WSI 对——
+ * 该构建下窗口唯一实现就是 PlatformWindowDRM，所以这是全函数；不匹配
+ * 返回 nullptr（非 DRM 构建不会编译本模块）。不让 PlatformWindow 长出
+ * DRM 专有能力。
+ */
+PlatformWindowDRM *AsDrmWindow(PlatformWindow *window);
 #endif // KWIK_PLATFORM_WINDOW_DRM_H

@@ -13,7 +13,7 @@
 | 分册 | 场景 | 状态 |
 |---|---|---|
 | [Buildroot + Weston](Linux%20ARM%20Buildroot-Weston.md) | 有 Weston 合成器（当前设备） | 已完成 |
-| [Buildroot + DRM](Linux%20ARM%20Buildroot-DRM.md) | 无合成器，KMS 直出 | 待写 |
+| [Buildroot + DRM](Linux%20ARM%20Buildroot-DRM.md) | 无合成器，KMS 直出 | 已完成 |
 | [Panfrost + PanVK](Linux%20ARM%20Panfrost-PanVK.md) | Mali GPU 物理 Vulkan | 初稿 |
 
 ## 0. 场景矩阵
@@ -27,9 +27,9 @@
 
 | 维度 | Weston | DRM 裸屏 |
 |---|---|---|
-| 呈现 | `VK_KHR_wayland_surface` + 合成器 | 离屏渲染 + CPU 读回 + dumb buffer（SwiftShader 无 `VK_KHR_display`） |
-| 输入 | `wl_seat`（需 `wl_touch`） | libinput / evdev |
-| 前置 | libdecor + Vulkan loader/ICD | 停 Weston、DRM master、libdrm/gbm |
+| 呈现 | `VK_KHR_wayland_surface` + 合成器 swapchain | Vulkan surfaceless + dma-buf 零拷贝（3 图环）→ KMS 页翻转 |
+| 输入 | `wl_seat`（需 `wl_touch`） | evdev 直读（触摸 + 键盘，epoll 聚合） |
+| 前置 | libdecor + Vulkan loader/ICD | 停 Weston、DRM master、libdrm、PanVK ≥ 24.3 |
 | 占用 | 窗口化，可与桌面共存 | 独占屏幕 |
 
 > 无 GPU / 不支持 Vulkan 的平台：用 Mesa lavapipe（软件 Vulkan）或 fbdev 软件呈现，
@@ -47,9 +47,9 @@
 | 显示 | Weston 14.0.2 desktop-shell；`XDG_RUNTIME_DIR=/var/run`，socket `/run/wayland-0` |
 | 输出 | DSI `card0-DSI-1`，480×800@60，transform normal，scale 1（竖屏） |
 | 输入 | seat 仅 keyboard + touch（无 pointer）；`my touch screen`，event1，多点 MT-B |
-| GPU | Mali-G52（Bifrost），仅 libmali GLES；内核 `MALI_BIFROST=y`，`DRM_PANFROST` 未开 |
-| Vulkan | Mali-G52 硬件/DDK 支持 Vulkan 1.1，但 BSP 未提供 Vulkan 版 libmali（无厂商 ICD）；物理 Vulkan 只能走 PanVK：本 SDK 的 Mesa 24.0.9 给 Vulkan 1.0，框架已有 1.0 回退；无 GPU/不支持 Vulkan 用 lavapipe（备选）；Chromium 自带 SwiftShader 仅诊断 |
-| DRM | `/dev/dri/card0`、`renderD128`；libdrm/libgbm/libinput/libudev；`modetest`；无 `/dev/fb*` |
+| GPU | Mali-G52（Bifrost），内核 `panfrost`（`fde60000.gpu`，card1/renderD129）；厂商 libmali 仅 GLES |
+| Vulkan | 物理 Vulkan 走 PanVK：系统 ICD 24.0.9（1.0.274），`/root/kwik/panvk243` 为 24.3.4（1.0.296）；24.3.4 支持 `VK_EXT_external_memory_dma_buf` / `VK_EXT_image_drm_format_modifier`（DRM 零拷贝必需），旧版缺 `VK_KHR_external_memory`；均需 `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1` |
+| DRM | `/dev/dri/card0`（rockchip，renderD128）显示 + `card1`（panfrost，renderD129）渲染；libdrm/libinput/libudev；`modetest`；无 `/dev/fb*` |
 | 字体 | Source Han Sans CN（`/usr/share/fonts/source-han-sans-cn`） |
 | 构建 | 设备无编译器/pkg-config，全部交叉构建 |
 
@@ -99,7 +99,7 @@ $OUT/host/aarch64-buildroot-linux-gnu/sysroot    # CMake sysroot
 ## 3. 验证与已知边界
 
 - 首帧检查：进程无崩溃 + Weston 出现窗口 + 应用日志首帧/帧率；
-- 触摸：`wl_touch` 已接通（主触点 down/motion/up/cancel），点击/拖动可用；
+- 触摸：Wayland `wl_touch` 与 DRM evdev（单主触点）均已接通，点击/拖动可用；
   seat 无 pointer 时无 hover 态与鼠标光标；
 - Mesa lavapipe（CPU Vulkan）仅作功能基线，性能不代表真机 GPU；
 - 系统无 `xdg-decoration`，libdecor 不画装饰，标题栏由应用自绘；

@@ -18,8 +18,9 @@
 #   - Buildroot 输出目录本身（含 .config），视为已解析     ← 多套构建树时
 #
 # sysroot 必须已有（Buildroot 第 1 部分产物）：
-#   wayland-client / libdecor-0 / vulkan 头与库；缺任一项 configure 即报错，
-#   不带病进入“编译到一半才炸”。
+#   - Wayland 后端：wayland-client / libdecor-0
+#   - DRM 后端：libdrm（KMS/dumb buffer/页翻转），无 Wayland 依赖
+#   - 两者都需要 vulkan 头；缺项 configure 即报错，不带病进入“编译到一半才炸”。
 #
 # 宿主侧 slangc（着色器交叉编译，与目标架构无关）：
 #   1) 原生 slangc 优先；
@@ -58,11 +59,17 @@ set(_kwik_sysroot "${_kwik_out}/host/aarch64-buildroot-linux-gnu/sysroot")
 if(NOT EXISTS "${_kwik_broot_toolchain}")
     message(FATAL_ERROR "Buildroot 工具链文件缺失：${_kwik_broot_toolchain}")
 endif()
-if(NOT EXISTS "${_kwik_sysroot}/usr/lib/pkgconfig/wayland-client.pc")
-    message(FATAL_ERROR "sysroot 缺 wayland-client：${_kwik_sysroot}")
-endif()
-if(NOT EXISTS "${_kwik_sysroot}/usr/lib/pkgconfig/libdecor-0.pc")
-    message(FATAL_ERROR "sysroot 缺 libdecor-0（Buildroot 第 1 部分未完成）")
+if(KWIK_PLATFORM_BACKEND STREQUAL "drm")
+    if(NOT EXISTS "${_kwik_sysroot}/usr/lib/pkgconfig/libdrm.pc")
+        message(FATAL_ERROR "sysroot 缺 libdrm（DRM 后端需要 KMS/dumb buffer/页翻转）")
+    endif()
+else()
+    if(NOT EXISTS "${_kwik_sysroot}/usr/lib/pkgconfig/wayland-client.pc")
+        message(FATAL_ERROR "sysroot 缺 wayland-client：${_kwik_sysroot}")
+    endif()
+    if(NOT EXISTS "${_kwik_sysroot}/usr/lib/pkgconfig/libdecor-0.pc")
+        message(FATAL_ERROR "sysroot 缺 libdecor-0（Buildroot 第 1 部分未完成）")
+    endif()
 endif()
 if(NOT EXISTS "${_kwik_sysroot}/usr/include/vulkan/vulkan.h")
     message(FATAL_ERROR "sysroot 缺 Vulkan 头（vulkan-headers 未启用）")

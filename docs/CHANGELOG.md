@@ -1,5 +1,20 @@
 # 更新日志
 
+# 0.6.17 — 2026-12-13
+### 新增（Linux ARM：Weston 与 DRM 裸屏）
+- **Buildroot/Weston 适配**：Wayland 客户端（libdecor 无边框）接入全屏、
+  `wl_touch` 主触点与密度模型；aarch64 交叉构建与独立示例
+  `examples/external-linux-arm`。
+- **DRM/KMS 裸屏后端**：`PlatformWindowDRM` 接管 connector/mode/CRTC/DPMS，
+  dumb buffer 页翻转与退出恢复；Vulkan surfaceless + 3× linear modifier
+  外部 dma-buf 零拷贝扫描输出；evdev 触摸/键盘。新增示例
+  `examples/external-linux-arm-drm` 与 preset `linux-aarch64-drm`。
+
+### 注意（DRM 扫描输出格式）
+- Vulkan 渲染目标用 `B8G8R8A8_UNORM`，KMS 按 `XRGB8888` 扫描：字节序一致、
+  alpha 被忽略，UI 全不透明故不做 alpha 混合。后续若需透明叠加或更换扫描
+  格式，需同步调整 VkFormat、KMS fourcc 与 FB 导入路径。
+
 # 0.6.16 — 2026-12-11
 ### 新增（Android 窗口壳与系统 IME）
 - **KwikActivity 窗口壳**：`NativeActivity` 子类在 `super.onCreate` 后

@@ -1,7 +1,7 @@
 # KwiK UI · Linux ARM 独立示例
 
 RK3566 泰山派（Buildroot 2024.02 / Weston / Mali-G52 + PanVK）上的最小验证应用：
-480×800 竖屏面板，覆盖 Wayland 窗口、Vulkan 首帧、中文文本、State 绑定与点击。
+480×800 竖屏面板，覆盖 Wayland 窗口、Vulkan 首帧、中文文本、State 绑定、点击与触摸。
 
 ## 前置：框架 SDK 只编一次
 
@@ -45,10 +45,12 @@ scp -r ../../resources/fonts           root@<设备>:/root/kwik/   # 只需其�
 export XDG_RUNTIME_DIR=/var/run
 export WAYLAND_DISPLAY=wayland-0
 export PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1   # PanVK 实验性驱动默认拒绝加载
+export VK_ICD_FILENAMES=/root/kwik/panvk243/icd.json   # 24.3.4 staging；系统 24.0.9 swapchain 必失败
 cd /root/kwik && ./kwik-demo-linux-arm
 ```
 
 - 参数：`./kwik-demo-linux-arm path/to/other.js` 可换入口
 - 日志：框架日志走 stdout；Vulkan 验证层未开
-- 已知限制：Wayland 后端尚未接 `wl_touch`（设备 seat 只有 keyboard+touch），
-  触摸接线前点击不可用；无 IME/剪贴板/客户端光标
+- 触摸：`wl_touch` 主触点已接通（点击/拖动可用）；seat 无 pointer，故无 hover 态与鼠标光标
+- 已知限制：无 IME/剪贴板/客户端光标；键盘需物理设备
+- 无合成器（KMS 直出）场景见 [DRM 裸屏示例](../external-linux-arm-drm/README.md)

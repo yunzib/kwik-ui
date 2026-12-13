@@ -43,7 +43,13 @@ import std;
 RenderThread::RenderThread(PlatformWindow &window, const RenderThreadConfig &config) :
     window_(window), config_(config) {
     // 获取原生窗口句柄（必须在主线程调用）
+#if defined(KWIK_RENDER_DRM)
+    // DRM surfaceless：窗口本身就是扫描输出端（KMS），把窗口对象下发给
+    // VulkanContext（AsDrmWindow 取 fd/PresentDmabuf），没有 wl_surface/HWND
+    nativeHandle_ = static_cast<void *>(&window_);
+#else
     nativeHandle_ = window_.GetNativeHandle();
+#endif
 
     // 初始化帧统计
     lastFrameTime_ = std::chrono::high_resolution_clock::now();

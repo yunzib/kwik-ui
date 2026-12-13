@@ -206,6 +206,13 @@ public:
     std::uint32_t frameIndex() const { return frameIndex_; }
 
 private:
+#if defined(KWIK_RENDER_DRM)
+    // DRM surfaceless：KMS 扫描输出端 + 可导出 dma-buf 的 VkImage 环。
+    // 状态全在 .cpp 的 pImpl 里——接口侧不引入 libdrm/平台窗口类型。
+    // 裸指针：cxx17 快照头里 unique_ptr<不完整类型> 会在消费 TU 触发析构实例化
+    struct DrmImpl;
+    DrmImpl *drm_ = nullptr;
+#endif
     VkFormat depthStencilFormat_ = VK_FORMAT_D24_UNORM_S8_UINT;    // 遗留未消费（depth 实际选型见 depthFormat_）
     std::function<void(VkCommandBuffer)> prePassHook_;    ///< 帧首预处理（见 setPrePassHook；渲染线程调用）
     PFN_vkGetMemoryHostPointerPropertiesEXT getHostPointerProps_ = nullptr;    ///< 宿主内存导入（未启用为空）
@@ -283,6 +290,10 @@ private:
     void destroyCanvas();
     bool createSurface(void *nativeHandle);
     bool createSwapchain(VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE);
+#if defined(KWIK_RENDER_DRM)
+    /** @brief DRM 扫描输出图像环：linear modifier + 外部 dma-buf，导出 fd/stride/offset */
+    bool createDrmImages();
+#endif
     void cleanupSwapchain();
     bool createRenderPass();
     bool createScFramebuffers();

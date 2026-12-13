@@ -14,6 +14,7 @@
 - **Dual build in one repo**: one source, two deliverables — the cxx26 mainline (GCC16 modules + P2996 reflection) and a cxx17 compatibility line (`packages_gen17/` committed snapshot of classic headers/TUs, zero modules / zero transpilation / zero Python at the consumer side, for C++17 toolchains and Android NDK). See [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md) (Chinese).
 - **Android support**: NativeActivity shell with the `android_native_app_glue` lifecycle/input bridge, system Vulkan rendering, cross-built through the cxx17 snapshot line (arm64-v8a), JS bytecode embedded into a single `libkwik-android.so` (no Java code). Template: [examples/external-android](examples/external-android/); full manual: [docs/Android开发指南.md](docs/Android开发指南.md) (Chinese).
 - **HarmonyOS support**: thin ArkTS shell (`XComponent` surface, ~40 lines) driving a native napi module `libentry.so` that renders itself; Vulkan goes on screen through `VK_OHOS_surface` / `vkCreateSurfaceOHOS`; cross-built via the cxx17 snapshot line (arm64-v8a) with JS bytecode embedded into the `.so`; HAP packaged by hvigor CLI and signed with `hap-sign-tool` (no DevEco Studio needed). Template: [examples/external-harmony](examples/external-harmony/); full manual: [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md) (Chinese).
+- **Linux ARM support**: two display stacks on Buildroot — Weston (Wayland client) and DRM/KMS direct scanout (Vulkan surfaceless + dma-buf zero-copy page flip + evdev touch/keyboard); aarch64 cross-build via the cxx17 snapshot line, one SDK build consumed by standalone demos. Templates: [examples/external-linux-arm](examples/external-linux-arm/) (Weston) and [examples/external-linux-arm-drm](examples/external-linux-arm-drm/) (DRM); manual: [docs/linux-arm/Linux ARM 移植指南.md](docs/linux-arm/Linux%20ARM%20移植指南.md) (Chinese).
 - Both Debug and Release modes are supported, selected via the `enableHotReload` configuration:
     - Debug: hot reload of UI files with live preview
     - Release: UI files are compiled to bytecode and embedded in the executable — a single-executable distribution with no runtime file parsing, performance on par with native C++.
@@ -192,7 +193,7 @@ export default () => Root(
 
 ## 3.3 Channel Communication Example
 
-Channel provides bidirectional communication between JS and C++, supporting both one-way notifications and request-response patterns (see [docs/2. State和channel.md](docs/2.%20State和channel.md), Chinese).
+Channel provides bidirectional communication between JS and C++, supporting both one-way notifications and request-response patterns (see [docs/4. Channel.md](docs/4.%20Channel.md), Chinese).
 
 **JS side:**
 ```js
@@ -349,6 +350,22 @@ C:\software\Huawei\command-line-tools\bin\hvigorw.bat --mode module -p module=en
 Environment setup, HAP packaging/signing, app authoring (vp sizing / immersive
 window / system back) and debugging are covered in
 [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md) (Chinese).
+
+**Path E · Linux ARM** (Buildroot cross-build from WSL; templates
+`examples\external-linux-arm` for Weston and `examples\external-linux-arm-drm`
+for DRM bare-screen):
+
+```bash
+cmake --preset linux-aarch64             # Wayland/Weston
+cmake --build build-aarch64 -j"$(nproc)" && cmake --install build-aarch64
+
+cmake --preset linux-aarch64-drm         # DRM direct scanout (separate build tree)
+cmake --build build-aarch64-drm -j"$(nproc)" && cmake --install build-aarch64-drm
+```
+
+The SDK defaults to `$HOME/rk3566/SDK` (override with `KWIK_AARCH64_SDK`);
+stopping Weston, deployment, display and input adaptation are covered in
+[docs/linux-arm/Linux ARM 移植指南.md](docs/linux-arm/Linux%20ARM%20移植指南.md) (Chinese).
 
 ## 4.5 Testing
 

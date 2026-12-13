@@ -67,14 +67,20 @@ else()
   kwik_stub_tgt(Vulkan::Vulkan)
 endif()
 
-# ── Linux Wayland 显示栈：平台窗口 + Vulkan WSI 直接依赖 ──
-# libdecor-0 依赖 wayland-client，放在其后。
+# ── Linux 显示栈：按 SDK 构建后端带依赖 ──
+# Wayland 后端：wayland-client + libdecor-0（libdecor 依赖 wayland-client，放其后）
+# DRM 后端：只有 libdrm（KMS/dumb buffer/页翻转），无 Wayland 依赖
 if(UNIX AND NOT APPLE)
   find_package(PkgConfig REQUIRED)
-  pkg_check_modules(KWIK_WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
-  pkg_check_modules(KWIK_DECOR REQUIRED IMPORTED_TARGET libdecor-0)
-  target_link_libraries(kwik-ui::kwik INTERFACE
-      PkgConfig::KWIK_WAYLAND PkgConfig::KWIK_DECOR)
+  if("@KWIK_PLATFORM_BACKEND@" STREQUAL "drm")
+    pkg_check_modules(KWIK_DRM REQUIRED IMPORTED_TARGET libdrm)
+    target_link_libraries(kwik-ui::kwik INTERFACE PkgConfig::KWIK_DRM)
+  else()
+    pkg_check_modules(KWIK_WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+    pkg_check_modules(KWIK_DECOR REQUIRED IMPORTED_TARGET libdecor-0)
+    target_link_libraries(kwik-ui::kwik INTERFACE
+        PkgConfig::KWIK_WAYLAND PkgConfig::KWIK_DECOR)
+  endif()
 endif()
 
 target_include_directories(kwik-ui::kwik INTERFACE ${KWIK_INC})

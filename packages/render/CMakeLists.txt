@@ -118,11 +118,16 @@ if(RENDER_COMPILE_DEFINITIONS)
 endif()
 
 # Linux Wayland 后端：VulkanContext 在实现单元直接调用 wl_surface_get_display
-# （wl_surface* → VkSurfaceKHR），需链接 wayland-client；win32 不进入该分支
+# （wl_surface* → VkSurfaceKHR），需链接 wayland-client；win32 不进入该分支。
+# DRM 后端：无 Wayland 依赖，Vulkan 走 surfaceless + dma-buf 呈现，
+# 以 KWIK_RENDER_DRM 把 Wayland WSI 分支编译掉。
 if(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(WAYLAND_CLIENT_RENDER REQUIRED IMPORTED_TARGET wayland-client)
     target_link_libraries(kwik_render PRIVATE PkgConfig::WAYLAND_CLIENT_RENDER)
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_WAYLAND=1)
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_DRM=1)
 endif()
 
 # ── Slang 着色器编译（本目录 shaders.cmake；依赖 kwik_render 已定义）──
