@@ -138,6 +138,15 @@ Rect Button::effectBounds() const {
 }
 
 // ============================================================================
+// Button::activeScale — 按下缩放（绕布局中心）
+// 由 View::draw 统一套在 onDraw + 统一焦点环外层：按钮本体与焦点环同步
+// 内缩，避免按下时环留在原外框、左右露出空白
+// ============================================================================
+float Button::activeScale() const {
+    return state_ == ButtonState::Pressed ? button_.pressedScale : 1.0f;
+}
+
+// ============================================================================
 // Button::onDraw — 状态感知绘制 + 文字渲染
 // ============================================================================
 void Button::onDraw(Graphics &graphics) {
@@ -155,14 +164,6 @@ void Button::onDraw(Graphics &graphics) {
         if (button_.pressedBackground.isVisible()) bg = button_.pressedBackground;
         if (button_.pressedBorderColor.isVisible()) borderColor = button_.pressedBorderColor;
         if (button_.pressedShadow.has_value()) shadow = button_.pressedShadow;
-    }
-
-    if (state_ == ButtonState::Pressed) {
-        float cx = frame.x + frame.width * 0.5f;
-        float cy = frame.y + frame.height * 0.5f;
-        graphics.translate(cx, cy);
-        graphics.scale(button_.pressedScale, button_.pressedScale);
-        graphics.translate(-cx, -cy);
     }
 
     Rect drawRect = frame;

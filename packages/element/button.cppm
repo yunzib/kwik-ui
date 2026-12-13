@@ -41,6 +41,8 @@ public:
 protected:
     Size onMeasure(Constraints constraints) override;
     void onDraw(Graphics &graphics) override;
+    /// 按下缩放（pressedScale）：View::draw 把它套在 onDraw + 焦点环外层
+    float activeScale() const override;
     bool onEvent(const DispatchEvent &event) override;
     /// 键盘激活（Enter/Space）：以中心点触发 onClick（与指针点击同槽）
     bool keyboardActivate() override;

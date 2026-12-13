@@ -410,7 +410,14 @@ void View::drawSelfContent(Graphics &graphics) {
     }
     Rect contentRect = {frame.x + props.padding.left, frame.y + props.padding.top,
                         frame.width - props.padding.horizontal(), frame.height - props.padding.vertical()};
-    if (props.borderRadius > 0) { graphics.clipRoundedRect(contentRect, props.borderRadius); }
+    if (props.borderRadius > 0) {
+        // 内容区圆角 = 外框圆角 − 内缩量：内容盒已在 padding 之内，直接套用
+        // 外框半径会把内缩后的四角再削一圈（padded 卡片首行文字左上被圆角弧
+        // 裁掉半像素级的一小块）。内缩 ≥ 半径时内容区应是直角——半径归零仍
+        // 保留矩形裁剪，维持子级不越出卡片的语义。
+        float inset = std::max({props.padding.left, props.padding.top, props.padding.right, props.padding.bottom});
+        graphics.clipRoundedRect(contentRect, std::max(0.0f, props.borderRadius - inset));
+    }
 }
 
 // ============================================================================
@@ -491,6 +498,16 @@ void View::encodeList(Graphics &graphics) {
     graphics.save();                  // 三明治：快照调用方状态
     graphics.pushSink(&list);
     if (!isEnabled()) graphics.setOpacity(0.45f * props.opacity);    // disabled 统一置灰
+    // 按压/激活缩放（Button pressedScale）：绕布局中心，覆盖自身绘制与
+    // 统一焦点环——两者同一变换才会同步内缩；命中仍用原 frame
+    float actScale = activeScale();
+    if (actScale != 1.0f) {
+        float cx = frame.x + frame.width * 0.5f;
+        float cy = frame.y + frame.height * 0.5f;
+        graphics.translate(cx, cy);
+        graphics.scale(actScale, actScale);
+        graphics.translate(-cx, -cy);
+    }
     onDraw(graphics);                 // 虚分发：自身图元 + 子级引用挂入
     drawFocusIndicator(graphics);     // 统一焦点环：顶层叠加（组件自绘者跳过）
     graphics.popSink();

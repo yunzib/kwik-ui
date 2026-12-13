@@ -679,6 +679,14 @@ protected:
      */
     virtual void onDraw(Graphics &graphics);
 
+    /**
+     * @brief 按压/激活缩放（绕布局中心；1.0 = 无）
+     *
+     * 纯绘制期变换，不影响布局与命中。作用域覆盖 onDraw 与统一焦点环，
+     * 两者同步内缩——否则按钮按下缩小、焦点环留在原外框（左右露空白）。
+     */
+    virtual float activeScale() const { return 1.0f; }
+
     // ── 保留式显示清单（清单挂载阶段）──
     //
     // onDraw 被包装：listDirty_ 时 Graphics 先 pushSink(&pendingList_)，
