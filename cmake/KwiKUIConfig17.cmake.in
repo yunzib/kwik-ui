@@ -1,0 +1,87 @@
+# ============================================================================
+# cmake/KwiKUIConfig17.cmake.in — cxx17（经典 TU）SDK 包配置
+#
+# 与 KwiKUIConfig.cmake.in（cxx26 模块 SDK）同定位，差异只在消费面：
+#   - 无模块（无 FILE_SET / kwik-ui_MODULE_FILES）、无反射 / import std 旗标
+#   - 头 = packages_gen17 快照 + include/ + 三方头；库 = 全部静态归档
+#   - 目标名保持 kwik-ui::kwik，消费方 find_package(kwik-ui) 后直接链接
+#
+# 静态库顺序纪律（GNU ld 单遍处理归档）：框架归档在前，三方依赖殿后；
+# Vulkan / Wayland 再殿后——读到它们时未定义引用已产生，成员才会被拉取。
+# ============================================================================
+@PACKAGE_INIT@
+
+macro(kwik_stub_tgt _name)
+  if(NOT TARGET "${_name}")
+    if("${_name}" MATCHES "::")
+      add_library("${_name}" INTERFACE IMPORTED)
+    else()
+      add_library("${_name}" UNKNOWN IMPORTED)
+    endif()
+  endif()
+endmacro()
+
+add_library(kwik-ui::kwik INTERFACE IMPORTED)
+
+# 快照头以 "kwik/..." 引用，三方头按构建期 include 面落位：
+# ft2build.h→include 根、hb.h→include/harfbuzz、stb_image.h→include/stb、
+# quickjs.h→include/quickjs、nanosvg.h→include/nanosvg
+set(KWIK_INC
+    "${PACKAGE_PREFIX_DIR}/include"
+    "${PACKAGE_PREFIX_DIR}/include/quickjs"
+    "${PACKAGE_PREFIX_DIR}/include/freetype2"
+    "${PACKAGE_PREFIX_DIR}/include/harfbuzz"
+    "${PACKAGE_PREFIX_DIR}/include/nanosvg"
+    "${PACKAGE_PREFIX_DIR}/include/stb"
+)
+
+find_package(Threads REQUIRED)
+target_link_libraries(kwik-ui::kwik INTERFACE Threads::Threads)
+
+# ── 框架静态库（glob 兼容 Debug 后缀；SORT 后 ext_ 排在核心层之后）──
+file(GLOB _kwik_libs "${PACKAGE_PREFIX_DIR}/lib/libkwik_*.a")
+list(SORT _kwik_libs)
+# ── 三方静态库：quickjs / freetype / harfbuzz / nanosvg / TernMath ──
+# 命名 glob 兼容平台差异；依赖方向由追加序表达（被依赖者在后）
+file(GLOB _qjs_libs "${PACKAGE_PREFIX_DIR}/lib/libqjs*.a")
+file(GLOB _ft_libs "${PACKAGE_PREFIX_DIR}/lib/libfreetype*.a")
+file(GLOB _hb_libs "${PACKAGE_PREFIX_DIR}/lib/libharfbuzz*.a")
+file(GLOB _svg_libs "${PACKAGE_PREFIX_DIR}/lib/libnanosvg*.a")
+file(GLOB _tern_libs "${PACKAGE_PREFIX_DIR}/lib/libTernMath*.a")
+
+target_link_libraries(kwik-ui::kwik INTERFACE
+    ${_kwik_libs} ${_qjs_libs} ${_ft_libs} ${_hb_libs} ${_svg_libs} ${_tern_libs})
+unset(_kwik_libs)
+unset(_qjs_libs)
+unset(_ft_libs)
+unset(_hb_libs)
+unset(_svg_libs)
+unset(_tern_libs)
+
+# ── Vulkan（渲染后端）：找不到时留 stub（纯逻辑消费方可不用）──
+find_package(Vulkan QUIET)
+if(Vulkan_FOUND)
+  list(APPEND KWIK_INC "${Vulkan_INCLUDE_DIRS}")
+  target_link_libraries(kwik-ui::kwik INTERFACE Vulkan::Vulkan)
+else()
+  kwik_stub_tgt(Vulkan::Vulkan)
+endif()
+
+# ── Linux Wayland 显示栈：平台窗口 + Vulkan WSI 直接依赖 ──
+# libdecor-0 依赖 wayland-client，放在其后。
+if(UNIX AND NOT APPLE)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(KWIK_WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+  pkg_check_modules(KWIK_DECOR REQUIRED IMPORTED_TARGET libdecor-0)
+  target_link_libraries(kwik-ui::kwik INTERFACE
+      PkgConfig::KWIK_WAYLAND PkgConfig::KWIK_DECOR)
+endif()
+
+target_include_directories(kwik-ui::kwik INTERFACE ${KWIK_INC})
+unset(KWIK_INC)
+
+# 快照线是 C++17 经典 TU：消费方按 cxx_std_17 编译即可
+target_compile_features(kwik-ui::kwik INTERFACE cxx_std_17)
+
+set(kwik-ui_LIBRARIES kwik-ui::kwik)
+check_required_components(kwik-ui)

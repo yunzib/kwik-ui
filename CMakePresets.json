@@ -59,6 +59,21 @@
       }
     },
     {
+      "name": "linux-aarch64",
+      "displayName": "ARM Linux aarch64（RK3566 Buildroot sysroot，Wayland）——Debug 档",
+      "description": "cxx17 快照线交叉构建；SDK 默认 $HOME/rk3566/SDK，可用 KWIK_AARCH64_SDK 覆盖。见 cmake/toolchain-linux-aarch64.cmake",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-aarch64",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "TRUE",
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchain-linux-aarch64.cmake",
+        "KWIK_BUILD_STD": "cxx17",
+        "KWIK_CXX17_VERIFY": "OFF",
+        "KWIK_PLATFORM_BACKEND": "wayland",
+        "KWIK_ENABLE_VIDEO": "OFF"
+      }
+    },
+    {
       "name": "clang",
       "displayName": "Clang（llvm-mingw）——已退役：支持至 v0.1.1，反射桥（P2996）引入后不可用；仅供考古/bisect",
       "generator": "Ninja",
@@ -86,6 +101,10 @@
     {
       "name": "linux-gcc-release",
       "configurePreset": "linux-gcc-release"
+    },
+    {
+      "name": "linux-aarch64",
+      "configurePreset": "linux-aarch64"
     },
     {
       "name": "clang",

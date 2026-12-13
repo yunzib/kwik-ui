@@ -4,8 +4,8 @@
 // move/resize/minimize/maximize 交互，但不加载任何装饰插件——标题栏
 // 由应用自绘（SetDragRegions 声明拖拽区，后端翻译成 libdecor_frame_move/
 // resize）。呈现走 Vulkan WSI：GetNativeHandle 交出 wl_surface*。
-// 尺寸契约与 win32 后端一致：物理客户区 = 设计稿 × S₀（工作区÷基准屏），
-// GetSize 返回 物理 ÷ S₀ 的逻辑尺寸；Wayland 另叠一层合成器 scale，
+// 尺寸契约与 win32 后端一致：物理客户区 = 设计稿 × S（density 模型：
+// S = wl_output scale，物理 ÷ 逻辑），GetSize 返回 物理 ÷ S 的逻辑尺寸；
 // libdecor configure 给的是逻辑尺寸，物理 = 逻辑 × scale。
 
 #include <libdecor-0/libdecor.h>
@@ -36,6 +36,7 @@ struct WaylandImpl {
     wl_seat *seat = nullptr;
     wl_pointer *pointer = nullptr;
     wl_keyboard *keyboard = nullptr;
+    wl_touch *touch = nullptr;
     wl_output *output = nullptr;
     wl_surface *surface = nullptr;
     libdecor *decor = nullptr;          // libdecor 上下文（仅核心，无装饰插件）
@@ -62,6 +63,9 @@ struct WaylandImpl {
 
     double pointerX = 0.0;    // surface-local 逻辑坐标
     double pointerY = 0.0;
+    std::int32_t touchPrimary = -1;    // 主触点 id（其余手指忽略，与 Android 首版同口径）
+    float touchX = 0.0f;               // 主触点最后位置（物理坐标；Up 事件不带坐标，用它补）
+    float touchY = 0.0f;
 
     // ── 自绘标题栏交互（对齐 win32 HTCAPTION / 边缘缩放语义）──
     bool titlebarPress = false;            ///< 本次按下已被标题栏/边缘吞掉，release 同吞
@@ -510,6 +514,72 @@ static const wl_keyboard_listener kKeyboardListener = {keyboardKeymap,  keyboard
                                                        keyboardKey,     keyboardModifiers, keyboardRepeatInfo};
 
 // ============================================================================
+// wl_touch — 触摸：surface-local 逻辑坐标 × scale = 物理（与 pointer 同口径）
+// 首版只跟主触点（与 Android 取 index 0 一致），多点手势后接。
+// ============================================================================
+static void touchDown(void *data, wl_touch *, std::uint32_t, std::uint32_t, wl_surface *, std::int32_t id,
+                      wl_fixed_t sx, wl_fixed_t sy) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (d->touchPrimary != -1) return;    // 已有主触点：其余手指忽略
+    d->touchPrimary = id;
+    d->touchX = static_cast<float>(wl_fixed_to_double(sx) * d->scale);
+    d->touchY = static_cast<float>(wl_fixed_to_double(sy) * d->scale);
+    RawEvent e;
+    e.device = RawEvent::Device::Touch;
+    e.action = RawEvent::Action::Down;
+    e.x = d->touchX;
+    e.y = d->touchY;
+    e.pointerId = static_cast<std::uint32_t>(id);
+    e.button = 1;    // 触摸视为左键（与 Android 同口径）
+    e.pressure = 1.0f;
+    d->send(e);
+}
+static void touchUp(void *data, wl_touch *, std::uint32_t, std::uint32_t, std::int32_t id) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (id != d->touchPrimary) return;
+    d->touchPrimary = -1;
+    RawEvent e;
+    e.device = RawEvent::Device::Touch;
+    e.action = RawEvent::Action::Up;
+    // wl_touch.up 不带坐标：用最后触点位置（Tap 判定在 event.cpp 用 Up 的 x/y）
+    e.x = d->touchX;
+    e.y = d->touchY;
+    e.pointerId = static_cast<std::uint32_t>(id);
+    e.button = 1;
+    e.pressure = 0.0f;
+    d->send(e);
+}
+static void touchMotion(void *data, wl_touch *, std::uint32_t, std::int32_t id, wl_fixed_t sx, wl_fixed_t sy) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (id != d->touchPrimary) return;
+    d->touchX = static_cast<float>(wl_fixed_to_double(sx) * d->scale);
+    d->touchY = static_cast<float>(wl_fixed_to_double(sy) * d->scale);
+    RawEvent e;
+    e.device = RawEvent::Device::Touch;
+    e.action = RawEvent::Action::Move;
+    e.x = d->touchX;
+    e.y = d->touchY;
+    e.pointerId = static_cast<std::uint32_t>(id);
+    e.button = 1;
+    e.pressure = 1.0f;
+    d->send(e);
+}
+static void touchFrame(void *, wl_touch *) {}
+static void touchCancel(void *data, wl_touch *) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (d->touchPrimary == -1) return;
+    d->touchPrimary = -1;
+    RawEvent e;
+    e.device = RawEvent::Device::Touch;
+    e.action = RawEvent::Action::Cancel;
+    e.x = d->touchX;
+    e.y = d->touchY;
+    e.button = 1;
+    d->send(e);
+}
+static const wl_touch_listener kTouchListener = {touchDown, touchUp, touchMotion, touchFrame, touchCancel};
+
+// ============================================================================
 // wl_seat — 设备能力 → pointer/keyboard 对象
 // ============================================================================
 static void seatCapabilities(void *data, wl_seat *seat, std::uint32_t caps) {
@@ -527,6 +597,13 @@ static void seatCapabilities(void *data, wl_seat *seat, std::uint32_t caps) {
     } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && d->keyboard) {
         wl_keyboard_release(d->keyboard);
         d->keyboard = nullptr;
+    }
+    if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !d->touch) {
+        d->touch = wl_seat_get_touch(seat);
+        wl_touch_add_listener(d->touch, &kTouchListener, d);
+    } else if (!(caps & WL_SEAT_CAPABILITY_TOUCH) && d->touch) {
+        wl_touch_release(d->touch);
+        d->touch = nullptr;
     }
 }
 static void seatName(void *, wl_seat *, const char *) {}
@@ -574,6 +651,7 @@ bool PlatformWindowWayland::Create(const std::string &title, int width, int heig
     designHeight_ = height > 0 ? height : 800;
     decoration_ = options.decoration;
     resizable_ = options.resizable;
+    fullscreen_ = options.fullscreen;
 
     auto *d = new WaylandImpl;
     d->owner = this;
@@ -628,6 +706,18 @@ bool PlatformWindowWayland::Create(const std::string &title, int width, int heig
     libdecor_frame_set_capabilities(
         d->frame, static_cast<libdecor_capabilities>(LIBDECOR_ACTION_MOVE | LIBDECOR_ACTION_RESIZE |
                                                      LIBDECOR_ACTION_MINIMIZE | LIBDECOR_ACTION_CLOSE));
+    // libdecor 0.1.1（Buildroot 设备）的 xdg_surface 延迟创建：libdecor 自己的
+    // registry 收到 xdg_wm_base 后才 get_xdg_surface。此前调 set_visibility 会进
+    // frame_set_window_geometry(xdg_surface=NULL) → wl_proxy_get_version 空指针
+    // （RK3566 实测 SIGSEGV @0x40）。先 roundtrip 让全局落定，再设可见性；
+    // 新 libdecor 已在 frame_set_window_geometry 判空，此处置前无副作用。
+    if (!libdecor_frame_get_xdg_surface(d->frame)) {
+        if (wl_display_roundtrip(d->display) < 0) {
+            Log::error("PlatformWindowWayland::Create: 等待 xdg_wm_base roundtrip 失败");
+            Destroy();
+            return false;
+        }
+    }
     libdecor_frame_set_visibility(d->frame, false);    // 无边框：标题栏应用自绘
     d->frameVisible = false;
 
@@ -637,7 +727,8 @@ bool PlatformWindowWayland::Create(const std::string &title, int width, int heig
     d->logicalH = std::max(1, static_cast<int>(designHeight_ * s0_ / static_cast<float>(d->scale)));
     width_ = d->logicalW * d->scale;
     height_ = d->logicalH * d->scale;
-    if (!resizable_) {
+    // 全屏尺寸由合成器决定，min/max 约束会挡住更大面板的 configure，跳过
+    if (!resizable_ && !fullscreen_) {
         libdecor_frame_unset_capabilities(d->frame, static_cast<libdecor_capabilities>(LIBDECOR_ACTION_RESIZE));
         libdecor_frame_set_min_content_size(d->frame, d->logicalW, d->logicalH);
         libdecor_frame_set_max_content_size(d->frame, d->logicalW, d->logicalH);
@@ -645,6 +736,9 @@ bool PlatformWindowWayland::Create(const std::string &title, int width, int heig
 
     // map → 初始 configure；收到并 commit state 后才建 swapchain
     libdecor_frame_map(d->frame);
+    // 嵌入式全屏：尺寸交给合成器（configure 下发面板逻辑尺寸），
+    // 任意面板分辨率都铺满；桌面默认关闭
+    if (fullscreen_) libdecor_frame_set_fullscreen(d->frame, d->output);
     while (!d->configured && d->running) {
         if (libdecor_dispatch(d->decor, -1) < 0) {
             Log::error("PlatformWindowWayland::Create: 等待 libdecor configure 失败");
@@ -679,6 +773,7 @@ void PlatformWindowWayland::Destroy() {
     }
     if (d->keyboard) wl_keyboard_release(d->keyboard);
     if (d->pointer) wl_pointer_release(d->pointer);
+    if (d->touch) wl_touch_release(d->touch);
     if (d->seat) wl_seat_release(d->seat);
     if (d->output) wl_output_release(d->output);
     // frame 先于 content surface 销毁（libdecor 内部持有 xdg_surface/toplevel）
@@ -919,9 +1014,8 @@ void PlatformWindowWayland::recomputeScale() {
         s0_ = 1.0f;
         return;
     }
-    const int w = d->outputW > 0 ? d->outputW : 1920;
-    const int h = d->outputH > 0 ? d->outputH : 1080;
-    const float sw = static_cast<float>(w) / static_cast<float>(kBaselineScreenW);
-    const float sh = static_cast<float>(h) / static_cast<float>(kBaselineScreenH);
-    s0_ = std::max(0.25f, std::min(sw, sh));
+    // 统一 density 模型：S₀ = 合成器 wl_output scale（物理 ÷ 逻辑）。
+    // 逻辑尺寸 = 设计稿，物理 = 设计稿 × scale——480×800 屏（scale=1）
+    // 即 1:1 满屏，与 Android dp / 鸿蒙 vp 同口径。
+    s0_ = d->scale > 0 ? static_cast<float>(d->scale) : 1.0f;
 }

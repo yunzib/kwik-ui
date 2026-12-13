@@ -64,7 +64,9 @@ public:
     void SetShape(const std::vector<std::pair<int, int>> &polygon) override;
     void SetShapeMask(const std::uint8_t *maskData, int width, int height) override;
     void SetResizable(bool resizable) override;
-    void SetRawEventCallback(RawEventCallback callback) override { rawCallback_ = std::move(callback); }
+    // 声明在接口、定义在 impl（与 win32/drm 同口径；类内内联会与
+    // src/window_wayland.cpp 的定义重复，cxx17 快照线直接重定义报错）
+    void SetRawEventCallback(RawEventCallback callback) override;
 
     // 窗口控制（xdg_toplevel 能力内实现；无能力项 no-op）
     void MinimizeWindow() override;
@@ -87,9 +89,10 @@ private:
     int height_ = 0;          // 物理客户区高
     int designWidth_ = 1280;     // Create 传入的逻辑设计宽
     int designHeight_ = 800;     // Create 传入的逻辑设计高
-    float s0_ = 1.0f;            // 屏固有系数（物理工作区 ÷ 基准屏）
+    float s0_ = 1.0f;            // 显示系数 S（wl_output scale = 物理 ÷ 逻辑）
     WindowDecoration decoration_ = WindowDecoration::Normal;
     bool resizable_ = true;
+    bool fullscreen_ = false;    // 全屏：窗口尺寸由合成器下发（嵌入式 kiosk）
     std::vector<DragRegion> dragRegions_;    // 自绘标题栏拖拽区（逻辑窗口坐标）
     RawEventCallback rawCallback_ = nullptr;
 };

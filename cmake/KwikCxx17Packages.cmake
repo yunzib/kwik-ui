@@ -172,6 +172,52 @@ target_link_libraries(kwik_ext_gauge PRIVATE
     kwik_core kwik_element kwik_render kwik_bridge kwik_engine kwik_utils qjs kwik17_gen_deps)
 target_link_libraries(kwik INTERFACE kwik_ext_gauge)
 
+# ── SDK 安装（cxx17 交付面）────────────────────────────────────
+# 与 cxx26 主线（根 CMakeLists 末尾 install）同定位：框架编一次 → install
+# 出 SDK → 独立应用 find_package(kwik-ui) 只编自己的 TU，不再重编框架。
+# 仅顶层工程生效：被 add_subdirectory 消费（external17/Android/鸿蒙等源级
+# 集成）时不向宿主工程注入安装规则。
+if(PROJECT_IS_TOP_LEVEL)
+    include(CMakePackageConfigHelpers)
+
+    # 框架 + 三方静态库（运行时链接面：quickjs / freetype / harfbuzz / nanosvg）
+    install(TARGETS
+        kwik_utils kwik_core TernMath kwik_event kwik_platform
+        kwik_render kwik_engine kwik_element kwik_bridge kwik_app
+        kwik_ext_chart kwik_ext_gauge
+        qjs qjs-libc freetype harfbuzz nanosvg nanosvgrast
+        ARCHIVE DESTINATION lib)
+
+    # 快照头（kwik/**.h，含 props 反射表）+ 公共头（std_umbrella/compat/C ABI）
+    install(DIRECTORY "${KWIK_GEN17}/kwik" DESTINATION include
+            FILES_MATCHING PATTERN "*.h")
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/" DESTINATION include)
+    # 三方头：落位与构建期 include 面一致（见 KwiKUIConfig17.cmake.in 注释）
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/third_party/freetype/include/"
+            DESTINATION include)
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/"
+            DESTINATION include/harfbuzz FILES_MATCHING PATTERN "*.h")
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/third_party/nanosvg/src/"
+            DESTINATION include/nanosvg FILES_MATCHING PATTERN "*.h")
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/third_party/stb/"
+            DESTINATION include/stb FILES_MATCHING PATTERN "*.h")
+    install(FILES "${PROJECT_SOURCE_DIR}/third_party/quickjs/quickjs.h"
+            DESTINATION include/quickjs)
+
+    # 包配置：cxx17 版 Config（静态库 + 经典 TU 消费面，无模块/反射）
+    configure_package_config_file(
+        "${PROJECT_SOURCE_DIR}/cmake/KwiKUIConfig17.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfig.cmake"
+        INSTALL_DESTINATION share/cmake/kwik-ui)
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfigVersion.cmake"
+        VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfigVersion.cmake"
+        DESTINATION share/cmake/kwik-ui)
+endif()
+
 # ── 例程 + 单测（源 = 快照 test/ 镜像——transpiler Pass 3 的消费源转译；
 #    链接表镜像 test/CMakeLists.txt；ctest 双模式口径）──
 # add_subdirectory 独立消费侧可置 KWIK_CXX17_TESTS=OFF 跳过（仓内门禁

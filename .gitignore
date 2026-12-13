@@ -32,6 +32,8 @@ examples/external-android/debug.p12
 
 # 鸿蒙构建树与打包产物（示例工程的本地文件，不入仓）
 build-ohos/
+build-aarch64/
+examples/external-linux-arm/build*/
 *.hap
 examples/external-harmony/hap/.hvigor/
 examples/external-harmony/hap/build/
@@ -39,4 +41,6 @@ examples/external-harmony/hap/entry/build/
 examples/external-harmony/hap/entry/libs/
 examples/external-harmony/hap/oh_modules/
 examples/external-harmony/hap/entry/oh_modules/
+rk3566.env
+.rk_*.sh
 
