@@ -446,6 +446,11 @@ bool VulkanContext::createInstance(void *nativeHandle) {
         ci.enabledExtensionCount = (std::uint32_t)ext.size();
         instResult = vkCreateInstance(&ci, nullptr, &vkInstance_);
     }
+    // PanVK 24.0.9 只声明 Vulkan 1.0：1.1 实例被拒时降级重试
+    if (instResult == VK_ERROR_INCOMPATIBLE_DRIVER && app.apiVersion == VK_API_VERSION_1_1) {
+        app.apiVersion = VK_API_VERSION_1_0;
+        instResult = vkCreateInstance(&ci, nullptr, &vkInstance_);
+    }
     if (instResult != VK_SUCCESS) return false;
 
     // ── 注册 Debug Messenger ──
@@ -1073,22 +1078,77 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
     if (caps.maxImageCount > 0 && imgCount > caps.maxImageCount) imgCount = caps.maxImageCount;
     if (imgCount < 3) imgCount = 3;
 
-    VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-    sci.surface = vkSurface_;
-    sci.minImageCount = imgCount;
-    sci.imageFormat = swapchainFormat_;
-    sci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    sci.imageExtent = swapchainExtent_;
-    sci.imageArrayLayers = 1;
-    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT;    // 玻璃捕获源=当前 SC 图（直渲 swapchain，无离屏画布）
-    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    sci.preTransform = caps.currentTransform;
-    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sci.presentMode = pm;
-    sci.clipped = VK_TRUE;
-    sci.oldSwapchain = oldSwapchain;
-    if (vkCreateSwapchainKHR(vkDevice_, &sci, nullptr, &swapchain_) != VK_SUCCESS) return false;
+    // 诊断（ARM/PanVK 首帧排查）：协商结果落日志——失败时能直接看出是
+    // 格式/模式/尺寸/用量哪一项不被驱动接受
+    Log::info("createSwapchain: fmtCount={} pmCount={} fmt={} pm={} imgCount={} extent={}x{}",
+              fmtCount, pmCount, static_cast<int>(swapchainFormat_), static_cast<int>(pm), imgCount,
+              swapchainExtent_.width, swapchainExtent_.height);
+
+    // ── 驱动兼容回退（ARM/PanVK 首帧实测）────────────────────────
+    // PanVK 24.0（RK3566）对 MAILBOX / TRANSFER_SRC 组合返回
+    // VK_ERROR_OUT_OF_HOST_MEMORY。按“语义优先 → 基本可用”逐档降级：
+    // present mode → usage → format → 最小 imageCount；取首个成功档位并
+    // 记录日志（换驱动时按日志核对降级到了哪一档）。
+    VkFormat altFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    for (auto &f : fmts) {
+        if (f.format == VK_FORMAT_B8G8R8A8_UNORM) {
+            altFormat = f.format;
+            break;
+        }
+    }
+    constexpr VkImageUsageFlags kUsageCA = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    constexpr VkImageUsageFlags kUsageNoSrc = kUsageCA | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    // 玻璃捕获源=当前 SC 图（直渲 swapchain，无离屏画布）→ 首选带 TRANSFER_SRC
+    constexpr VkImageUsageFlags kUsageFull =
+        kUsageCA | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    struct SwapchainAttempt {
+        VkPresentModeKHR presentMode;
+        VkImageUsageFlags usage;
+        VkFormat format;
+        std::uint32_t imageCount;
+        const char *tag;
+    };
+    const SwapchainAttempt attempts[] = {
+        {pm, kUsageFull, swapchainFormat_, imgCount, "preferred"},
+        {VK_PRESENT_MODE_FIFO_KHR, kUsageFull, swapchainFormat_, imgCount, "fifo"},
+        {VK_PRESENT_MODE_FIFO_KHR, kUsageNoSrc, swapchainFormat_, imgCount, "fifo/no-src"},
+        {VK_PRESENT_MODE_FIFO_KHR, kUsageFull, altFormat, imgCount, "fifo/bgra"},
+        {VK_PRESENT_MODE_FIFO_KHR, kUsageCA, swapchainFormat_, caps.minImageCount, "minimal"},
+    };
+    VkResult scResult = VK_ERROR_UNKNOWN;
+    for (const SwapchainAttempt &a : attempts) {
+        VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+        sci.surface = vkSurface_;
+        sci.minImageCount = a.imageCount;
+        sci.imageFormat = a.format;
+        sci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        sci.imageExtent = swapchainExtent_;
+        sci.imageArrayLayers = 1;
+        sci.imageUsage = a.usage;
+        sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        sci.preTransform = caps.currentTransform;
+        sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        sci.presentMode = a.presentMode;
+        sci.clipped = VK_TRUE;
+        sci.oldSwapchain = oldSwapchain;
+        swapchain_ = VK_NULL_HANDLE;    // 失败不写 handle，逐档显式重置
+        scResult = vkCreateSwapchainKHR(vkDevice_, &sci, nullptr, &swapchain_);
+        if (scResult == VK_SUCCESS) {
+            swapchainFormat_ = a.format;
+            Log::info("createSwapchain: 采用档位 {}（fmt={} pm={} usage={:#x} images={}）", a.tag,
+                      static_cast<int>(a.format), static_cast<int>(a.presentMode),
+                      static_cast<std::uint32_t>(a.usage), a.imageCount);
+            break;
+        }
+        Log::error("createSwapchain: 档位 {} 失败 {}（fmt={} pm={} usage={:#x} images={}）", a.tag,
+                   static_cast<int>(scResult), static_cast<int>(a.format), static_cast<int>(a.presentMode),
+                   static_cast<std::uint32_t>(a.usage), a.imageCount);
+    }
+    if (scResult != VK_SUCCESS) {
+        Log::error("createSwapchain: 全部档位失败（extent={}x{}）", swapchainExtent_.width,
+                   swapchainExtent_.height);
+        return false;
+    }
     std::uint32_t n;
     vkGetSwapchainImagesKHR(vkDevice_, swapchain_, &n, nullptr);
     swapchainImages_.resize(n);
@@ -1107,7 +1167,12 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
         iv.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         iv.subresourceRange.levelCount = 1;
         iv.subresourceRange.layerCount = 1;
-        if (vkCreateImageView(vkDevice_, &iv, nullptr, &swapchainImageViews_[i]) != VK_SUCCESS) return false;
+        VkResult ivResult = vkCreateImageView(vkDevice_, &iv, nullptr, &swapchainImageViews_[i]);
+        if (ivResult != VK_SUCCESS) {
+            Log::error("createSwapchain: vkCreateImageView 失败 {}（image {}/{} fmt={}）", static_cast<int>(ivResult),
+                       i, n, static_cast<int>(swapchainFormat_));
+            return false;
+        }
     }
     return true;
 }

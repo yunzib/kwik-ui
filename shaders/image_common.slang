@@ -26,7 +26,7 @@ VertOutput imageVertex(float2 inPosition, float2 pos, float2 size, float4 uvRect
     float2 local = pos + inPosition * size;
     float2 world = float2(mRow0.x * local.x + mRow0.y * local.y + mRow0.z,
                           mRow1.x * local.x + mRow1.y * local.y + mRow1.z);
-    float2 ndc = (world + 0.5) / viewportSize * 2.0 - 1.0;
+    float2 ndc = world / viewportSize * 2.0 - 1.0;
     o.position = float4(ndc, 0.0, 1.0);
     o.fragUV = float2(lerp(uvRect.x, uvRect.z, inPosition.x),
                       lerp(uvRect.y, uvRect.w, inPosition.y));

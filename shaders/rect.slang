@@ -68,7 +68,7 @@ VertOutput vertexMain(float2 inPosition : ATTR0) {
     // 矩阵变换：world = M * local
     float2 world = float2(pc.m00 * local.x + pc.m01 * local.y + pc.m02,
                           pc.m10 * local.x + pc.m11 * local.y + pc.m12);
-    float2 ndc = (world + 0.5) / pc.viewportSize * 2.0 - 1.0;
+    float2 ndc = world / pc.viewportSize * 2.0 - 1.0;
     o.position = float4(ndc, 0.0, 1.0);
     o.fragPos          = inPosition;
     o.fragFillColor    = pc.fillColor;
