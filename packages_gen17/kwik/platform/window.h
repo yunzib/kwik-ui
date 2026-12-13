@@ -49,8 +49,9 @@ enum class WindowDecoration {
     Transparent    // 透明背景（用于异形窗口）
 };
 
-/** 基准屏参照系（全库唯一定义）：px=逻辑像素模型中
- *  S₀ = 所在屏工作区 ÷ 基准屏；1920×1080 为约定基准，非设备假设 */
+/** 基准屏参照系（全库唯一定义）：移动/嵌入平台按 density 取 S
+ *  （Android density/160、鸿蒙 dpi/160、Wayland wl_output scale、DRM 1:1）；
+ *  Windows 桌面保留屏占比策略：S = 整屏分辨率 ÷ 基准屏(1920×1080) */
 inline constexpr int kBaselineScreenW = 1920;
 inline constexpr int kBaselineScreenH = 1080;
 
@@ -63,6 +64,7 @@ inline constexpr int kBaselineScreenH = 1080;
 struct WindowOptions {
     WindowDecoration decoration = WindowDecoration::Normal;    ///< 装饰风格
     bool resizable = true;                                     ///< 是否允许缩放（无边框下仍保留原生边缘）
+    bool fullscreen = false;    ///< 全屏铺满面板（嵌入式 kiosk：尺寸由合成器下发；Wayland 已接，其余平台暂忽略）
     std::string iconPath;                                      ///< 窗口/任务栏图标路径（.ico；空 = 系统默认）
     int iconResourceId = 0;    ///< exe 资源段图标 ID（>0 优先于 iconPath；发布单 exe 不依赖外部 .ico）
     bool showInTaskbar = true;                                 ///< 是否出现在任务栏
@@ -165,8 +167,9 @@ public:
     virtual bool NeedsSyncResizeRender() const { return true; }
 
     /**
-     * @brief 获取当前 DPI 缩放比例 (物理像素 / 逻辑像素)
-     * @return 96 DPI 时为 1.0, 192 DPI 时为 2.0
+     * @brief 获取显示系数 S（物理像素 / 逻辑像素）
+     * @return 移动/嵌入平台按 density（96 DPI→1.0、192 DPI→2.0）；
+     *         Windows 桌面按屏占比（整屏÷1920×1080，与系统 DPI/任务栏无关）
      */
     virtual float GetDpiScale() const = 0;
 

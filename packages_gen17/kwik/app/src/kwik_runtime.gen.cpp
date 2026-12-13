@@ -987,25 +987,16 @@ void KwikRuntime::syncTextDpiScale() {
 }
 
 float KwikRuntime::renderScale() {
-#if defined(__ANDROID__) || defined(__OHOS__)
-    // Android/鸿蒙口径：逻辑像素 = dp(Android)/vp(OHOS)（物理 ÷ density）——
-    // S₀ = 换算系数（与 GetDpiScale 同源）：GetSize/GetScreenWorkArea 返回
-    // dp/vp，布局空间 dp/vp，渲染 ×S₀ 落物理 buffer，全链闭环
-    return window_.GetDpiScale();
-#endif
-    // [测试专用] golden image：KWIK_FORCE_SCALE 固定渲染比例（与窗口侧
-    // S₀ 覆盖同源），保证离屏基线跨机可比；生产未设置时行为不变
+    // [测试专用] golden image：固定渲染比例优先于平台密度（跨机基线可比）
     if (const char *forced = std::getenv("KWIK_FORCE_SCALE")) {
         float s = std::strtof(forced, nullptr);
         if (s > 0.0f) return s;
     }
-    // px=逻辑像素：S 为窗口所在屏固有系数（工作区÷基准屏）
-    int waW = 0, waH = 0;
-    window_.GetScreenWorkArea(&waW, &waH);
-    if (waW <= 0 || waH <= 0) return 1.0f;
-    float sw = float(waW) / float(kBaselineScreenW);
-    float sh = float(waH) / float(kBaselineScreenH);
-    return sw < sh ? sw : sh;
+    // 显示系数 S = 物理 ÷ 逻辑：移动/嵌入按 density（Android density/160、
+    // 鸿蒙 dpi/160、Wayland wl_output scale、DRM 1:1）；Windows 桌面按屏占比
+    // （整屏 ÷ 基准屏）——两条策略都由 GetDpiScale 给出，GetSize 返回逻辑
+    // 尺寸，渲染 ×S 落物理 buffer，此处不区分平台
+    return window_.GetDpiScale();
 }
 
 void KwikRuntime::applyInsets(const WindowInsets &in) {

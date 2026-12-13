@@ -41,6 +41,8 @@ public:
     void Hide() override;
     void GetSize(int *width, int *height) const override;
     void GetPhysicalSize(int *width, int *height) const override;
+    /// 显示系数 S：窗口所在屏整屏分辨率 ÷ 基准屏(1920×1080)（桌面屏占比策略，
+    /// 与 GetSize/Create/renderScale 同源；非系统 DPI，任务栏不参与）
     float GetDpiScale() const override;
     void RefitToNearestMonitor();
     void GetDesignSize(int *width, int *height) const override;
@@ -90,7 +92,7 @@ private:
     /// 应用图标句柄对（替换成员 + WM_SETICON + 类图标 + 释放旧句柄）——
     /// 文件/资源两条加载路径共用
     bool ApplyIconHandles(HICON big, HICON small);
-    /// 当前显示器 S₀（工作区 ÷ 基准屏，与 GetSize 同源）
+    /// 当前窗口显示系数 S（工作区 ÷ 基准屏，与 GetSize 同源）
     float CurrentS0() const;
     HWND hwnd_ = nullptr;           // 窗口句柄
     HDC hdc_ = nullptr;             // 设备上下文
@@ -116,6 +118,7 @@ private:
     bool moveCrossed_ = false;           // 本轮拖动曾跨越屏幕边界
     HMONITOR refitMon_ = nullptr;        // 最近一次 Refit 归属屏（WM_MOVE 翻转检测：跨屏即时重设窗口）
     bool inMoveLoop_ = false;            // 移动模态循环中（WM_SIZING 到达即撤销——缩放循环不纠偏）
+    bool manualSized_ = false;           // 本轮循环用户手动拉边缩放（出循环不做跨屏 Refit 回弹）
     bool captured_ = false;              // 左键捕获持有中（区分自愿释放/被夺，防误发 Cancel）
     ULONGLONG lastSizingTick_ = 0;       // 上条 WM_SIZING 时刻（放大限速时间基准；0=本会话未初始化）
     int lastSizingW_ = 0;                // 上条 WM_SIZING 后的窗口尺寸（限速基准）

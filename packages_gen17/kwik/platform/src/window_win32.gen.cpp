@@ -43,6 +43,41 @@ static float ForcedS0() {
 }
 // [测试专用] golden image 固定渲染比例 end
 
+// 按指定 DPI 计算含装饰的窗口外框尺寸。新 DPI 生效前 AdjustWindowRect 仍
+// 按当前 DPI 折算，200%→100% 会把非客户区多算一圈（客户区偏大 10~30px）。
+// AdjustWindowRectExForDpi 为 Win10 1607+ 接口，旧系统回退（尺寸由出循环
+// Refit 的二次校正兜底）。
+using PfnAdjustWindowRectExForDpi = BOOL(WINAPI *)(LPRECT, DWORD, BOOL, DWORD, UINT);
+static void AdjustWindowRectForDpi(HWND hwnd, RECT &rc, UINT dpi) {
+    static PfnAdjustWindowRectExForDpi fn = [] {
+        HMODULE u = GetModuleHandleW(L"user32.dll");
+        return u ? reinterpret_cast<PfnAdjustWindowRectExForDpi>(GetProcAddress(u, "AdjustWindowRectExForDpi"))
+                 : nullptr;
+    }();
+    DWORD style = DWORD(GetWindowLongPtrW(hwnd, GWL_STYLE));
+    DWORD exStyle = DWORD(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    if (fn && dpi > 0) {
+        fn(&rc, style, FALSE, exStyle, dpi);
+    } else {
+        AdjustWindowRect(&rc, style, FALSE);
+    }
+}
+
+// 显示器有效 DPI（shcore GetDpiForMonitor；不可用时返回 false）。
+// WM_GETDPISCALEDSIZE 里用新 DPI 反查目标屏：拖动抓取点可能仍在旧屏，
+// 不能只按光标或窗口矩形判定。
+using PfnGetDpiForMonitor = HRESULT(WINAPI *)(HMONITOR, int, UINT *, UINT *);
+static bool MonitorDpi(HMONITOR hMon, UINT &dpi) {
+    static PfnGetDpiForMonitor fn = [] {
+        HMODULE s = LoadLibraryW(L"shcore.dll");
+        return s ? reinterpret_cast<PfnGetDpiForMonitor>(GetProcAddress(s, "GetDpiForMonitor")) : nullptr;
+    }();
+    UINT x = 0, y = 0;
+    if (!fn || !hMon || FAILED(fn(hMon, 0 /* MDT_EFFECTIVE_DPI */, &x, &y)) || x == 0) return false;
+    dpi = x;
+    return true;
+}
+
 // ============================================================================
 // 构造与析构
 // ============================================================================
@@ -75,14 +110,13 @@ bool PlatformWindowWin32::Create(const std::string &title, int width, int height
     decoration_ = options.decoration;
 
     // ── 设计分辨率模式：初始窗口 = 设计稿 × S₀
-    //    S₀ = 主屏物理工作区 ÷ 基准屏(1920×1080)，与系统 DPI 设置完全无关；
-    //    占屏比恒 ≈67%（1280/1920），纵横比由双向取小保证安全 ──
-    RECT wa;
-    int availW = kBaselineScreenW, availH = kBaselineScreenH;
-    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-        availW = wa.right - wa.left;
-        availH = wa.bottom - wa.top;
-    }
+    //    S₀ = 主屏整屏分辨率 ÷ 基准屏(1920×1080)，与系统 DPI 无关；
+    //    占屏比恒 ≈67%（1280/1920），任务栏高度不参与比例（换屏不缩水），
+    //    纵横比由双向取小保证安全 ──
+    int availW = GetSystemMetrics(SM_CXSCREEN);
+    int availH = GetSystemMetrics(SM_CYSCREEN);
+    if (availW <= 0) availW = kBaselineScreenW;
+    if (availH <= 0) availH = kBaselineScreenH;
     float s0w = (float)availW / kBaselineScreenW;
     float s0h = (float)availH / kBaselineScreenH;
     float S0 = s0w < s0h ? s0w : s0h;
@@ -238,7 +272,7 @@ void PlatformWindowWin32::Hide() {
 
 void PlatformWindowWin32::GetSize(int *width, int *height) const {
     // 客户区逻辑尺寸（设计稿 px）：物理客户区 width_/height_ ÷ 屏固有
-    // 系数 S₀（工作区÷基准屏，与 Create/RefitToNearestMonitor 同源，是
+    // 系数 S₀（整屏÷基准屏，与 Create/RefitToNearestMonitor 同源，是
     // client=design×S₀ 的逆运算）。对外唯一消费方 js_getWindowSize 的
     // 注释契约即逻辑 px；窗口缩放 → 逻辑尺寸动态伸缩（响应式重排依据）。
     // 物理客户区内部另有 width_/height_ 原值，swapchain 同步不经过此处
@@ -251,8 +285,8 @@ void PlatformWindowWin32::GetSize(int *width, int *height) const {
     MONITORINFO mi{sizeof(mi)};
     float s = 1.0f;
     if (hMon && GetMonitorInfoW(hMon, &mi)) {
-        float sw = float(mi.rcWork.right - mi.rcWork.left) / kBaselineScreenW;
-        float sh = float(mi.rcWork.bottom - mi.rcWork.top) / kBaselineScreenH;
+        float sw = float(mi.rcMonitor.right - mi.rcMonitor.left) / kBaselineScreenW;
+        float sh = float(mi.rcMonitor.bottom - mi.rcMonitor.top) / kBaselineScreenH;
         s = sw < sh ? sw : sh;
     }
     if (float forced = ForcedS0(); forced > 0.0f) s = forced;    // [测试专用] golden image 定尺
@@ -446,14 +480,14 @@ bool PlatformWindowWin32::ApplyIconHandles(HICON big, HICON small) {
     return true;
 }
 
-// 当前显示器 S₀（工作区 ÷ 基准屏；与 GetSize 的逻辑/物理换算同源）
+// 当前显示器 S₀（整屏 ÷ 基准屏；与 GetSize 的逻辑/物理换算同源）
 float PlatformWindowWin32::CurrentS0() const {
     if (float forced = ForcedS0(); forced > 0.0f) return forced;    // [测试专用] golden image 定尺
     HMONITOR hMon = hwnd_ ? MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST) : nullptr;
     MONITORINFO mi{sizeof(mi)};
     if (hMon && GetMonitorInfoW(hMon, &mi)) {
-        float sw = float(mi.rcWork.right - mi.rcWork.left) / kBaselineScreenW;
-        float sh = float(mi.rcWork.bottom - mi.rcWork.top) / kBaselineScreenH;
+        float sw = float(mi.rcMonitor.right - mi.rcMonitor.left) / kBaselineScreenW;
+        float sh = float(mi.rcMonitor.bottom - mi.rcMonitor.top) / kBaselineScreenH;
         return sw < sh ? sw : sh;
     }
     return 1.0f;
@@ -839,18 +873,74 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
     // 不擦背景：GPU present 的内容由 DWM 合成管理，resize 露出的新区域若经
     // 类背景刷擦底会出现黑边/黑闪（黑刷擦掉旧帧且无新帧可补）
     case WM_ERASEBKGND: return 1;
-    // 跨缩放率屏幕拖动：系统通知到达即重算。仅采纳建议位置（保持跟手），
-    // 尺寸统一交既有 RefitToNearestMonitor() 重算（含夹紧与装饰补偿，逻辑零改动）
+    // 系统计算 DPI 建议矩形之前先问目标外框尺寸：把目标屏 S 对应的
+    // design×S（装饰按新 DPI 折算）交回去，建议矩形本身就是我们要的尺寸。
+    // 模态拖动循环全程按建议矩形跟手——在 WM_DPICHANGED 里改尺寸会被循环
+    // 覆盖（Win11 PMv2 实测），这是"拖动中就变化"的唯一入口。
+    case WM_GETDPISCALEDSIZE: {
+        SIZE *out = reinterpret_cast<SIZE *>(lParam);
+        if (!out) return DefWindowProcW(hwnd_, msg, wParam, lParam);
+        UINT newDpi = UINT(wParam) & 0xFFFF;
+        // 目标屏判定：抓取点光标屏 / 窗口最近屏中，有效 DPI 与新 DPI 一致者
+        // 优先（拖动中两者可能分处边界两侧）；都无法确认时退回窗口最近屏
+        HMONITOR hMonWin = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        HMONITOR hMonCur = nullptr;
+        if (inMoveLoop_) {
+            POINT cp{};
+            GetCursorPos(&cp);
+            hMonCur = MonitorFromPoint(cp, MONITOR_DEFAULTTONEAREST);
+        }
+        UINT dpiWin = 0, dpiCur = 0;
+        bool hasWin = MonitorDpi(hMonWin, dpiWin);
+        bool hasCur = MonitorDpi(hMonCur, dpiCur);
+        HMONITOR hMon = hasCur && dpiCur == newDpi   ? hMonCur
+                        : hasWin && dpiWin == newDpi ? hMonWin
+                        : hasCur                     ? hMonCur
+                                                     : hMonWin;
+        MONITORINFO mi{sizeof(mi)};
+        if (!hMon || !GetMonitorInfoW(hMon, &mi)) return DefWindowProcW(hwnd_, msg, wParam, lParam);
+        float sw = float(mi.rcMonitor.right - mi.rcMonitor.left) / kBaselineScreenW;
+        float sh = float(mi.rcMonitor.bottom - mi.rcMonitor.top) / kBaselineScreenH;
+        float s0 = sw < sh ? sw : sh;
+        if (float forced = ForcedS0(); forced > 0.0f) s0 = forced;    // [测试专用] golden image 定尺
+        RECT rc{0, 0, int(designWidth_ * s0), int(designHeight_ * s0)};
+        AdjustWindowRectForDpi(hwnd_, rc, newDpi);
+        if (rc.right <= rc.left || rc.bottom <= rc.top) return DefWindowProcW(hwnd_, msg, wParam, lParam);
+        out->cx = rc.right - rc.left;
+        out->cy = rc.bottom - rc.top;
+        return TRUE;
+    }
+    // 跨缩放率屏幕拖动：建议矩形已被 WM_GETDPISCALEDSIZE 设为目标尺寸，
+    // 直接采纳建议位置与尺寸（位置保持跟手）；旧系统未走该接口时按目标屏
+    // S 重算一次。循环内任何覆盖由 WM_EXITSIZEMOVE 的 Refit 兜底纠正。
     case WM_DPICHANGED: {
         RECT *suggested = (RECT *)lParam;
-        if (suggested)
-            SetWindowPos(hwnd_, NULL, suggested->left, suggested->top, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        RefitToNearestMonitor();
-        // 本轮系统已介入改窗：同步基线，防 EXITSIZEMOVE 误判为手动缩放
+        if (suggested) {
+            POINT center{suggested->left + (suggested->right - suggested->left) / 2,
+                         suggested->top + (suggested->bottom - suggested->top) / 2};
+            HMONITOR hMon = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{sizeof(mi)};
+            float s0 = 1.0f;
+            if (hMon && GetMonitorInfoW(hMon, &mi)) {
+                float sw = float(mi.rcMonitor.right - mi.rcMonitor.left) / kBaselineScreenW;
+                float sh = float(mi.rcMonitor.bottom - mi.rcMonitor.top) / kBaselineScreenH;
+                s0 = sw < sh ? sw : sh;
+            }
+            if (float forced = ForcedS0(); forced > 0.0f) s0 = forced;    // [测试专用] golden image 定尺
+            RECT rc{0, 0, int(designWidth_ * s0), int(designHeight_ * s0)};
+            AdjustWindowRectForDpi(hwnd_, rc, UINT(wParam) & 0xFFFF);
+            SetWindowPos(hwnd_, NULL, suggested->left, suggested->top, rc.right - rc.left, rc.bottom - rc.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            RefitToNearestMonitor();    // 无建议矩形（非拖拽 DPI 切换）走通用路径
+        }
+        // 本轮系统已介入改窗：同步基线，防 EXITSIZEMOVE 误判为手动缩放。
+        // 拖动中发生 DPI 切换本身就是跨屏：保留 moveCrossed_，供出循环 Refit
+        // 兜底纠正系统在模态循环里覆盖掉的尺寸
         GetWindowRect(hwnd_, &enterRect_);
-        moveTrackMon_ = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
-        moveCrossed_ = false;
+        refitMon_ = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        moveTrackMon_ = refitMon_;
+        if (inMoveLoop_) moveCrossed_ = true;
         return 0;
     }
     // 拖动中持续跟踪所在屏：相邻两次位置异屏即标记迁移。
@@ -915,6 +1005,7 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
         grabRelX_ = std::max(0.0f, std::min(1.0f, grabRelX_));
         grabRelY_ = std::max(0.0f, std::min(1.0f, grabRelY_));
         inMoveLoop_ = true;
+        manualSized_ = false;
         lastSizingTick_ = 0;    // 放大限速基准重置：新拖动会话从当前尺寸起算
         // 模态循环精简泵：系统模态循环吞掉应用主循环（tick 面冻结），
         // 以 ~16ms 定时器驱动注入泵维持 flush/rAF/定时器/动画/渲染活着
@@ -928,6 +1019,7 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
     // 缩小方向不限（画面被裁剪不产生黑边）
     case WM_SIZING: {
         inMoveLoop_ = false;
+        manualSized_ = true;    // 用户手动拉边：出循环保留其尺寸
         RECT *r = reinterpret_cast<RECT *>(lParam);
         if (!r) return DefWindowProcW(hwnd_, msg, wParam, lParam);
         ULONGLONG nowTick = GetTickCount64();
@@ -977,15 +1069,13 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
         // 模态循环泵停表 + 兜尾帧（退出瞬间可能有未泵的建议帧）
         KillTimer(hwnd_, kModalPumpTimerId_);
         if (modalPump_) modalPump_();
-        // 本次循环中尺寸未变 ⇒ 纯位置拖动 → 交由 Refit 跨屏重算占屏；
-        // 尺寸被用户改变 ⇒ 手动缩放结果，完全尊重，不回弹
-        RECT now{};
-        GetWindowRect(hwnd_, &now);
-        bool sizeKept = std::abs(int(now.right - now.left) - int(enterRect_.right - enterRect_.left)) <= 1
-                        && std::abs(int(now.bottom - now.top) - int(enterRect_.bottom - enterRect_.top)) <= 1;
-        bool movedAcross = moveCrossed_;                         // 全程曾跨屏，对循环重启免疫
-        if (sizeKept && movedAcross) RefitToNearestMonitor();    // 仅跨屏迁移才重算
+        // 跨屏拖动松手后按目标屏重设：模态循环内系统会用自己的 DPI 建议值
+        // （200%→100% 按比例砍半）覆盖 WM_DPICHANGED 的结果，只能等循环退出
+        // 再纠正；手动拉边缩放的结果完全尊重，不回弹。Refit 幂等：尺寸已
+        // 匹配时只刷新归属屏
+        if (moveCrossed_ && !manualSized_) RefitToNearestMonitor();
         moveCrossed_ = false;
+        manualSized_ = false;
         moveTrackMon_ = nullptr;
         inMoveLoop_ = false;
         return DefWindowProcW(hwnd_, msg, wParam, lParam);
@@ -1076,16 +1166,16 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
 }
 
 float PlatformWindowWin32::GetDpiScale() const {
-    if (hwnd_) {
-        HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
-        if (hUser32) {
-            auto pfn = (UINT(WINAPI *)(HWND))GetProcAddress(hUser32, "GetDpiForWindow");
-            if (pfn) return pfn(hwnd_) / 96.0f;
-        }
-        HDC hdc = GetDC(hwnd_);
-        float dpi = (float)GetDeviceCaps(hdc, LOGPIXELSX);
-        ReleaseDC(hwnd_, hdc);
-        return dpi / 96.0f;
+    // Windows 桌面策略：显示系数 S = 窗口所在屏整屏分辨率 ÷ 基准屏(1920×1080)，
+    // 与系统 DPI/任务栏无关（占屏比恒定 ≈67%，换屏不缩水）。Create/GetSize/
+    // Refit/CurrentS0 与 runtime renderScale 全部同源：物理客户区 = 逻辑布局 × S。
+    if (float forced = ForcedS0(); forced > 0.0f) return forced;    // [测试专用] golden image 定尺
+    HMONITOR hMon = hwnd_ ? MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST) : nullptr;
+    MONITORINFO mi{sizeof(mi)};
+    if (hMon && GetMonitorInfoW(hMon, &mi)) {
+        float sw = float(mi.rcMonitor.right - mi.rcMonitor.left) / kBaselineScreenW;
+        float sh = float(mi.rcMonitor.bottom - mi.rcMonitor.top) / kBaselineScreenH;
+        return sw < sh ? sw : sh;
     }
     return 1.0f;
 }
@@ -1206,9 +1296,9 @@ void PlatformWindowWin32::RefitToNearestMonitor() {
     MONITORINFO mi{sizeof(mi)};
     if (!GetMonitorInfoW(hMon, &mi)) return;
 
-    // 目标屏固有系数：S0 = min(工作区宽÷1920, 工作区高÷1080)
-    float sw = float(mi.rcWork.right - mi.rcWork.left) / kBaselineScreenW;
-    float sh = float(mi.rcWork.bottom - mi.rcWork.top) / kBaselineScreenH;
+    // 目标屏固有系数：S0 = min(整屏宽÷1920, 整屏高÷1080)
+    float sw = float(mi.rcMonitor.right - mi.rcMonitor.left) / kBaselineScreenW;
+    float sh = float(mi.rcMonitor.bottom - mi.rcMonitor.top) / kBaselineScreenH;
     float s0 = sw < sh ? sw : sh;
 
     // 客户区目标 = 设计稿 × S0（与 Create 初值公式同源）
