@@ -28,6 +28,7 @@ docsite: 已同步（test/docsite/js/pages/table.js）
         }
     ],
     "data": "object[]",                     // 数据行数组 [{key: val, ...}, ...]
+    "source": "string",                     // Native Source 名字（TableSource/TableDataSource/ValueSource；与 data 互斥，见 docs/9 数据面）
 
     // ── 外观 ──
     "headerColor": "#rrggbb",              // 表头背景色 (默认 "#F0F0F0")

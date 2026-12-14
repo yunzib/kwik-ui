@@ -285,19 +285,45 @@ void View::draw(Graphics &graphics) {
     }
 
     // 烘焙型容器（bakesChildrenDraw，如滚动容器）子树脏必须整体重编：
-    // 引用段重建域无 onDraw 内的裁剪/平移状态，子级引用会挂错位置
-    if (listDirty_ || !pendingList_ || (subtreeDirty_ && bakesChildrenDraw())) {
+    // 引用段重建域无 onDraw 内的裁剪/平移状态，子级引用会挂错位置。
+    // 同理：父级自身带 transform/opacity/disabled/按压缩放时（非命令流
+    // 状态，子级编码矩阵/颜色受其影响），也必须走完整 onDraw 重编。
+    const bool parentDrawState = props.transform.has_value() || props.opacity < 1.0f || !isEnabled()
+                                 || activeScale() != 1.0f;
+    if (listDirty_ || !pendingList_ || (subtreeDirty_ && (bakesChildrenDraw() || parentDrawState))) {
         encodeList(graphics);
     } else if (subtreeDirty_) {
-        subtreeDirty_ = false;
-        graphics.save();                     // 引用段重建域：本分支自平衡
-        graphics.pushSink(pendingList_.get());
-        pendingList_->clearSubtreeRefs();    // 只重建引用段，自身图元保留
-        iterateChildren(graphics);           // 子级自行编码/挂接
-        graphics.popSink();
-        graphics.restore();                  // 配对上面的 save（本分支自平衡）
-        // 引用段已变（子级新快照挂入）：快照一经发布只读 → 重拷贝固化
-        publishedList_ = std::make_shared<DisplayList>(*pendingList_);
+        // 仅重建引用的安全前提：保留旧引用段在命令流中的插入位（裁剪
+        // PushClip/PopClip 之间、父级自定义图元之前），否则新引用会挂到
+        // PopClip 之后脱裁剪/改 z 序。旧引用位不统一或父级有绘制状态时
+        // 退回完整重编。
+        const auto &oldSubs = pendingList_->subtrees();
+        std::optional<std::size_t> oldPos;
+        bool uniformPos = true;
+        if (!oldSubs.empty()) {
+            oldPos = oldSubs.front().first;
+            for (const auto &sub : oldSubs) {
+                if (sub.first != *oldPos) {
+                    uniformPos = false;
+                    break;
+                }
+            }
+        }
+        if (!uniformPos || (oldSubs.empty() && pendingList_->hasClipCommands())) {
+            encodeList(graphics);
+        } else {
+            subtreeDirty_ = false;
+            graphics.save();                     // 引用段重建域：本分支自平衡
+            graphics.pushSink(pendingList_.get());
+            pendingList_->clearSubtreeRefs();    // 只重建引用段，自身图元保留
+            pendingList_->setSubtreeInsertPos(oldPos);
+            iterateChildren(graphics);           // 子级自行编码/挂接
+            pendingList_->setSubtreeInsertPos(std::nullopt);
+            graphics.popSink();
+            graphics.restore();                  // 配对上面的 save（本分支自平衡）
+            // 引用段已变（子级新快照挂入）：快照一经发布只读 → 重拷贝固化
+            publishedList_ = std::make_shared<DisplayList>(*pendingList_);
+        }
     }
     // 无论脏净都挂引用：父级重编码时干净子级的清单必须留在父清单里，
     // 否则该子级从父清单消失 → 区域不刷新（"父脏子净"洞）

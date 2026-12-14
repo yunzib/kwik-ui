@@ -18,6 +18,7 @@ docsite: chart（四节：饼图/环形图 / 柱状图 / 折线图 / 纯视觉�
 {
     "type": "\"pie\" | \"bar\" | \"line\"",        // 图表类型 (默认 "pie"；仪表盘用独立 Gauge 元素)
     "series": "ChartSeries[]",                     // 数据系列 (见下)
+    "source": "string",                            // Native Source 名字（SeriesSource/ChartDataSource/ValueSource；与 series 互斥，见 docs/9 数据面）
     "duration": "number",                          // 入场动画时长 ms (默认 600)
     "animateOnData": "boolean",                    // 数据更新语义 (默认 true=morph 旧值→新值插值；false=立即落位)
     "strokeWidth": "number",                       // 折线线宽 px (默认 2)
@@ -119,7 +120,9 @@ style 子对象（集中样式覆写；全部缺省 = 原视觉。字符串值�
 SDF 胶囊（点到线段距离 + 抗锯齿），相邻段 round cap 天然构成圆角连接。
 style.lineCurve:true 时走 Catmull-Rom 过点平滑（细分采样后仍回胶囊管线）；
 style.lineAreaOpacity > 0 时在折线下方铺系列色面积填充（先于折线绘制）。
-- *轴与刻度（line/bar 共享轴层）*：y 轴刻度步进从 1/2/5×10ⁿ 序列选取
+- *轴与刻度（line/bar 共享轴层）*：y 轴刻度数值右对齐在绘图区左缘外 6px，
+绘图区左侧自动预留最大刻度文本宽 + 6px 间隔（含在 Chart 自身 frame/padding 内），
+刻度文字不会越出组件边界被祖先圆角内容裁剪。y 轴刻度步进从 1/2/5×10ⁿ 序列选取
 （nice-number，Heckbert 算法变体；style.gridDivisions 为目标密度），自动值域
 边界扩到步进整数倍——非整数据（如 3.5..6.8）得到 0/2/4/6/8 而非 1.7/3.4/5.1
 等分刻度；axis.yMin/yMax 显式侧不扩边（值域非步进整数倍时顶端可不落网格线，

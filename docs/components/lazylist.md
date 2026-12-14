@@ -15,7 +15,8 @@ C++ View（ref/[State](../2.%20State.md)/事件全部可用）。
 
 ```json
 {
-    "items": "Array",                              // 数据数组 (必需)
+    "items": "Array",                              // 数据数组 (与 source 二选一)
+    "source": "string",                            // Native Source 名字（LazyListSource / ValueSource 根数组；配合 itemBuilder，见 docs/9 数据面）
     "itemBuilder": "(item, index) => View",        // 行内容构建回调 (必需)
     "direction": "\"vertical\" | \"horizontal\"",  // 滚动主轴 (默认 "vertical")
     "itemHeight": "number",                        // 固定行高 px (纵向, >0 启用固定模式)

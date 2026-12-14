@@ -301,8 +301,8 @@ compatibility: opencode
    `KWIK_FORCE_SCALE=1` 固定渲染比例；基线随有意视觉变更更新
    `cd build/test && python ../../test/tools/golden.py --update`。Linux CI
    需 wayland 合成器（weston headless）+ lavapipe，基线按固定驱动生成
-3. `cd build/test && python ../../test/tools/smoke.py`——47 示例自动退出 +
-   错误扫描；再跑 `--validation`（Vulkan 验证层）——两模式均须 47/47
+3. `cd build/test && python ../../test/tools/smoke.py`——48 示例自动退出 +
+   错误扫描；再跑 `--validation`（Vulkan 验证层）——两模式均须 48/48
 4. **改过 packages/ 或 scripts/kwik_transpile.py 时加跑**：
    `python scripts/kwik_transpile_selftest.py`（12 样本）+
    `python scripts/kwik_sync17.py`（快照同步）+

@@ -14,5 +14,6 @@
   "resolveDepth": 2,
   "exclude": ["build", "build-release", ".git"],
   "includePaths": [],
-  "defines": []
+  "defines": [],
+  "parseWorkersThread": 8
 }

@@ -1,5 +1,29 @@
 # 更新日志
 
+# 0.6.18 — 2026-12-14
+### 文档与示例（四通道数据面）
+- **四通道数据面文档重写**：`docs/9. 数据面.md` 补齐 HostState / Native Source /
+  C++ setProp / Channel 的选型、JS/C++ API、成对示例、线程/生命周期与反模式；
+  `docs/4. Channel.md` 校正 JS `send` 同步直投与 C++ `send` 每帧合并口径，
+  补 `channel.off/handle`；`docs/0. 快速上手.md`、README / README.en、SKILL 索引与
+  冒烟数 44/47→48。
+- **dataplane 可运行示例**：新增 `test/ui/dataplane.js` + `test/example.cpp`
+  `DataPlaneDemo`（`example.exe dataplane`），同页演示四条通道——HostState
+  5 key 全 `dataOnly` 绑定、Series/Table/Value 三类 Native Source、C++ setProp
+  直写文本/进度条/按钮、Channel send/call/on 与快照读取；深色卡片配色
+  （含 Table 深色表头/斑马纹/行文字/边框）；加入 smoke 默认集。
+- **组件文档**：Chart / Table / LazyList 补 `source` 属性说明；Chart 轴说明补充
+  y 轴刻度标签带口径。
+
+### 修复
+- **Chart 左侧刻度闪烁**：`chartPlotAreaOf` 为 y 轴刻度数值自动预留左侧标签带
+  （最大刻度文本宽 + 6px 间距），刻度绘在 Chart 自身 frame/padding 内，不再越出
+  祖先圆角内容裁剪区或脱离 View 伤害带；修复曲线入场/数据更新时左侧刻度被裁切、闪烁。
+- **View 子树引用重建丢裁剪**：`View::draw` 仅重建子树引用时保留原引用段在命令流
+  中的插入位（仍在 PushClip/PopClip 之间、父级自绘命令之前），避免子级更新后
+  父级内容圆角裁剪失效或 z 序改变；父级含 transform/opacity/disabled/按压缩放
+  时改为完整重编（`DisplayList` 增加引用插入位覆盖与裁剪命令标记）。
+
 # 0.6.17 — 2026-12-13
 ### 新增（Linux ARM：Weston 与 DRM 裸屏）
 - **Buildroot/Weston 适配**：Wayland 客户端（libdecor 无边框）接入全屏、

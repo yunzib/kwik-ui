@@ -33,17 +33,29 @@ public:
     DisplayList() = default;
 
     /** @brief 追加一条叶子绘制/状态命令（16 种，与 CommandBuffer 同款） */
-    void append(DrawCommand cmd) { commands_.push_back(std::move(cmd)); }
+    void append(DrawCommand cmd) {
+        if (std::holds_alternative<PushClipCmd>(cmd)) hasClipCommands_ = true;
+        commands_.push_back(std::move(cmd));
+    }
 
     /** @brief 追加子树清单：在当前插入位置嵌套回放 child（递归展开）。
      *  child 的子树包含盒并入本清单 bounds —— 回放剔除按包含盒判断，
      *  父级不含子级范围会把带内子树误剔为带外。
      *  bounds 域契约：child 编码时已在自身 encodeList 内经当时矩阵换算到
-     *  屏幕逻辑域（与回放剔除/伤害带同域），此处直接并集、零变换 */
+     *  屏幕逻辑域（与回放剔除/伤害带同域），此处直接并集、零变换。
+     *  setSubtreeInsertPos 非空时改用指定插入位置（父级仅重建引用段时
+     *  保留原引用段在状态命令流中的位置，避免脱裁剪/改 z 序） */
     void appendSubtree(std::shared_ptr<const DisplayList> child) {
         if (child && !child->bounds().isEmpty()) unionBounds(child->bounds());
-        subtrees_.push_back({commands_.size(), std::move(child)});
+        std::size_t pos = subtreeInsertPos_.value_or(commands_.size());
+        subtrees_.push_back({pos, std::move(child)});
     }
+
+    /** @brief 指定后续 appendSubtree 的插入位置（nullopt = 恢复到 commands_.size()） */
+    void setSubtreeInsertPos(std::optional<std::size_t> pos) { subtreeInsertPos_ = pos; }
+
+    /** @brief 清单是否含裁剪状态命令（旧引用段为空时须完整重编才能挂回裁剪内） */
+    bool hasClipCommands() const { return hasClipCommands_; }
 
     /** @brief 追加三角形顶点，返回起始偏移（供 FillTrianglesCmd.vertexOffset 使用） */
     std::size_t appendVertices(const AAVertex *v, std::size_t n);
@@ -82,6 +94,7 @@ public:
         vertices_.clear();
         meshVertices_.clear();
         bounds_ = Rect{};
+        hasClipCommands_ = false;
     }
 
     /** @brief 仅清空子树引用段（自身图元保留）。
@@ -103,5 +116,7 @@ private:
     std::vector<AAVertex>    vertices_;     ///< 三角形顶点（FillTrianglesCmd 引用）
     std::vector<Vertex3D>    meshVertices_; ///< 3D 网格顶点（DrawMeshCmd 引用）
     Rect                     bounds_;
+    bool                     hasClipCommands_ = false;          ///< 含 PushClipCmd（引用段重建保位判定用）
+    std::optional<std::size_t> subtreeInsertPos_;                ///< 引用段重建时显式插入位（nullopt=末尾）
 };
 

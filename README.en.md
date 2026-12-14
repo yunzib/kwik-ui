@@ -376,7 +376,7 @@ stopping Weston, deployment, display and input adaptation are covered in
 # Smoke tests (run from the build/test directory): runs each example for N frames,
 # auto-exits, and scans the output for errors
 cd build/test
-python ../../test/tools/smoke.py                    # all 44 examples, 40 frames each by default
+python ../../test/tools/smoke.py                    # all 48 examples, 40 frames each by default
 python ../../test/tools/smoke.py glass layer car    # only the named examples
 python ../../test/tools/smoke.py --frames 400       # longer runs (stress-tests animation paths)
 python ../../test/tools/smoke.py --validation       # enable Vulkan validation layers to catch spec violations

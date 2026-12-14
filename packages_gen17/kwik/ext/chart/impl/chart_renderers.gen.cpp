@@ -138,14 +138,12 @@ std::optional<ChartPlotArea> chartPlotAreaOf(const ChartContext &ctx, bool basel
 	// ── ① 绘图区预算（图例在底部时顶部让位、底部加带，与顶部图例对称）──
 	float pad = st.plotPadding;
 	bool legendTop = !cp.showLegend || cp.legendPosition != "bottom";
-	float left = ctx.frame.x + ctx.padding.left + pad;
 	float right = ctx.frame.x + ctx.frame.width - ctx.padding.right - pad;
 	float top = ctx.frame.y + ctx.padding.top + (legendTop ? st.legendBandHeight : pad);
 	// 底部预算：x 轴标签带 +（图例在底部时的图例带）
 	float bottomBudget = (cp.showLabels ? st.xAxisBandHeight : pad)
 	                     + (cp.showLegend && !legendTop ? st.legendBandHeight : 0.0f);
 	float bottom = ctx.frame.y + ctx.frame.height - ctx.padding.bottom - bottomBudget;
-	if (right - left <= 1 || bottom - top <= 1) return std::nullopt;
 
 	// ── ② y 轴范围（可见系列扫描 + axis 显式覆写）──
 	const auto &ax = cp.axis;
@@ -186,6 +184,29 @@ std::optional<ChartPlotArea> chartPlotAreaOf(const ChartContext &ctx, bool basel
 	if (!minFixed) vmin = std::floor(vmin / step + 1e-4f) * step;    // 自动侧扩到步进整数倍
 	if (!maxFixed) vmax = std::ceil(vmax / step - 1e-4f) * step;
 	if (!(vmax - vmin > 0.0f)) vmax = vmin + step;    // fp 防御（取整后重合）
+
+	// ── ②'' y 轴刻度标签预留：标签右对齐在 plot 左缘外 6px，左缘须容下
+	//      最大刻度文本宽，使刻度绘在 Chart 自身 frame/padding 内——否则
+	//      溢出祖先圆角内容裁剪会被切掉，且不在本 View 伤害带内导致重绘闪烁
+	float leftPad = pad;
+	if (cp.showGrid) {
+		float range = vmax - vmin;
+		float tickStep = niceTickStep(range, target);
+		float start = std::ceil(vmin / tickStep - 1e-4f) * tickStep;
+		int count = static_cast<int>(std::floor((vmax - start) / tickStep + 1e-3f)) + 1;
+		count = std::clamp(count, 1, 25);
+		float maxLabelW = 0.0f;
+		for (int i = 0; i < count; ++i) {
+			float val = start + tickStep * i;
+			float gy = bottom - (val - vmin) / range * (bottom - top);
+			if (gy < top - 0.5f || gy > bottom + 0.5f) continue;    // 越界刻度不画（与 chartDrawAxis 同口径）
+			std::string tick = chartFormatValue(val, st.valueFormat, "%g");
+			maxLabelW = std::max(maxLabelW, chartLabelWidth(tick, st.axisTickFontSize));
+		}
+		if (maxLabelW > 0.0f) leftPad = std::max(leftPad, maxLabelW + 6.0f + 1.0f);
+	}
+	float left = ctx.frame.x + ctx.padding.left + leftPad;
+	if (right - left <= 1 || bottom - top <= 1) return std::nullopt;
 
 	return ChartPlotArea{{left, top, right - left, bottom - top}, vmin, vmax};
 }

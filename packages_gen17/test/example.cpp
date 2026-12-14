@@ -17,6 +17,7 @@
 #include "kwik/platform/window_wayland.h"
 #endif
 #include "kwik/app/application.h"
+#include "kwik/app/kwik_runtime.h"
 #include "kwik/engine/channel.h"
 #include "kwik/core/scheduler.h"
 #include "kwik/core/log.h"
@@ -104,6 +105,132 @@ private:
         Channel::send("sensor:temp", payload);
         Log::info("[传感器] #{}/{} -> {:.1f}C / {:.1f}%", seq, 6, temp, humid);
         Channel::setTimeout(3000, [count]() { sensorLoop(count + 1); });
+    }
+};
+
+// ── dataplane demo：四通道同页（HostState / Native Source / C++ setProp / Channel）──
+// 见 docs/9. 数据面.md 与 test/ui/dataplane.js。
+// 生产者用 CoreTimer 在主线程合成；真实宿主可在采集线程直接写 Writer/StateHandle
+// （Writer 内部加锁；StateHandle/setProp 在 worker 线程自动 post 回 UI 线程）。
+// setup() 在 run() 之前调用：HostState 写入先存 pending latest，JS new HostState
+// 时回填；Series/Table/Value 预填后，View 首次 attach 直接读到当前快照。
+class DataPlaneDemo {
+public:
+    static void setup(KwikRuntime &rt) {
+        auto &s = state();
+        s.rt = &rt;
+        s.plc = rt.state("plc");
+        s.series = rt.series("liveSeries", 120);
+        s.alarms = rt.table("alarms");
+        s.devices = rt.value("devices");
+
+        // 预填首屏数据
+        s.t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 60; ++i) {
+            const double t = i * 0.2;
+            s.series.append(50.0 + 30.0 * std::sin(t * 0.9));
+        }
+        s.alarms.setColumns({"time", "device", "level", "message"});
+        s.alarms.setRows({
+            {"12:00:01", "泵1", "1", "温度偏高"},
+            {"12:00:03", "泵2", "2", "通信超时"},
+            {"12:00:05", "泵3", "0", "运行正常"},
+            {"12:00:07", "泵4", "1", "振动偏大"},
+        });
+        s.devices.set(DataValue::Array{
+            DataValue::Object{{"name", "泵1"}, {"temp", 42.5}, {"ok", true}},
+            DataValue::Object{{"name", "泵2"}, {"temp", 38.0}, {"ok", true}},
+            DataValue::Object{{"name", "泵3"}, {"temp", 51.2}, {"ok", false}},
+        });
+
+        // HostState：run() 前写入走 pending latest，JS new HostState 时回填
+        s.plc.setNumber("temp", 22.0);
+        s.plc.setNumber("speed", 18.0);
+        s.plc.setBool("running", false);
+        s.plc.setString("status", "待机");
+        s.plc.setString("label", "T=22.0°C");
+
+        // Channel：JS send → C++ on（同步直投）；JS call → C++ handle（同步返回）
+        Channel::on("demo:cmd", [](const Channel::Data &d) {
+            auto &st = state();
+            ++st.cmdCount;
+            const std::string payload = d.isString() ? std::string(d.asString()) : std::string("?");
+            Channel::send("demo:notify", kwik::format("收到命令 #{} {}", st.cmdCount, payload));
+        });
+        Channel::handle("demo:echo", [](const Channel::Data &d) -> Channel::Data {
+            const std::string payload = d.isString() ? std::string(d.asString()) : std::string("?");
+            return Channel::Data("pong: " + payload);
+        });
+
+        // 三档节拍：200ms 序列/设备 / 700ms setProp / 1000ms HostState + 表格 + 心跳
+        CoreTimer::setInterval(200, [] { tickFast(); });
+        CoreTimer::setInterval(700, [] { tickSetProp(); });
+        CoreTimer::setInterval(1000, [] { tickSlow(); });
+    }
+
+private:
+    struct DemoState {
+        KwikRuntime *rt = nullptr;
+        KwikRuntime::StateHandle plc;
+        SeriesWriter series;
+        TableWriter alarms;
+        ValueWriter devices;
+        std::chrono::steady_clock::time_point t0{};
+        int seq = 0;
+        int cmdCount = 0;
+        int propCount = 0;
+        int fastTick = 0;
+    };
+
+    static DemoState &state() {
+        static DemoState s;
+        return s;
+    }
+
+    static void tickFast() {
+        auto &s = state();
+        ++s.fastTick;
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - s.t0).count();
+        // Series：一次 append 合并一次 UI 通知（Chart 下一次 tick 取快照）
+        s.series.append(50.0 + 30.0 * std::sin(t * 0.9) + 4.0 * std::sin(t * 5.3));
+        // Value：每 3 个快拍更新一次设备温度（整树一次提交）
+        if (s.fastTick % 3 == 0) {
+            const double temp = 40.0 + 8.0 * std::sin(t * 0.7);
+            s.devices.update([temp](DataValue &root) {
+                auto &items = root.items();
+                if (!items.empty()) items[0]["temp"] = temp;
+            });
+        }
+    }
+
+    static void tickSetProp() {
+        auto &s = state();
+        if (!s.rt) return;
+        ++s.propCount;
+        const std::string text = kwik::format("C++ setPropString 第 {} 次", s.propCount);
+        s.rt->setPropString("hostPropText", "text", text.c_str());
+        s.rt->setPropNumber("hostPropBar", "width", 12.0 + (s.propCount * 17) % 200);
+        s.rt->setPropBool("hostPropBtn", "disabled", (s.propCount % 2) == 0);
+    }
+
+    static void tickSlow() {
+        auto &s = state();
+        ++s.seq;
+        const double temp = 25.0 + 8.0 * std::sin(s.seq * 0.6);
+        const bool running = (s.seq % 4) != 0;
+        s.plc.setNumber("temp", temp);
+        s.plc.setNumber("speed", running ? 45.0 + 35.0 * std::sin(s.seq * 0.9) : 0.0);
+        s.plc.setBool("running", running);
+        s.plc.setString("status", running ? "运行" : "待机");
+        s.plc.setString("label", kwik::format("T={:.1f}°C", temp));
+
+        // Table：原地改一行单元格（不重建数据源）
+        const int row = s.seq % 4;
+        s.alarms.setCell(row, "time", kwik::format("12:00:{:02d}", s.seq % 60));
+        s.alarms.setCell(row, "level", std::to_string(1 + (s.seq % 3)));
+
+        // C++ → JS 通知（入队，下一帧 flush 合并派发）
+        Channel::send("demo:tick", kwik::format("第 {} 拍", s.seq));
     }
 };
 
@@ -294,6 +421,7 @@ static std::string resolveDemo(int argc, char *argv[]) {
         // selectable — Text 文字选区（拖选/双击选词/Ctrl+C 复制/滚动容器内仲裁）
         if (arg == "selectable") return "../../test/ui/selectable.js";
         if (arg == "channel") return "../../test/ui/channel.js";
+        if (arg == "dataplane") return "../../test/ui/dataplane.js";    // 四通道数据面演示
         if (arg == "view") return "../../test/ui/view.js";
         if (arg == "text") return "../../test/ui/text.js";
         if (arg == "event") return "../../test/ui/event.js";
@@ -408,8 +536,8 @@ int main(int argc, char *argv[]) {
     // 114 depth 静态声明：仅 g3d demo 用 3D mesh（G3D/loadModel），其余 demo
     // 不建全屏 depth 附件（省 4.6M @1920×1200）
     const bool need3D = argc >= 2 && std::string(argv[1]) == "g3d";
-    app.createRuntime(*window, {.jsPath = resolveDemo(argc, argv), .fontDirs = {"../../resources/fonts"},
-                                .enable3D = need3D});
+    auto &rt = app.createRuntime(*window, {.jsPath = resolveDemo(argc, argv), .fontDirs = {"../../resources/fonts"},
+                                           .enable3D = need3D});
 
     // ── 双树示例：dual → 第二窗口再跑一棵树（多窗口验证）──
     // 主窗按参数（默认 layer），副窗固定 glass；两树各自 JS/层树/动画/渲染线程。
@@ -432,6 +560,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (argc >= 2 && std::string(argv[1]) == "channel") { ChannelTest::setup(); }
+    if (argc >= 2 && std::string(argv[1]) == "dataplane") { DataPlaneDemo::setup(rt); }
 
     // ── 冒烟模式：KWIK_SMOKE_FRAMES=N → 运行 N 帧自动退出，错误数即退出码 ──
     if (const char *smoke = std::getenv("KWIK_SMOKE_FRAMES")) {
