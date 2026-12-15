@@ -322,51 +322,13 @@ void Graphics::drawImageUv(std::uint32_t textureId, const Rect &rect, float u0, 
 // 路径（三角剖分 → FillTriangles / StrokeTriangles）
 // ════════════════════════════════════════════
 
-void Graphics::fillPath(const Path &path, const Color &color) {
-    if (!recording_) return;
-    // 矩阵缩放因子：AA 的 dist=λ·h 需物理像素，h 乘缩放（旋转保距不影响）
-    const auto &m = currentState_.m;
-    float sc = std::sqrt(m.m00 * m.m00 + m.m10 * m.m10);
-    // AA 外扩 1 物理像素（逻辑 = 1/sc）：栅格化只覆盖像素中心在形内的片元，
-    // 不外扩时 AA 过渡带被裁成仅形内半带（放大后边缘锯齿的根因）；
-    // shader 端 dist -= flag*1.0 减回
-    auto triangles = triangulateFill(path, sc > 1e-4f ? 1.0f / sc : 1.0f);
-    if (triangles.empty()) return;
-
-    std::vector<AAVertex> verts(triangles.size() * 3);
-    std::uint32_t i = 0;
-    for (auto &t : triangles) {
-        float e1x = t.p1.x - t.p0.x, e1y = t.p1.y - t.p0.y;
-        float e2x = t.p2.x - t.p0.x, e2y = t.p2.y - t.p0.y;
-        float twiceArea = std::abs(e1x * e2y - e1y * e2x);
-        float h0 = 0, h1 = 0, h2 = 0;
-        float l0 = std::hypot(t.p2.x - t.p1.x, t.p2.y - t.p1.y);
-        float l1 = std::hypot(t.p0.x - t.p2.x, t.p0.y - t.p2.y);
-        float l2 = std::hypot(t.p1.x - t.p0.x, t.p1.y - t.p0.y);
-        if (l0 > 1e-6f) h0 = sc * twiceArea / l0;
-        if (l1 > 1e-6f) h1 = sc * twiceArea / l1;
-        if (l2 > 1e-6f) h2 = sc * twiceArea / l2;
-        float mask = static_cast<float>(t.edgeMask);
-        verts[i++] = {{t.p0.x, t.p0.y}, mask, h0, h1, h2};    // 逻辑坐标，不烘焙
-        verts[i++] = {{t.p1.x, t.p1.y}, mask, h0, h1, h2};
-        verts[i++] = {{t.p2.x, t.p2.y}, mask, h0, h1, h2};
-    }
-    std::size_t off = appendVerts(verts.data(), verts.size());
-    appendCmd(
-        FillTrianglesCmd{off, (std::uint32_t)verts.size(), applyOpacity(color), BlendMode::SrcOver, currentState_.m});
-}
-
-std::vector<AAVertex> Graphics::strokeVerts(const Path &path, float lineWidth) {
-    auto triangles = triangulateStroke(path, lineWidth);
+std::vector<AAVertex> Graphics::trianglesToVerts(const std::vector<Triangle> &triangles) const {
     if (triangles.empty()) return {};
-
-    // 与 fillPath 一致使用当前变换矩阵（含 scale），边高按矩阵缩放折算为物理像素
     const auto &m = currentState_.m;
-    float sc = std::sqrt(m.m00 * m.m00 + m.m10 * m.m10);
-
+    const float sc = std::sqrt(m.m00 * m.m00 + m.m10 * m.m10);
     std::vector<AAVertex> verts(triangles.size() * 3);
     std::uint32_t i = 0;
-    for (auto &t : triangles) {
+    for (const auto &t : triangles) {
         float e1x = t.p1.x - t.p0.x, e1y = t.p1.y - t.p0.y;
         float e2x = t.p2.x - t.p0.x, e2y = t.p2.y - t.p0.y;
         float twiceArea = std::abs(e1x * e2y - e1y * e2x);
@@ -383,6 +345,48 @@ std::vector<AAVertex> Graphics::strokeVerts(const Path &path, float lineWidth) {
         verts[i++] = {{t.p2.x, t.p2.y}, mask, h0, h1, h2};
     }
     return verts;
+}
+
+void Graphics::fillPath(const Path &path, const Color &color) {
+    if (!recording_) return;
+    // 矩阵缩放因子：AA 的 dist=λ·h 需物理像素，h 乘缩放（旋转保距不影响）
+    const auto &m = currentState_.m;
+    float sc = std::sqrt(m.m00 * m.m00 + m.m10 * m.m10);
+    // AA 外扩 1 物理像素（逻辑 = 1/sc）：栅格化只覆盖像素中心在形内的片元，
+    // 不外扩时 AA 过渡带被裁成仅形内半带（放大后边缘锯齿的根因）；
+    // shader 端 dist -= flag*1.0 减回
+    auto triangles = triangulateFill(path, sc > 1e-4f ? 1.0f / sc : 1.0f);
+    if (triangles.empty()) return;
+    auto verts = trianglesToVerts(triangles);
+    std::size_t off = appendVerts(verts.data(), verts.size());
+    appendCmd(
+        FillTrianglesCmd{off, (std::uint32_t)verts.size(), applyOpacity(color), BlendMode::SrcOver, currentState_.m});
+}
+
+std::vector<AAVertex> Graphics::strokeVerts(const Path &path, float lineWidth) {
+    auto triangles = triangulateStroke(path, lineWidth);
+    return trianglesToVerts(triangles);
+}
+
+void Graphics::drawPolyline(const std::vector<Vec2> &points, float lineWidth, const Color &color) {
+    if (!recording_ || points.size() < 2 || !(lineWidth > 0.0f)) return;
+    Path path;
+    path.moveTo(points[0].x, points[0].y);
+    for (std::size_t i = 1; i < points.size(); ++i) path.lineTo(points[i].x, points[i].y);
+    auto verts = strokeVerts(path, lineWidth);
+    if (verts.empty()) return;
+    std::size_t off = appendVerts(verts.data(), verts.size());
+    appendCmd(
+        FillTrianglesCmd{off, (std::uint32_t)verts.size(), applyOpacity(color), BlendMode::SrcOver, currentState_.m});
+}
+
+void Graphics::fillTriangleList(const std::vector<Triangle> &triangles, const Color &color) {
+    if (!recording_ || triangles.empty()) return;
+    auto verts = trianglesToVerts(triangles);
+    if (verts.empty()) return;
+    std::size_t off = appendVerts(verts.data(), verts.size());
+    appendCmd(
+        FillTrianglesCmd{off, (std::uint32_t)verts.size(), applyOpacity(color), BlendMode::SrcOver, currentState_.m});
 }
 
 void Graphics::strokePath(const Path &path, const Color &color, float lineWidth) {

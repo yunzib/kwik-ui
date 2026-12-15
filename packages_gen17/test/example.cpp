@@ -33,6 +33,9 @@
 #ifdef KWIK_HAVE_GAUGE
 #include "kwik/ext/gauge/interface/gauge.h"
 #endif
+#ifdef KWIK_HAVE_TREND
+#include "kwik/ext/trend/interface/trend.h"
+#endif
 #include "kwik/render/video_stream.h"
 #include "kwik/core/timer.h"
 
@@ -234,6 +237,51 @@ private:
     }
 };
 
+// ── trend demo：TimedSeriesWriter 50Hz 写入 + Trend 实时趋势（JS 只下配置）──
+class TrendDemo {
+public:
+    static void setup(KwikRuntime &rt) {
+        auto &s = state();
+        s.series = rt.timedSeries("sensorTrend", 4096);
+        const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count();
+        constexpr int kPrefill = 120;
+        constexpr std::int64_t kStepNs = 20'000'000;    // 20ms = 50Hz
+        std::vector<double> values;
+        values.reserve(kPrefill);
+        for (int i = 0; i < kPrefill; ++i) {
+            values.push_back(sampleAt(s.phase));
+            s.phase += 0.02;
+        }
+        s.series.appendBatch(values.data(), values.size(), nowNs - kStepNs * (kPrefill - 1), kStepNs);
+        CoreTimer::setInterval(20, [] { tick(); });
+    }
+
+private:
+    struct Detail {
+        TimedSeriesWriter series;
+        double phase = 0.0;
+    };
+
+    static Detail &state() {
+        static Detail s;
+        return s;
+    }
+
+    static double sampleAt(double t) {
+        const double v = 50.0 + 24.0 * std::sin(t * 1.35) + 7.0 * std::sin(t * 7.3) + 2.5 * std::sin(t * 19.0);
+        return std::clamp(v, 0.0, 100.0);
+    }
+
+    static void tick() {
+        auto &s = state();
+        if (!s.series.valid()) return;
+        s.series.append(sampleAt(s.phase));
+        s.phase += 0.02;
+    }
+};
+
 // ── video_stream demo：主线程合成生产者（V1 推流验证）──
 // CoreTimer 驱动（无线程、退出零拆卸负担）；真实宿主在采集/解码线程
 // acquire → 写平面 → commit，用法相同。流在树构建前创建并先推一帧——
@@ -422,6 +470,7 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "selectable") return "../../test/ui/selectable.js";
         if (arg == "channel") return "../../test/ui/channel.js";
         if (arg == "dataplane") return "../../test/ui/dataplane.js";    // 四通道数据面演示
+        if (arg == "trend") return "../../test/ui/trend.js";            // 实时趋势（TimedSeries + Trend）
         if (arg == "view") return "../../test/ui/view.js";
         if (arg == "text") return "../../test/ui/text.js";
         if (arg == "event") return "../../test/ui/event.js";
@@ -528,6 +577,9 @@ int main(int argc, char *argv[]) {
 #ifdef KWIK_HAVE_GAUGE
     registerGaugeElement();    // Gauge 扩展（JS 工厂 Gauge({...}) 由此注入）
 #endif
+#ifdef KWIK_HAVE_TREND
+    registerTrendElement();    // Trend 扩展（JS 工厂 Trend({...}) 由此注入）
+#endif
 
     // video_stream：流须在树构建（createRuntime 执行 JS）之前创建并推首帧
     if (argc >= 2 && std::string(argv[1]) == "video_stream") { VideoStreamDemo::setup(); }
@@ -561,6 +613,9 @@ int main(int argc, char *argv[]) {
 
     if (argc >= 2 && std::string(argv[1]) == "channel") { ChannelTest::setup(); }
     if (argc >= 2 && std::string(argv[1]) == "dataplane") { DataPlaneDemo::setup(rt); }
+#ifdef KWIK_HAVE_TREND
+    if (argc >= 2 && std::string(argv[1]) == "trend") { TrendDemo::setup(rt); }
+#endif
 
     // ── 冒烟模式：KWIK_SMOKE_FRAMES=N → 运行 N 帧自动退出，错误数即退出码 ──
     if (const char *smoke = std::getenv("KWIK_SMOKE_FRAMES")) {

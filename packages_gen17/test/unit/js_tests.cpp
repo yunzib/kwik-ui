@@ -59,6 +59,9 @@
 #if defined(KWIK_TEST_GAUGE)
 #include "kwik/ext/gauge/interface/gauge.h"
 #endif
+#if defined(KWIK_TEST_TREND)
+#include "kwik/ext/trend/interface/trend.h"
+#endif
 
 #include "kwik/std_umbrella.h"
 
@@ -3661,6 +3664,167 @@ static void test_gauge_extension_parse() {
 }
 #endif
 
+#if defined(KWIK_TEST_TREND)
+static JSValue makeTrendNode(JSContext *c, const char *source, double timeWindow) {
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "Trend"));
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "id", JS_NewString(c, "tx"));
+    JS_SetPropertyStr(c, props, "source", JS_NewString(c, source));
+    JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 320));
+    JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 180));
+    JS_SetPropertyStr(c, props, "timeWindow", JS_NewFloat64(c, timeWindow));
+    JS_SetPropertyStr(c, props, "yMin", JS_NewFloat64(c, 0));
+    JS_SetPropertyStr(c, props, "yMax", JS_NewFloat64(c, 100));
+    JS_SetPropertyStr(c, props, "maxColumns", JS_NewInt32(c, 8));
+    JS_SetPropertyStr(c, props, "lineWidth", JS_NewFloat64(c, 2.0));
+    JS_SetPropertyStr(c, props, "showArea", JS_TRUE);
+    JS_SetPropertyStr(c, props, "gridDivisions", JS_NewInt32(c, 5));
+    JS_SetPropertyStr(c, props, "lineColor", JS_NewString(c, "#FF0000"));
+    JS_SetPropertyStr(c, props, "areaColor", JS_NewString(c, "@primary"));
+    JS_SetPropertyStr(c, props, "valueFormat", JS_NewString(c, "%.2f"));
+    JS_SetPropertyStr(c, props, "labelFontSize", JS_NewFloat64(c, 11));
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    return node;
+}
+
+static void test_trend_extension_parse() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    registerTrendElement();
+
+    SourceRegistry registry;
+    std::vector<std::function<void()>> tasks;
+    registry.setDispatch([&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    auto drain = [&]() {
+        auto pending = std::move(tasks);
+        tasks.clear();
+        for (auto &task : pending)
+            if (task) task();
+    };
+    setRegisteredSourceRegistry(&registry);
+
+    auto writer = registry.timedSeries("trendSrc", 16);
+    CHECK(writer.valid());
+    CHECK(writer.append(1'000'000'000LL, 10.0));
+    CHECK(writer.append(2'000'000'000LL, 20.0));
+    CHECK(writer.append(3'000'000'000LL, 30.0));
+    drain();
+
+    {
+        JSValue n = makeTrendNode(c, "trendSrc", 20.0);
+        auto tree = ElementParser::parse(c, n);
+        JS_FreeValue(c, n);
+        auto *trend = dynamic_cast<Trend *>(tree.get());
+        CHECK(trend != nullptr);
+        if (trend) {
+            CHECK(to_string(trend->type()) == "Trend");
+            const auto &tp = trend->trendProps();
+            CHECK(std::abs(tp.timeWindow - 20.0f) < 1e-6f);
+            CHECK(tp.yMin == 0.0f && tp.yMax == 100.0f);
+            CHECK(tp.maxColumns == 8);
+            CHECK(std::abs(tp.lineWidth - 2.0f) < 1e-6f);
+            CHECK(tp.showArea == true);
+            CHECK(tp.gridDivisions == 5);
+            CHECK(tp.lineColor == Color(255, 0, 0, 255));
+            CHECK(tp.valueFormat == "%.2f");
+            CHECK(std::abs(tp.labelFontSize - 11.0f) < 1e-6f);
+            auto tok = trend->props.themeTokens.find("areaColor");
+            CHECK(tok != trend->props.themeTokens.end() && tok->second == "primary");
+            CHECK(trend->sampleCount() == 3);
+
+            // 源更新经 attach 回调 → 下一 UI 队列刷新缓存
+            CHECK(writer.append(4'000'000'000LL, 40.0));
+            drain();
+            CHECK(trend->sampleCount() == 4);
+            CHECK(trend->hasDirtySubtree());
+
+            // 绘制产物：面积带一条 FillTrianglesCmd + 折线一条 FillTrianglesCmd
+            trend->frame = Rect{0.0f, 0.0f, 320.0f, 180.0f};
+            DisplayList dl;
+            Graphics g;
+            g.beginFrame();
+            g.pushSink(&dl);
+            trend->draw(g);
+            g.popSink();
+            g.endFrame();
+            int triangleCmds = 0;
+            std::function<void(const DisplayList &)> countTri = [&](const DisplayList &l) {
+                for (const auto &cmd : l.commands()) {
+                    if (std::holds_alternative<FillTrianglesCmd>(cmd)) ++triangleCmds;
+                }
+                for (const auto &[pos, child] : l.subtrees())
+                    if (child) countTri(*child);
+            };
+            countTri(dl);
+            CHECK(triangleCmds == 2);
+
+            // reconcile 原位复用 + 专有属性重解析
+            JSValue n2 = makeTrendNode(c, "trendSrc", 10.0);
+            auto merged = ElementParser::reconcile(c, n2, std::move(tree));
+            JS_FreeValue(c, n2);
+            CHECK(merged.get() == trend);
+            CHECK(std::abs(trend->trendProps().timeWindow - 10.0f) < 1e-6f);
+            CHECK(trend->trendProps().lineColor == Color(255, 0, 0, 255));
+            CHECK(trend->sampleCount() == 4);
+
+            // 切换源：解绑旧源、attach 新源并刷新到新源样本
+            auto writer2 = registry.timedSeries("trendSrc2", 8);
+            CHECK(writer2.append(5'000'000'000LL, 55.0));
+            drain();
+            JSValue n3 = JS_NewObject(c);
+            JS_SetPropertyStr(c, n3, "type", JS_NewString(c, "Trend"));
+            JSValue p3 = JS_NewObject(c);
+            JS_SetPropertyStr(c, p3, "source", JS_NewString(c, "trendSrc2"));
+            JS_SetPropertyStr(c, n3, "props", p3);
+            JS_SetPropertyStr(c, n3, "children", JS_NewArray(c));
+            auto merged2 = ElementParser::reconcile(c, n3, std::move(merged));
+            JS_FreeValue(c, n3);
+            CHECK(merged2.get() == trend);
+            CHECK(trend->sampleCount() == 1);
+            tree = std::move(merged2);
+        }
+    }
+    // 树先于 registry 销毁（析构 detach 回调）
+    setRegisteredSourceRegistry(nullptr);
+    registry.clear();
+    teardown_callbacks();
+}
+#endif
+
+// ── 行为锁: Graphics 批量折线/三角形单命令输出 ──
+static void test_graphics_batch_primitives() {
+    DisplayList dl;
+    Graphics g;
+    g.beginFrame();
+    g.pushSink(&dl);
+    g.drawPolyline({{0.0f, 0.0f}, {10.0f, 10.0f}, {20.0f, 0.0f}}, 1.5f, Color{255, 0, 0, 255});
+    CHECK(dl.cmdCount() == 1);
+    if (dl.cmdCount() == 1) {
+        auto *cmd = std::get_if<FillTrianglesCmd>(&dl.commands()[0]);
+        CHECK(cmd != nullptr && cmd->vertexCount > 0 && cmd->vertexCount % 3 == 0);
+    }
+    g.fillTriangleList(
+        {
+            {{0.0f, 0.0f}, {10.0f, 0.0f}, {0.0f, 10.0f}, 0b100},
+            {{10.0f, 0.0f}, {10.0f, 10.0f}, {0.0f, 10.0f}, 0b001},
+        },
+        Color{0, 0, 255, 255});
+    CHECK(dl.cmdCount() == 2);
+    if (dl.cmdCount() == 2) {
+        auto *cmd = std::get_if<FillTrianglesCmd>(&dl.commands()[1]);
+        CHECK(cmd != nullptr && cmd->vertexCount == 6);
+    }
+    // 退化输入不产生命令
+    g.drawPolyline({{0.0f, 0.0f}}, 1.5f, Color{255, 0, 0, 255});
+    g.drawPolyline({{0.0f, 0.0f}, {1.0f, 1.0f}}, 0.0f, Color{255, 0, 0, 255});
+    g.fillTriangleList({}, Color{255, 0, 0, 255});
+    CHECK(dl.cmdCount() == 2);
+    g.popSink();
+    g.endFrame();
+}
+
 // ── 行为锁: dumpTree 观测出口（F16 地基）──
 // 反射批 3 落地后的白送产物锁：①根挂 userPointer 后 dumpTree() 可调用
 // 不崩（先序遍历 + kPropKeys 全行 readProperty 走通）；②子树作用域 id
@@ -3869,6 +4033,10 @@ int main() {
 #if defined(KWIK_TEST_GAUGE)
     test_gauge_extension_parse();        // 同上（Gauge 扩展：独立元素注册 / 扁平字段 / 值域归一）
 #endif
+#if defined(KWIK_TEST_TREND)
+    test_trend_extension_parse();        // 同上（Trend 扩展：源 attach / revision 刷新 / reconcile）
+#endif
+    test_graphics_batch_primitives();    // Graphics 批量折线/三角形单命令输出
     test_microtask_budget();
     test_channel_e4_hygiene();           // Channel 单例持 JSValue，shutdown 已清
     test_layer_view_dtor_unregisters();

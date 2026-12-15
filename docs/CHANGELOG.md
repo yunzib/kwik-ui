@@ -1,5 +1,27 @@
 # 更新日志
 
+# 0.6.20 — 2026-12-15
+### 新增（实时趋势原生视图与定时序列数据面）
+- **TimedSeries 数据面**：`TimedSeriesBuffer`（固定容量环 + ns 时间戳、容量淘汰、
+  `revision`/`firstSequence`/`totalSamples`）、`TimedSeriesWriter`
+  （`append`/指定时间戳 `append`/`appendBatch(double*/float*)`/`clear`，move-only，
+  一次提交一次通知）、`TimedSeriesSource::snapshotTimed()` / `snapshotRange(t0, t1)`
+  闭区间快照（`snapshot()` 保留 values-only 兼容）；`SourceRegistry::timedSeries` /
+  `findTimedSeries` 与 `KwikRuntime::timedSeries` 接线，同名异类拒绝。
+- **`series_math` 纯函数**：`downsampleMinMax`（列级 min/max/last 降采样，空桶保留）、
+  `niceStep`（1/2/5×10^n 对齐）、`niceTimeTicks`（ns 域相对刻度）。
+- **批量渲染原语**：`Graphics::drawPolyline` 与 `Graphics::fillTriangleList`
+  各生成单条 `FillTrianglesCmd`；`fillPath`/`strokeVerts` 共享 AA 顶点换算。
+- **Trend 扩展（`kwik.ext.trend`）**：JS 只下 `source` 与显示配置；C++ 写端任意线程
+  写；按 `timeWindow` 取窗口、按绘图区列数降采样，自动/显式 y 量程，网格与相对时间
+  标签，min/max 伤害带 + last 折线批量绘制；数据驱动 `markDirty`，空闲零帧，
+  无 60Hz 定时器/常驻 VBO；主题哨兵与 `@token`、`resolveThemeDefaults` 对齐。
+- **示例/测试/文档**：`test/ui/trend.js` + `TrendDemo` 50Hz 写入；`series_probe`
+  单测；`js_tests` Trend 解析/刷新/双命令绘制/reconcile/换源与批量原语锁；
+  `docs/components/trend.md`、数据面/组件索引/Channel 反模式/CHANGELOG 更新。
+- **注意**：单系列/视图；相对时间轴锚定最新样本；无平滑滚动、无触碰交互；
+  不持有常驻 VBO（批量三角形口径，后续扩展项另行排期）。
+
 # 0.6.19 — 2026-12-15
 ### 新增（节点级动态表达式与 State 更新语义）
 - **`expr(fn)` 属性绑定**：props 值位置声明；初始求值参与 parse，并建立属性级反应槽位

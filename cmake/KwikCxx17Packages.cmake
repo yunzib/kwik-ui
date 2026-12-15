@@ -182,6 +182,14 @@ target_link_libraries(kwik_ext_gauge PRIVATE
     kwik_core kwik_element kwik_render kwik_bridge kwik_engine kwik_utils qjs kwik17_gen_deps)
 target_link_libraries(kwik INTERFACE kwik_ext_gauge)
 
+file(GLOB_RECURSE G17_TREND_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/ext/trend/*.gen.cpp")
+add_library(kwik_ext_trend STATIC ${G17_TREND_SOURCES})
+target_include_directories(kwik_ext_trend PUBLIC "${KWIK_GEN17}" "${PROJECT_SOURCE_DIR}/include")
+target_compile_features(kwik_ext_trend PUBLIC cxx_std_17)
+target_link_libraries(kwik_ext_trend PRIVATE
+    kwik_core kwik_element kwik_render kwik_bridge kwik_engine kwik_utils qjs kwik17_gen_deps)
+target_link_libraries(kwik INTERFACE kwik_ext_trend)
+
 # ── SDK 安装（cxx17 交付面）────────────────────────────────────
 # 与 cxx26 主线（根 CMakeLists 末尾 install）同定位：框架编一次 → install
 # 出 SDK → 独立应用 find_package(kwik-ui) 只编自己的 TU，不再重编框架。
@@ -194,7 +202,7 @@ if(PROJECT_IS_TOP_LEVEL)
     install(TARGETS
         kwik_utils kwik_core TernMath kwik_event kwik_platform
         kwik_render kwik_engine kwik_element kwik_bridge kwik_app
-        kwik_ext_chart kwik_ext_gauge
+        kwik_ext_chart kwik_ext_gauge kwik_ext_trend
         qjs qjs-libc freetype harfbuzz nanosvg nanosvgrast
         ARCHIVE DESTINATION lib)
 
@@ -243,7 +251,7 @@ enable_testing()
 if(NOT ANDROID)
     add_executable(example "${KWIK_GEN17}/test/example.cpp")
     target_link_libraries(example PRIVATE kwik kwik17_gen_deps)
-    target_compile_definitions(example PRIVATE KWIK_HAVE_CHART KWIK_HAVE_GAUGE)
+    target_compile_definitions(example PRIVATE KWIK_HAVE_CHART KWIK_HAVE_GAUGE KWIK_HAVE_TREND)
     # 与主线同构：example 输出到 <build>/test/——demo JS 的 ../../test/ui/
     # 相对路径以 <build>/test 为 cwd 解析（build/test → 仓库根 test/ui）
     set_target_properties(example PROPERTIES
@@ -281,6 +289,10 @@ add_executable(sector_fill_probe "${KWIK_GEN17}/test/unit/sector_fill_probe.cpp"
 target_link_libraries(sector_fill_probe PRIVATE kwik_core kwik17_gen_deps)
 add_test(NAME sector_fill_probe COMMAND sector_fill_probe)
 
+add_executable(series_probe "${KWIK_GEN17}/test/unit/series_probe.cpp")
+target_link_libraries(series_probe PRIVATE kwik_core kwik17_gen_deps)
+add_test(NAME series_probe COMMAND series_probe)
+
 add_executable(chart_hit_probe "${KWIK_GEN17}/test/unit/chart_hit_probe.cpp")
 target_link_libraries(chart_hit_probe PRIVATE kwik_ext_chart kwik_element kwik_core kwik_event kwik_render kwik17_gen_deps)
 add_test(NAME chart_hit_probe COMMAND chart_hit_probe)
@@ -288,7 +300,7 @@ add_test(NAME chart_hit_probe COMMAND chart_hit_probe)
 add_executable(kwik_js_tests "${KWIK_GEN17}/test/unit/js_tests.cpp")
 target_link_libraries(kwik_js_tests PRIVATE
     kwik_bridge kwik_engine kwik_element kwik_core kwik_event
-    kwik_ext_chart kwik_render kwik_ext_gauge
+    kwik_ext_chart kwik_render kwik_ext_gauge kwik_ext_trend
     qjs qjs-libc kwik17_gen_deps)
-target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_CHART KWIK_TEST_GAUGE)
+target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_CHART KWIK_TEST_GAUGE KWIK_TEST_TREND)
 add_test(NAME js_tests COMMAND kwik_js_tests WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")

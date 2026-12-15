@@ -277,7 +277,7 @@ cmake --build build-release -j      # 构建 Release
 ```
 cmake -B build-cxx17 -G Ninja -DKWIK_BUILD_STD=cxx17   # 消费 packages_gen17/ 入仓快照
 cmake --build build-cxx17 -j
-ctest --test-dir build-cxx17                            # 6/6（含 golden；与 cxx26 同口径）
+ctest --test-dir build-cxx17                            # 7/7（含 golden；与 cxx26 同口径）
 ```
 配置期默认执行快照新鲜度校验（漂移即 FATAL 并提示 `python scripts/kwik_sync17.py`）；
 独立消费侧可 `KWIK_CXX17_VERIFY=OFF` 关闭。改动 `packages/` 后同步快照：
@@ -376,7 +376,7 @@ SDK 默认取 `$HOME/rk3566/SDK`（`KWIK_AARCH64_SDK` 覆盖）；停 Weston、�
 
 # 冒烟测试（在 build/test 目录运行）：遍历示例逐个跑 N 帧自动退出 + 扫描错误输出
 cd build/test
-python ../../test/tools/smoke.py                    # 全部 48 示例，默认 40 帧
+python ../../test/tools/smoke.py                    # 全部 49 示例，默认 40 帧
 python ../../test/tools/smoke.py glass layer car    # 只跑指定示例
 python ../../test/tools/smoke.py --frames 400       # 加长帧数（动画路径压测）
 python ../../test/tools/smoke.py --validation       # 开 Vulkan 验证层抓规格违规

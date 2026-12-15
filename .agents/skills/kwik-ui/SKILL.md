@@ -20,7 +20,7 @@ compatibility: opencode
 
 - 基于 C++26 模块 + QuickJS + Vulkan 的声明式 UI 框架。
 - JS 描述组件树 → 解析为 C++ View 树 → 布局 → 录制绘制命令 → GPU 渲染。
-- 内置组件 + 可插拔扩展组件（packages/ext/，Video/G3D）双轨。
+- 内置组件 + 可插拔扩展组件（packages/ext/，Video/G3D/Chart/Gauge/Trend）双轨。
 - **同仓双构建**：cxx26 主线（packages/ 模块源 = 唯一事实源）+ cxx17 兼容
   线（packages_gen17/ 入仓转译快照，经典头/TU）——详见下方"双构建与
   快照纪律"。
@@ -151,8 +151,8 @@ compatibility: opencode
 - **消费侧逃生门**：`KWIK_CXX17_VERIFY`（快照新鲜度校验，独立消费 OFF）/
   `KWIK_CXX17_TESTS`（仓内测试 target，消费侧 OFF）。
 - **deferred ext 边界**：video(FFmpeg)/g3d(fastgltf C++23) 三方链未入
-  cxx17 构建；chart/gauge 纯第一方已双模式。cxx17 smoke 白名单排除 4 demo。
-- **Clang（llvm-mingw，libc++）cxx17 口径**：快照线可用（ctest 6/6 +
+  cxx17 构建；chart/gauge/trend 纯第一方已双模式。cxx17 smoke 白名单排除 4 demo。
+- **Clang（llvm-mingw，libc++）cxx17 口径**：快照线可用（ctest 7/7 +
   smoke 40/40）；三方 simdjson 需 `<iterator>` 补丁（patches/simdjson/，
   vendor_update --3way 可重放）；cxx26 模块线等 Clang 反射支持后恢复。
   注意运行期 libc++.dll 与编译器同源（PATH 上多工具链混装会加载错版
@@ -301,13 +301,13 @@ compatibility: opencode
    `KWIK_FORCE_SCALE=1` 固定渲染比例；基线随有意视觉变更更新
    `cd build/test && python ../../test/tools/golden.py --update`。Linux CI
    需 wayland 合成器（weston headless）+ lavapipe，基线按固定驱动生成
-3. `cd build/test && python ../../test/tools/smoke.py`——48 示例自动退出 +
-   错误扫描；再跑 `--validation`（Vulkan 验证层）——两模式均须 48/48
+3. `cd build/test && python ../../test/tools/smoke.py`——49 示例自动退出 +
+   错误扫描；再跑 `--validation`（Vulkan 验证层）——两模式均须 49/49
 4. **改过 packages/ 或 scripts/kwik_transpile.py 时加跑**：
    `python scripts/kwik_transpile_selftest.py`（12 样本）+
    `python scripts/kwik_sync17.py`（快照同步）+
    `cmake --build build-cxx17 -j && ctest --test-dir build-cxx17`（cxx17
-   门禁 6/6（含 golden）；smoke 用 `--exclude g3d,docs,video_stream,video_media`）
+   门禁 7/7（含 golden）；smoke 用 `--exclude g3d,docs,video_stream,video_media`）
 5. 视觉相关改动：`cd build/test && ./example.exe <demo>` 目视复验
    （glass/car/animation 等，JS 示例在 test/ui/*.js）
 6. 改过 platform/render 的 Linux 分支时：WSL 下
@@ -344,7 +344,7 @@ compatibility: opencode
 - JS 工厂:    packages/bridge/src/bindings.cpp + packages/bridge/bindings.cppm
              (register_kwikui_module / makeElementHelper / registerG2DElement)
 - 属性解析:   packages/bridge/props_parser.cppm + packages/bridge/src/props_parser.cpp
-- 扩展目录:   packages/ext/video + packages/ext/g3d（可插拔扩展模板）
+- 扩展目录:   packages/ext/（video / g3d / chart / gauge / trend 可插拔扩展模板）
 - G2D 内置桥: packages/element/g2d.cppm + packages/element/src/g2d.cpp（元素）,
              packages/bridge/g2d.cppm + packages/bridge/src/g2d.cpp（registerG2DElement）
 - CMake:      packages/*/CMakeLists.txt（目录即 target：内置与扩展同构，扩展在 packages/ext/）
@@ -467,15 +467,19 @@ compatibility: opencode
 ## Native Source（四通道数据面）
 
 - 宿主数据不镜像进 JS State；`Channel` 只做命令/事件。
-- `rt.series(name, cap)` / `rt.table(name)` / `rt.value(name)` 返回 move-only Writer；
-  任意线程写，`SourceRegistry` 按名字合并 UI 失效。
-- 注册表只暴露 const 读面：`find/findSeries/findTable/findValue/findAs<T>` 均返回
-  `shared_ptr<const T>`；写方法只在 Writer 持有的 Buffer 上（无 friend）。
+- `rt.series(name, cap)` / `rt.timedSeries(name, cap)` / `rt.table(name)` / `rt.value(name)`
+  返回 move-only Writer；任意线程写，`SourceRegistry` 按名字合并 UI 失效。
+- 注册表只暴露 const 读面：`find/findSeries/findTimedSeries/findTable/findValue/findAs<T>`
+  均返回 `shared_ptr<const T>`；写方法只在 Writer 持有的 Buffer 上（无 friend）。
+- `TimedSeriesWriter`：定长环 + ns 时间戳，`append`/`appendBatch`/`clear`；
+  `snapshotRange(t0, t1)` 闭区间；`series_math` 提供 min/max 列降采样与 1/2/5 刻度。
+  实时趋势用 `Trend({ source })`：JS 只下配置，1~2 条 `FillTrianglesCmd`，空闲零帧。
 - `ValueSource` 是任意 `DataValue` 树；`getSourceSnapshot(name)` 返回深拷贝冻结快照。
 - 组件 `source` prop：
   - Table：`TableDataSource` / `TableSource` / ValueSource 根数组（对象行）
   - LazyList：自定义 `LazyListSource` / ValueSource 根数组 + JS `itemBuilder`
   - Chart：`ChartDataSource` / `SeriesSource` / ValueSource 数值数组
+  - Trend：`TimedSeriesSource`（`timeWindow` + `maxColumns` + 相对时间轴）
 - 自定义 C++ 数据：派生 `CustomSource`（`commit()` 后调 `rt.notifySource(name)`），
   需要内置组件时多继承对应 Source 接口；`findAs<T>` 读。
 - HMR：`sources_.clearAttachments()` 保留数据；运行时 teardown 才 `sources_.clear()`。

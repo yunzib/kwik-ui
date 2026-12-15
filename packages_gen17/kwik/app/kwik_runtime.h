@@ -145,6 +145,10 @@ public:
     SeriesWriter series(std::string name, std::size_t capacity = 1024) {
         return sources_.series(name, capacity);
     }
+    /** @brief 取/建带时间戳系列写端（趋势数据面；任意线程写，UI 自动失效） */
+    TimedSeriesWriter timedSeries(std::string name, std::size_t capacity = 4096) {
+        return sources_.timedSeries(name, capacity);
+    }
     /** @brief 取/建表格写端 */
     TableWriter table(std::string name) { return sources_.table(std::move(name)); }
     /** @brief 取/建通用动态值写端 */

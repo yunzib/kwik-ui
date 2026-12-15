@@ -15,6 +15,7 @@
 #include "kwik/element/expansion.h"
 #include "kwik/ext/chart/interface/chart.h"
 #include "kwik/ext/gauge/interface/gauge.h"
+#include "kwik/ext/trend/interface/trend.h"
 #include "kwik/ext/video/interface/video.h"
 
 template <typename P> struct PropsMembers;
@@ -66,6 +67,16 @@ template <> struct PropsMembers<PieProps> {
     }
     template <typename F> static void each2(F &&f, const PieProps &a, const PieProps &b) {
         f("innerRatio", a.innerRatio, b.innerRatio), f("labelRadiusRatio", a.labelRadiusRatio, b.labelRadiusRatio), f("startAngle", a.startAngle, b.startAngle);
+    }
+};
+
+template <> struct PropsMembers<TrendProps> {
+    static constexpr std::size_t count = 15;
+    template <typename F> static void each(F &&f, TrendProps &p) {
+        f("timeWindow", p.timeWindow), f("yMin", p.yMin), f("yMax", p.yMax), f("maxColumns", p.maxColumns), f("lineWidth", p.lineWidth), f("showArea", p.showArea), f("showGrid", p.showGrid), f("showLabels", p.showLabels), f("gridDivisions", p.gridDivisions), f("lineColor", p.lineColor), f("areaColor", p.areaColor), f("gridColor", p.gridColor), f("labelColor", p.labelColor), f("labelFontSize", p.labelFontSize), f("valueFormat", p.valueFormat);
+    }
+    template <typename F> static void each2(F &&f, const TrendProps &a, const TrendProps &b) {
+        f("timeWindow", a.timeWindow, b.timeWindow), f("yMin", a.yMin, b.yMin), f("yMax", a.yMax, b.yMax), f("maxColumns", a.maxColumns, b.maxColumns), f("lineWidth", a.lineWidth, b.lineWidth), f("showArea", a.showArea, b.showArea), f("showGrid", a.showGrid, b.showGrid), f("showLabels", a.showLabels, b.showLabels), f("gridDivisions", a.gridDivisions, b.gridDivisions), f("lineColor", a.lineColor, b.lineColor), f("areaColor", a.areaColor, b.areaColor), f("gridColor", a.gridColor, b.gridColor), f("labelColor", a.labelColor, b.labelColor), f("labelFontSize", a.labelFontSize, b.labelFontSize), f("valueFormat", a.valueFormat, b.valueFormat);
     }
 };
 

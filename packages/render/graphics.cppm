@@ -118,6 +118,10 @@ public:
                      float opacity = 1.0f, float cornerRadius = 0.0f);
     void fillPath(const Path &path, const Color &color);
     void strokePath(const Path &path, const Color &color, float lineWidth);
+    /** @brief 批量折线：points 逻辑坐标，内部三角化为单条 FillTrianglesCmd（不逐段 draw call） */
+    void drawPolyline(const std::vector<Vec2> &points, float lineWidth, const Color &color);
+    /** @brief 批量三角形：调用方提供 Triangle{edgeMask}（逻辑坐标），单条 FillTrianglesCmd */
+    void fillTriangleList(const std::vector<Triangle> &triangles, const Color &color);
     /** @brief 渐变弧带（Sweep 角度渐变：color0 在 a0、color1 在 a1，模拟 SweepGradient） */
     void strokeArc(float cx, float cy, float r, float a0, float a1, float width, const Color &color0,
                    const Color &color1);
@@ -176,6 +180,8 @@ private:
 
     /** @brief 折线 path → AA 三角形顶点（含解析 AA 边高，随当前变换矩阵缩放） */
     std::vector<AAVertex> strokeVerts(const Path &path, float lineWidth);
+    /** @brief Triangle 列表 → AA 顶点（按当前变换矩阵计算边高） */
+    std::vector<AAVertex> trianglesToVerts(const std::vector<Triangle> &triangles) const;
 
     // ── CPU 状态栈（坐标/颜色烘焙仍需要）──
     struct State {

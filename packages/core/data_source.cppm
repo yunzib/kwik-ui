@@ -306,6 +306,278 @@ private:
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Timed Series：带时间戳的定长环 / 区间快照 / Writer
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** @brief 带时间戳的系列快照（timesNs 与 values 等长、非递减） */
+export struct TimedSeriesSnapshot {
+    std::vector<std::int64_t> timesNs;
+    std::vector<float> values;
+    std::uint64_t revision = 0;
+    std::uint64_t firstSequence = 0;    ///< timesNs[0] 的绝对序号（累计写入序号）
+    std::uint64_t totalSamples = 0;     ///< 累计写入数（含已淘汰）
+};
+
+/** @brief 带时间戳的系列只读接口（同时兼容 SeriesSource 的 values-only 快照） */
+export class TimedSeriesSource : public SeriesSource {
+public:
+    virtual TimedSeriesSnapshot snapshotTimed() const = 0;
+    /** @brief 取闭区间 [t0Ns, t1Ns] 内的样本快照 */
+    virtual TimedSeriesSnapshot snapshotRange(std::int64_t t0Ns, std::int64_t t1Ns) const = 0;
+    virtual std::int64_t latestTimeNs() const = 0;
+    virtual std::int64_t oldestTimeNs() const = 0;
+    virtual std::uint64_t totalSamples() const = 0;
+    virtual std::uint64_t firstSequence() const = 0;
+};
+
+/**
+ * @brief 定时系列环形缓冲（定长、丢最旧、时间戳非递减、revision 单调）
+ *
+ * 写侧存储只供 TimedSeriesWriter 使用；注册表只暴露 const TimedSeriesSource。
+ */
+export class TimedSeriesBuffer final : public TimedSeriesSource {
+public:
+    explicit TimedSeriesBuffer(std::size_t capacity) :
+        capacity_(capacity == 0 ? 1 : capacity), samples_(capacity_) {}
+
+    std::uint64_t revision() const override { return revision_.load(std::memory_order_acquire); }
+    std::size_t capacity() const override { return capacity_; }
+
+    std::size_t size() const override {
+        std::lock_guard lock(mutex_);
+        return size_;
+    }
+
+    SeriesSnapshot snapshot() const override {
+        std::lock_guard lock(mutex_);
+        SeriesSnapshot out;
+        out.revision = revision_.load(std::memory_order_relaxed);
+        out.values.reserve(size_);
+        for (std::size_t i = 0; i < size_; ++i) out.values.push_back(samples_[(head_ + i) % capacity_].value);
+        return out;
+    }
+
+    TimedSeriesSnapshot snapshotTimed() const override {
+        std::lock_guard lock(mutex_);
+        return snapshotLocked(0, size_, true);
+    }
+
+    TimedSeriesSnapshot snapshotRange(std::int64_t t0Ns, std::int64_t t1Ns) const override {
+        std::lock_guard lock(mutex_);
+        if (t1Ns < t0Ns || size_ == 0) {
+            TimedSeriesSnapshot out;
+            out.revision = revision_.load(std::memory_order_relaxed);
+            out.totalSamples = totalSamples_;
+            return out;
+        }
+        std::size_t first = size_;
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < size_; ++i) {
+            const std::int64_t t = samples_[(head_ + i) % capacity_].timeNs;
+            if (t < t0Ns) continue;
+            if (t > t1Ns) break;
+            if (first == size_) first = i;
+            ++count;
+        }
+        return snapshotLocked(first == size_ ? 0 : first, count, first != size_);
+    }
+
+    std::int64_t latestTimeNs() const override {
+        std::lock_guard lock(mutex_);
+        if (size_ == 0) return 0;
+        return samples_[(head_ + size_ - 1) % capacity_].timeNs;
+    }
+
+    std::int64_t oldestTimeNs() const override {
+        std::lock_guard lock(mutex_);
+        if (size_ == 0) return 0;
+        return samples_[head_].timeNs;
+    }
+
+    std::uint64_t totalSamples() const override {
+        std::lock_guard lock(mutex_);
+        return totalSamples_;
+    }
+
+    std::uint64_t firstSequence() const override {
+        std::lock_guard lock(mutex_);
+        return totalSamples_ - size_;
+    }
+
+    /** @brief 追加一个样本；非有限值或时间倒退拒绝（不提交） */
+    bool append(std::int64_t tNs, float value) {
+        if (!std::isfinite(value)) return false;
+        std::lock_guard lock(mutex_);
+        if (hasLast_ && tNs < lastTimeNs_) return false;
+        pushLocked(Sample{tNs, value});
+        hasLast_ = true;
+        lastTimeNs_ = tNs;
+        revision_.fetch_add(1, std::memory_order_release);
+        return true;
+    }
+
+    /** @brief 批量追加；整批校验通过才提交（一次 revision） */
+    bool appendMany(const std::int64_t *timesNs, const float *values, std::size_t count) {
+        if (!timesNs || !values || count == 0) return false;
+        std::lock_guard lock(mutex_);
+        bool hasPrev = hasLast_;
+        std::int64_t prev = lastTimeNs_;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(values[i])) return false;
+            if (hasPrev && timesNs[i] < prev) return false;
+            hasPrev = true;
+            prev = timesNs[i];
+        }
+        for (std::size_t i = 0; i < count; ++i) pushLocked(Sample{timesNs[i], values[i]});
+        if (count > 0) {
+            hasLast_ = true;
+            lastTimeNs_ = timesNs[count - 1];
+        }
+        revision_.fetch_add(1, std::memory_order_release);
+        return true;
+    }
+
+    /** @brief 清空并提交（保留容量；累计序号归零） */
+    void clear() {
+        std::lock_guard lock(mutex_);
+        head_ = 0;
+        size_ = 0;
+        totalSamples_ = 0;
+        hasLast_ = false;
+        lastTimeNs_ = 0;
+        revision_.fetch_add(1, std::memory_order_release);
+    }
+
+private:
+    struct Sample {
+        std::int64_t timeNs = 0;
+        float value = 0.0f;
+    };
+
+    void pushLocked(const Sample &sample) {
+        if (size_ < capacity_) {
+            samples_[(head_ + size_) % capacity_] = sample;
+            ++size_;
+        } else {
+            samples_[head_] = sample;
+            head_ = (head_ + 1) % capacity_;
+        }
+        ++totalSamples_;
+    }
+
+    TimedSeriesSnapshot snapshotLocked(std::size_t start, std::size_t count, bool includeFirstSeq) const {
+        TimedSeriesSnapshot out;
+        out.revision = revision_.load(std::memory_order_relaxed);
+        out.totalSamples = totalSamples_;
+        out.timesNs.reserve(count);
+        out.values.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const Sample &sample = samples_[(head_ + start + i) % capacity_];
+            out.timesNs.push_back(sample.timeNs);
+            out.values.push_back(sample.value);
+        }
+        if (includeFirstSeq && count > 0) out.firstSequence = totalSamples_ - size_ + start;
+        return out;
+    }
+
+    mutable std::mutex mutex_;
+    std::size_t capacity_;
+    std::vector<Sample> samples_;
+    std::size_t head_ = 0;
+    std::size_t size_ = 0;
+    std::uint64_t totalSamples_ = 0;
+    bool hasLast_ = false;
+    std::int64_t lastTimeNs_ = 0;
+    std::atomic<std::uint64_t> revision_{0};
+};
+
+/**
+ * @brief 定时系列写端（单写者；move-only）
+ *
+ * 每次提交后经 SourceRegistry 合并通知，UI 线程按 revision/window 取快照。
+ */
+export class TimedSeriesWriter {
+public:
+    TimedSeriesWriter() = default;
+    TimedSeriesWriter(std::shared_ptr<TimedSeriesBuffer> buffer, std::function<void()> notify = {}) :
+        buffer_(std::move(buffer)), notify_(std::move(notify)) {}
+    TimedSeriesWriter(const TimedSeriesWriter &) = delete;
+    TimedSeriesWriter &operator=(const TimedSeriesWriter &) = delete;
+    TimedSeriesWriter(TimedSeriesWriter &&) noexcept = default;
+    TimedSeriesWriter &operator=(TimedSeriesWriter &&) noexcept = default;
+
+    bool valid() const { return buffer_ != nullptr; }
+    std::shared_ptr<const TimedSeriesSource> source() const { return buffer_; }
+
+    /** @brief 按当前 steady_clock 打点追加一个样本 */
+    bool append(double value) { return append(nowNs(), value); }
+
+    /** @brief 追加一个样本（非有限值/时间倒退拒绝，不通知） */
+    bool append(std::int64_t tNs, double value) {
+        if (!buffer_) return false;
+        const float f = static_cast<float>(value);
+        if (!std::isfinite(value) || !std::isfinite(f)) return false;
+        if (!buffer_->append(tNs, f)) return false;
+        if (notify_) notify_();
+        return true;
+    }
+
+    /** @brief 批量追加（等间隔时间戳；一次提交、一次通知） */
+    bool appendBatch(const double *values, std::size_t count, std::int64_t t0Ns, std::int64_t dtNs) {
+        if (!buffer_ || !values || count == 0 || dtNs < 0) return false;
+        std::vector<std::int64_t> times(count);
+        std::vector<float> converted(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(values[i])) return false;
+            converted[i] = static_cast<float>(values[i]);
+            if (!std::isfinite(converted[i])) return false;
+            if (dtNs > 0 && i > 0) {
+                if (i > static_cast<std::size_t>((std::numeric_limits<std::int64_t>::max() - t0Ns) / dtNs))
+                    return false;
+            }
+            times[i] = t0Ns + static_cast<std::int64_t>(i) * dtNs;
+        }
+        if (!buffer_->appendMany(times.data(), converted.data(), count)) return false;
+        if (notify_) notify_();
+        return true;
+    }
+
+    bool appendBatch(const float *values, std::size_t count, std::int64_t t0Ns, std::int64_t dtNs) {
+        if (!buffer_ || !values || count == 0 || dtNs < 0) return false;
+        std::vector<std::int64_t> times(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(values[i])) return false;
+            if (dtNs > 0 && i > 0) {
+                if (i > static_cast<std::size_t>((std::numeric_limits<std::int64_t>::max() - t0Ns) / dtNs))
+                    return false;
+            }
+            times[i] = t0Ns + static_cast<std::int64_t>(i) * dtNs;
+        }
+        if (!buffer_->appendMany(times.data(), values, count)) return false;
+        if (notify_) notify_();
+        return true;
+    }
+
+    /** @brief 清空窗口并提交（保留容量） */
+    bool clear() {
+        if (!buffer_) return false;
+        buffer_->clear();
+        if (notify_) notify_();
+        return true;
+    }
+
+private:
+    static std::int64_t nowNs() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+
+    std::shared_ptr<TimedSeriesBuffer> buffer_;
+    std::function<void()> notify_;
+};
+
+// ═══════════════════════════════════════════════════════════════════════════
 // Table：只读 Source / 写侧 Buffer / Writer
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -592,6 +864,8 @@ public:
 
     /** @brief 取/建系列写端（容量仅创建时生效；同名异类返回无效 Writer） */
     SeriesWriter series(const std::string &name, std::size_t capacity = 1024);
+    /** @brief 取/建带时间戳系列写端（容量仅创建时生效；同名异类返回无效 Writer） */
+    TimedSeriesWriter timedSeries(const std::string &name, std::size_t capacity = 4096);
     /** @brief 取/建表格写端（同名异类返回无效 Writer） */
     TableWriter table(const std::string &name);
     /** @brief 取/建通用值写端（同名异类返回无效 Writer） */
@@ -603,6 +877,7 @@ public:
     /** @brief 只读查找（JS 快照/View 适配；未找到返回空） */
     std::shared_ptr<const DataSource> find(std::string_view name) const;
     std::shared_ptr<const SeriesSource> findSeries(std::string_view name) const;
+    std::shared_ptr<const TimedSeriesSource> findTimedSeries(std::string_view name) const;
     std::shared_ptr<const TableSource> findTable(std::string_view name) const;
     std::shared_ptr<const ValueSource> findValue(std::string_view name) const;
 
@@ -717,6 +992,23 @@ inline SeriesWriter SourceRegistry::series(const std::string &name, std::size_t 
     return SeriesWriter(std::move(buffer), makeNotify(name));
 }
 
+inline TimedSeriesWriter SourceRegistry::timedSeries(const std::string &name, std::size_t capacity) {
+    if (name.empty()) return {};
+    std::shared_ptr<TimedSeriesBuffer> buffer;
+    {
+        std::lock_guard lock(impl_->mutex);
+        auto it = impl_->sources.find(name);
+        if (it != impl_->sources.end()) {
+            buffer = std::dynamic_pointer_cast<TimedSeriesBuffer>(it->second);
+            if (!buffer) return {};    // 同名异类：拒绝
+        } else {
+            buffer = std::make_shared<TimedSeriesBuffer>(capacity);
+            impl_->sources.emplace(name, buffer);
+        }
+    }
+    return TimedSeriesWriter(std::move(buffer), makeNotify(name));
+}
+
 inline TableWriter SourceRegistry::table(const std::string &name) {
     if (name.empty()) return {};
     std::shared_ptr<TableBuffer> buffer;
@@ -768,6 +1060,10 @@ inline std::shared_ptr<const DataSource> SourceRegistry::find(std::string_view n
 
 inline std::shared_ptr<const SeriesSource> SourceRegistry::findSeries(std::string_view name) const {
     return std::dynamic_pointer_cast<const SeriesSource>(find(name));
+}
+
+inline std::shared_ptr<const TimedSeriesSource> SourceRegistry::findTimedSeries(std::string_view name) const {
+    return std::dynamic_pointer_cast<const TimedSeriesSource>(find(name));
 }
 
 inline std::shared_ptr<const TableSource> SourceRegistry::findTable(std::string_view name) const {

@@ -77,6 +77,9 @@ if(KWIK_BUILD_EXAMPLES)
     if(TARGET kwik_ext_gauge)
         target_compile_definitions(example PRIVATE KWIK_HAVE_GAUGE)
     endif()
+    if(TARGET kwik_ext_trend)
+        target_compile_definitions(example PRIVATE KWIK_HAVE_TREND)
+    endif()
 
     # kwik_unit_tests — 纯逻辑单测（不依赖窗口/GPU）：Rect / PropMeta 一致性 / DisplayList / 事件代理对重组
     # enable_testing() 在顶层 CMakeLists（ctest 只发现顶层注册的用例）
@@ -105,6 +108,11 @@ if(KWIK_BUILD_EXAMPLES)
     target_link_libraries(sector_fill_probe PRIVATE kwik_core)
     add_test(NAME sector_fill_probe COMMAND sector_fill_probe)
 
+    # series_probe — TimedSeriesBuffer/Writer + min/max 降采样/刻度纯逻辑探针
+    add_executable(series_probe unit/series_probe.cpp)
+    target_link_libraries(series_probe PRIVATE kwik_core)
+    add_test(NAME series_probe COMMAND series_probe)
+
     # kwik_js_tests — T0-00 headless JS 桥接行为锁：QuickJSContext 脱窗实例化 +
     # 临时模块文件 evalFile，不需要窗口/根 View。bridge/engine 的依赖为
     # PRIVATE 链接不下发，测试目标需显式补齐（模块 BMI 传递可达性）。
@@ -129,6 +137,10 @@ if(KWIK_BUILD_EXAMPLES)
     if(TARGET kwik_ext_gauge)
         target_link_libraries(kwik_js_tests PRIVATE kwik_ext_gauge)
         target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_GAUGE)
+    endif()
+    if(TARGET kwik_ext_trend)
+        target_link_libraries(kwik_js_tests PRIVATE kwik_ext_trend kwik_render)
+        target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_TREND)
     endif()
     # js_tests 以仓库根为工作目录：字体目录按 "resources/fonts" 相对路径加载，
     # ctest 默认工作目录是 build/test（无该资源），从源根跑才与手工验证一致

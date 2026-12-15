@@ -275,7 +275,7 @@ MinSizeRel; `CMAKE_BUILD_TYPE` is FORCE-bound to it).
 ```
 cmake -B build-cxx17 -G Ninja -DKWIK_BUILD_STD=cxx17   # consumes the packages_gen17/ snapshot
 cmake --build build-cxx17 -j
-ctest --test-dir build-cxx17                            # 6/6 (incl. golden; same gate as cxx26)
+ctest --test-dir build-cxx17                            # 7/7 (incl. golden; same gate as cxx26)
 ```
 Configure-time snapshot freshness check runs by default (drift → FATAL with a hint
 to run `python scripts/kwik_sync17.py`); consumer projects may set
@@ -376,7 +376,7 @@ stopping Weston, deployment, display and input adaptation are covered in
 # Smoke tests (run from the build/test directory): runs each example for N frames,
 # auto-exits, and scans the output for errors
 cd build/test
-python ../../test/tools/smoke.py                    # all 48 examples, 40 frames each by default
+python ../../test/tools/smoke.py                    # all 49 examples, 40 frames each by default
 python ../../test/tools/smoke.py glass layer car    # only the named examples
 python ../../test/tools/smoke.py --frames 400       # longer runs (stress-tests animation paths)
 python ../../test/tools/smoke.py --validation       # enable Vulkan validation layers to catch spec violations
