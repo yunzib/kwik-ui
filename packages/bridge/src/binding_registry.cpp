@@ -206,7 +206,18 @@ static bool tryStartTransition(View *view, const std::string &name, const TypedP
     desc.to       = to;
     desc.duration = view->props.transitionDuration;
     desc.easing   = {};                          // 默认 Ease（平滑减速）
-    static_cast<AnimationEngine *>(root->treeService(View::kSvcAnimEngine))->start(desc.viewId, desc, root);
+    auto *engine = static_cast<AnimationEngine *>(root->treeService(View::kSvcAnimEngine));
+    if (!engine) return false;                   // headless/未接线树：退回直写
+    engine->start(desc.viewId, desc, root);
+    return true;
+}
+
+bool applyViewPropUpdate(View *view, const std::string &propName, const TypedProp &value) {
+    if (!view) return false;
+    // 隐式 transition 路径与 ref 增量同源：满足条件时由动画引擎逐帧写入
+    if (tryStartTransition(view, propName, value)) return true;
+    if (!view->setPropertyTyped(propName.c_str(), value)) return false;
+    view->markDirty();
     return true;
 }
 
@@ -264,5 +275,117 @@ bool BindingRegistry::hasBinding(View *view, std::string_view propName) const {
         if (entry.second.view == view && entry.second.propName == propName) return true;
     }
     return false;
+}
+
+bool BindingRegistry::hasKeyBinding(void *statePtr, const std::string &key) const {
+    auto range = bindings_.equal_range(BindingKey{statePtr, key});
+    return range.first != range.second;
+}
+
+namespace {
+// HostState 标量直转 TypedProp（只覆盖与 JS 语义无歧义的组合；其余回退 JS 路径）
+bool scalarToTyped(int kind, double number, bool boolean, const std::string &text, PropType type,
+                   TypedProp &out) {
+    switch (type) {
+    case PropType::Bool:
+        if (kind == 0) out = (number != 0.0 && !std::isnan(number));
+        else if (kind == 1) out = boolean;
+        else out = !text.empty();
+        return true;
+    case PropType::Int:
+        if (kind == 0) {
+            if (!std::isfinite(number)) return false;
+            double t = std::trunc(number);
+            if (t < -2147483648.0 || t > 2147483647.0) return false;
+            out = static_cast<std::int64_t>(static_cast<std::int32_t>(t));
+        } else if (kind == 1) {
+            out = static_cast<std::int64_t>(boolean ? 1 : 0);
+        } else {
+            return false;
+        }
+        return true;
+    case PropType::Float:
+        if (kind == 0) {
+            if (!std::isfinite(number)) return false;
+            out = number;
+        } else if (kind == 1) {
+            out = boolean ? 1.0 : 0.0;
+        } else {
+            return false;
+        }
+        return true;
+    case PropType::String:
+        if (kind == 2) out = text;
+        else if (kind == 1) out = std::string(boolean ? "true" : "false");
+        else return false;
+        return true;
+    case PropType::Color:
+        if (kind == 2) out = parseColor(text);
+        else return false;
+        return true;
+    default:
+        return false;
+    }
+}
+}    // namespace
+
+NativeNotifyResult BindingRegistry::notifyNativeScalar(void *statePtr, const char *key, int kind, double number,
+                                                      bool boolean, const std::string &text) {
+    if (!statePtr || !key) return NativeNotifyResult::None;
+    BindingKey bk{statePtr, key};
+    auto range = bindings_.equal_range(bk);
+    if (range.first == range.second) return NativeNotifyResult::None;
+
+    struct PendingUpdate {
+        View *view;
+        const std::string *propName;
+        TypedProp value;
+    };
+    std::vector<PendingUpdate> pending;
+    bool allDataOnly = true;
+    for (auto it = range.first; it != range.second; ++it) {
+        View *view = it->second.view;
+        const std::string &propName = it->second.propName;
+        PropEntry *entry = view ? view->propMeta.find(propName) : nullptr;
+        if (!entry) return NativeNotifyResult::Fallback;
+        TypedProp typed;
+        if (!scalarToTyped(kind, number, boolean, text, entry->typeHint, typed))
+            return NativeNotifyResult::Fallback;
+        if (!it->second.dataOnly) allDataOnly = false;
+        pending.push_back({view, &propName, std::move(typed)});
+    }
+    for (auto &p : pending) {
+        if (!tryStartTransition(p.view, *p.propName, p.value)) {
+            p.view->setPropertyTyped(p.propName->c_str(), p.value);
+            p.view->markDirty();
+        }
+    }
+    lastNotifyDataOnly_ = !pending.empty() && allDataOnly;
+    return NativeNotifyResult::Handled;
+}
+
+NativeNotifyResult BindingRegistry::notifyNativeNumber(void *statePtr, const char *key, double value) {
+    return notifyNativeScalar(statePtr, key, 0, value, false, std::string{});
+}
+
+NativeNotifyResult BindingRegistry::notifyNativeBool(void *statePtr, const char *key, bool value) {
+    return notifyNativeScalar(statePtr, key, 1, 0.0, value, std::string{});
+}
+
+NativeNotifyResult BindingRegistry::notifyNativeString(void *statePtr, const char *key, const std::string &value) {
+    return notifyNativeScalar(statePtr, key, 2, 0.0, false, value);
+}
+
+NativeNotifyResult notifyNativeStateNumber(void *statePtr, const char *key, double value) {
+    return s_activeRegistry ? s_activeRegistry->notifyNativeNumber(statePtr, key, value) : NativeNotifyResult::None;
+}
+
+NativeNotifyResult notifyNativeStateBool(void *statePtr, const char *key, bool value) {
+    return s_activeRegistry ? s_activeRegistry->notifyNativeBool(statePtr, key, value) : NativeNotifyResult::None;
+}
+
+NativeNotifyResult notifyNativeStateString(void *statePtr, const char *key, const std::string &value) {
+    return s_activeRegistry ? s_activeRegistry->notifyNativeString(statePtr, key, value)
+                            : NativeNotifyResult::None;
 }
 

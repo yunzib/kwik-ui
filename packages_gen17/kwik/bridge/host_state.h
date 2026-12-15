@@ -3,9 +3,10 @@
 // ============================================================================
 // host_state.cppm — HostState 注册表（JS State ↔ 宿主 C++ 写句柄）
 //
-// JS 侧 state.expose(name) 把 State 注册到此表；
+// JS 侧 new HostState(name, initial) 把 State 注册到此表；
 // 宿主通过 KwikRuntime::state(name) 拿到 StateHandle，直接写顶层标量。
-// 写入走 StateData->data + BindingRegistry::notify，不经过 JS handler/Channel。
+// 写入走原生标量 shadow + BindingRegistry/expr 通知，不经过 JS handler/Channel；
+// JS 读取 shadow key 时物化回 backing data。
 //
 // 线程契约：本表只在 UI 线程访问；跨线程写入由 StateHandle marshal。
 // ============================================================================

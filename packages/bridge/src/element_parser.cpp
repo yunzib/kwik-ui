@@ -199,6 +199,9 @@ void applyBindings(View *view, const JSValueRef &pv) {
             }
         }
     });
+
+    // 属性级 expr(fn) 绑定：解析隐藏 __expr_<prop>Fn，创建/更新反应槽位
+    exprReconcilePropBindings(view, ctx, pv.raw());
 }
 
 /**
@@ -771,6 +774,357 @@ static std::string_view canonicalTypeName(std::string_view jsType) {
     return to_string(elementTypeFromString(jsType));
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// children expr(fn) 槽位 — 单槽位局部 reconcile
+//
+// parent->children 扁平持有所有子 View（静态兄弟 + 各槽位产生子节点），
+// ChildState 保存 plan（静态子 View 指针 / 槽位下标）与每个槽位的
+// childPtrs + ReactiveSlot。槽位失效时仅取出该槽位旧子节点做 id 优先/
+// 位置+类型匹配 reconcile，再按 plan 顺序回填 parent->children；静态兄弟
+// 的 View* 指针保持不变，父级只局部 markDirty/requestLayout。
+// ═══════════════════════════════════════════════════════════════════════════
+namespace {
+
+// 卸载通知: 后序遍历（子先于父，镜像 React cleanup 顺序），必须在 unbind 之后、
+// unique_ptr 析构之前调用——此时 View 与 JS ctx 均存活。
+// HMR 整树重建不走此路径（JS 侧清理依赖 ctx 销毁自动回收）。
+void notifyUnmountRecursive(View *v) {
+    if (!v) return;
+    for (auto &c : v->children) notifyUnmountRecursive(c.get());
+    if (v->isMounted() && v->handlers.onUnmount) v->handlers.onUnmount();
+}
+
+struct SuppressExprTrackGuard {
+    SuppressExprTrackGuard() { exprPushSuppressTracking(); }
+    ~SuppressExprTrackGuard() { exprPopSuppressTracking(); }
+};
+
+bool readExprMarker(JSContext *ctx, JSValueConst v, JSValue &fnOut) {
+    fnOut = JS_UNDEFINED;
+    if (!ctx || !js_value_is_array(ctx, v)) return false;
+    JSValue tag = JS_GetPropertyUint32(ctx, v, 0);
+    bool isExpr = false;
+    if (JS_IsString(tag)) {
+        const char *s = JS_ToCString(ctx, tag);
+        if (s) {
+            isExpr = std::string_view(s) == "__kwik_expr__";
+            JS_FreeCString(ctx, s);
+        }
+    }
+    JS_FreeValue(ctx, tag);
+    if (!isExpr) return false;
+    JSValue fn = JS_GetPropertyUint32(ctx, v, 1);
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        return false;
+    }
+    fnOut = fn;
+    return true;
+}
+
+void extractExprChildDescriptorsRec(JSContext *ctx, JSValueConst v, std::vector<JSValueRef> &out, int depth) {
+    if (depth > 16) {
+        Log::warn("expr(children): 返回值嵌套数组过深，已截断");
+        return;
+    }
+    if (JS_IsNull(v) || JS_IsUndefined(v) || JS_IsBool(v)) return;    // null/false/true 无子节点
+    if (js_value_is_array(ctx, v)) {
+        JSValue lenVal = JS_GetPropertyStr(ctx, v, "length");
+        int len = 0;
+        if (!JS_IsException(lenVal)) JS_ToInt32(ctx, &len, lenVal);
+        JS_FreeValue(ctx, lenVal);
+        for (int i = 0; i < len; ++i) {
+            JSValue elem = JS_GetPropertyUint32(ctx, v, static_cast<std::uint32_t>(i));
+            if (JS_IsException(elem)) {
+                JS_FreeValue(ctx, elem);
+                break;
+            }
+            extractExprChildDescriptorsRec(ctx, elem, out, depth + 1);
+            JS_FreeValue(ctx, elem);
+        }
+        return;
+    }
+    if (!JS_IsObject(v)) return;
+    out.emplace_back(ctx, JS_DupValue(ctx, v));
+}
+
+std::vector<JSValueRef> collectExprChildDescriptors(JSContext *ctx, JSValueConst result) {
+    std::vector<JSValueRef> out;
+    SuppressExprTrackGuard guard;    // 读结果对象/代理数组不产生额外依赖
+    extractExprChildDescriptorsRec(ctx, result, out, 0);
+    return out;
+}
+
+struct ScopedReconcileResult {
+    std::vector<std::unique_ptr<View>> children;
+    std::vector<View *> freshRoots;    // 新建/类型切换的子树根（挂接后补主题解析/挂载通知）
+    bool structural = false;
+};
+
+ScopedReconcileResult reconcileScopedChildren(View *parent, const std::vector<JSValueRef> &descs,
+                                              std::vector<std::unique_ptr<View>> oldChildren,
+                                              std::size_t &unclaimedOut) {
+    ScopedReconcileResult res;
+    unclaimedOut = 0;
+    const std::size_t oldN = oldChildren.size();
+    std::vector<View *> oldOrder;
+    oldOrder.reserve(oldN);
+    std::unordered_map<std::string, std::size_t> oldById;
+    for (std::size_t i = 0; i < oldN; ++i) {
+        if (!oldChildren[i]) continue;
+        oldOrder.push_back(oldChildren[i].get());
+        if (!oldChildren[i]->props.id.empty()) oldById[oldChildren[i]->props.id] = i;
+    }
+
+    std::vector<bool> claimed(oldN, false);
+    std::size_t posCursor = 0;
+    bool anyFresh = false;
+
+    for (const auto &jsChild : descs) {
+        if (!jsChild.isObject() || jsChild.isNull()) continue;
+        auto typeVal = jsChild.getProperty("type");
+        std::string jsType = typeVal.toString();
+        if (typeVal.isNull() || typeVal.isUndefined()
+            || (jsType.empty() && typeVal.isBool() && !typeVal.toBool())) {
+            continue;
+        }
+        auto jsProps = jsChild.getProperty("props");
+        std::string jsId;
+        if (jsProps.isObject() && jsProps.hasProperty("id")) jsId = jsProps.getProperty("id").toString();
+
+        std::size_t matchIdx = std::numeric_limits<std::size_t>::max();
+        if (!jsId.empty()) {
+            auto it = oldById.find(jsId);
+            if (it != oldById.end() && !claimed[it->second]) {
+                std::string_view oldType = to_string(oldChildren[it->second]->type());
+                std::string_view newType = canonicalTypeName(jsType);
+                if (oldType == newType) matchIdx = it->second;
+            }
+        }
+        if (matchIdx == std::numeric_limits<std::size_t>::max()) {
+            std::string_view newType = canonicalTypeName(jsType);
+            for (; posCursor < oldN; ++posCursor) {
+                if (claimed[posCursor] || !oldChildren[posCursor]) continue;
+                std::string_view oldType = to_string(oldChildren[posCursor]->type());
+                if (oldType == newType) {
+                    matchIdx = posCursor;
+                    ++posCursor;
+                    break;
+                }
+            }
+        }
+
+        if (matchIdx != std::numeric_limits<std::size_t>::max()) {
+            claimed[matchIdx] = true;
+            View *oldPtr = oldChildren[matchIdx].get();
+            auto node = ElementParser::reconcileChildNode(jsChild, std::move(oldChildren[matchIdx]));
+            if (!node) continue;
+            bool fresh = node.get() != oldPtr;
+            if (fresh) {
+                res.freshRoots.push_back(node.get());
+                anyFresh = true;
+            }
+            res.children.push_back(std::move(node));
+        } else {
+            auto node = ElementParser::parseNode(jsChild);
+            if (!node) continue;
+            res.freshRoots.push_back(node.get());
+            anyFresh = true;
+            res.children.push_back(std::move(node));
+        }
+    }
+
+    auto *reg = getRegisteredRegistry();
+    for (std::size_t i = 0; i < oldN; ++i) {
+        if (!claimed[i] && oldChildren[i]) {
+            ++unclaimedOut;
+            if (reg) reg->unbindSubtree(oldChildren[i].get());
+            notifyUnmountRecursive(oldChildren[i].get());
+        }
+    }
+
+    bool orderChanged = false;
+    if (res.children.size() == oldOrder.size()) {
+        for (std::size_t i = 0; i < oldOrder.size(); ++i) {
+            if (res.children[i].get() != oldOrder[i]) {
+                orderChanged = true;
+                break;
+            }
+        }
+    }
+    res.structural = (res.children.size() != oldN) || unclaimedOut > 0 || anyFresh || orderChanged;
+    (void)parent;
+    return res;
+}
+
+// 槽位对象：单个 expr(fn) children 槽位（View* 所有权在 parent->children）
+class ChildSlot final : public ReactiveSlot {
+public:
+    ChildSlot(View *parent, JSContext *ctx, JSValueConst fn) : ReactiveSlot(ctx, fn), parent_(parent) {}
+
+    /** @brief 初始求值（parse/完整 reconcile 期捕获依赖并返回描述符值） */
+    JSValue evaluateInitial(bool &ok) { return evalTracked(ok); }
+
+    void evaluateSlot() override;
+
+    View *parent_ = nullptr;
+    std::vector<View *> childPtrs;    // 本槽位当前产出子 View（归属 parent->children）
+};
+
+struct ChildState {
+    struct Entry {
+        bool isSlot = false;
+        int slotIndex = -1;
+        View *view = nullptr;    // 静态子节点（实际 View 归属 parent->children）
+    };
+    std::vector<std::unique_ptr<ChildSlot>> slots;
+    std::vector<Entry> plan;
+};
+
+void rebuildParentChildrenFromPlan(View *parent, ChildState *state,
+                                   std::unordered_map<View *, std::unique_ptr<View>> &pool) {
+    parent->children.clear();
+    auto append = [&](View *raw) {
+        if (!raw) return;
+        auto it = pool.find(raw);
+        if (it == pool.end()) {
+            Log::warn("children expr 槽位重建：计划中的子节点缺失");
+            return;
+        }
+        parent->addChild(std::move(it->second));
+        pool.erase(it);
+    };
+    if (state) {
+        for (const auto &entry : state->plan) {
+            if (!entry.isSlot) {
+                append(entry.view);
+            } else if (entry.slotIndex >= 0
+                       && static_cast<std::size_t>(entry.slotIndex) < state->slots.size()) {
+                auto *slot = state->slots[entry.slotIndex].get();
+                if (!slot) continue;
+                for (View *raw : slot->childPtrs) append(raw);
+            }
+        }
+    }
+    if (!pool.empty()) {
+        auto *reg = getRegisteredRegistry();
+        for (auto &[raw, up] : pool) {
+            if (!up) continue;
+            if (reg) reg->unbindSubtree(up.get());
+            notifyUnmountRecursive(up.get());
+        }
+        pool.clear();
+    }
+}
+
+void reconcileChildSlotResult(ChildSlot &slot, JSValueConst result) {
+    View *parent = slot.parent_;
+    if (!parent) return;
+    auto state = std::static_pointer_cast<ChildState>(parent->childExprState());
+    if (!state) return;
+
+    std::unordered_map<View *, std::unique_ptr<View>> pool;
+    for (auto &up : parent->children) {
+        if (up) pool.emplace(up.get(), std::move(up));
+    }
+    parent->children.clear();
+
+    std::vector<std::unique_ptr<View>> oldChildren;
+    for (View *raw : slot.childPtrs) {
+        auto it = pool.find(raw);
+        if (it != pool.end()) {
+            oldChildren.push_back(std::move(it->second));
+            pool.erase(it);
+        }
+    }
+
+    auto descs = collectExprChildDescriptors(slot.context(), result);
+    std::size_t unclaimed = 0;
+    auto rec = reconcileScopedChildren(parent, descs, std::move(oldChildren), unclaimed);
+
+    slot.childPtrs.clear();
+    for (auto &up : rec.children) {
+        View *raw = up.get();
+        slot.childPtrs.push_back(raw);
+        pool.emplace(raw, std::move(up));
+    }
+    rebuildParentChildrenFromPlan(parent, state.get(), pool);
+
+    // 新建子树已挂到父链：补主题解析（父链完整）+ 挂载通知
+    for (View *fresh : rec.freshRoots) {
+        if (!fresh) continue;
+        resolveThemeTree(fresh);
+        ElementParser::firePendingMounts(fresh);
+    }
+    if (rec.structural) {
+        parent->markDirty();
+        parent->requestLayout();
+        exprMarkStructuralChange();
+    }
+}
+
+void ChildSlot::evaluateSlot() {
+    bool ok = false;
+    JSValue result = evalTracked(ok);
+    if (!ok) {
+        js_log_pending_exception(ctx_, "expr(children)");
+        JS_FreeValue(ctx_, result);
+        return;
+    }
+    reconcileChildSlotResult(*this, result);
+    JS_FreeValue(ctx_, result);
+}
+
+}    // namespace
+
+static void parseChildrenWithSlots(View *parent, const JSValueRef &childrenVal) {
+    if (!parent || !childrenVal.isArray()) return;
+    JSContext *ctx = childrenVal.context();
+    std::shared_ptr<ChildState> state;
+    std::vector<ChildState::Entry> plan;
+    int len = childrenVal.getArrayLength();
+    for (int i = 0; i < len; ++i) {
+        auto childVal = childrenVal.getArrayElement(i);
+        JSValue fn = JS_UNDEFINED;
+        if (readExprMarker(ctx, childVal.raw(), fn)) {
+            if (!state) state = std::make_shared<ChildState>();
+            auto slot = std::make_unique<ChildSlot>(parent, ctx, fn);
+            JS_FreeValue(ctx, fn);
+
+            bool ok = false;
+            JSValue result = slot->evaluateInitial(ok);
+            if (!ok) {
+                js_log_pending_exception(ctx, "expr(children)");
+                JS_FreeValue(ctx, result);
+            } else {
+                auto descs = collectExprChildDescriptors(ctx, result);
+                JS_FreeValue(ctx, result);
+                for (const auto &desc : descs) {
+                    auto v = ElementParser::parseNode(desc);
+                    if (v) {
+                        slot->childPtrs.push_back(v.get());
+                        parent->addChild(std::move(v));
+                    }
+                }
+            }
+            int slotIdx = static_cast<int>(state->slots.size());
+            state->slots.push_back(std::move(slot));
+            plan.push_back(ChildState::Entry{true, slotIdx, nullptr});
+        } else {
+            auto child = ElementParser::parseNode(childVal);
+            if (child) {
+                View *raw = child.get();
+                parent->addChild(std::move(child));
+                plan.push_back(ChildState::Entry{false, -1, raw});
+            }
+        }
+    }
+    if (state) {
+        state->plan = std::move(plan);
+        parent->setChildExprState(state);
+    }
+}
+
 // ============================================================================
 // 私有 - parseNode(const JSValueRef& jsVal)
 //
@@ -856,15 +1210,9 @@ std::unique_ptr<View> ElementParser::parseNodeImpl(const JSValueRef &jsVal) {
     // ── 提取 @ token ──
     extractThemeTokens(element.get(), propsVal);
 
-    // ── 4. 递归解析子节点 ────────────────────────────────────────────
+    // ── 4. 递归解析子节点（支持 children 数组中的 expr(fn) 槽位）────────
     auto childrenVal = jsVal.getProperty("children");
-    if (childrenVal.isArray()) {
-        int len = childrenVal.getArrayLength();
-        for (int i = 0; i < len; ++i) {
-            auto child = parseNode(childrenVal.getArrayElement(i));
-            if (child) { element->addChild(std::move(child)); }
-        }
-    }
+    if (element && childrenVal.isArray()) { parseChildrenWithSlots(element.get(), childrenVal); }
     // ── 5. 提取事件处理器 (JS 回调 → std::function 适配)
     //    扩展组件走 spec.attachHandlers (如 Video 自定义事件), 否则内置 attachJsHandlers ──
     if (element && propsVal.isObject()) {
@@ -909,17 +1257,6 @@ void ElementParser::rebindHandlers(View *view, const JSValueRef &propsVal) {
  * ③ 剩余未被认领的旧节点 → 解绑 BindingRegistry → 析构
  */
 // ── 生命周期通知 (onMount / onUnmount) ──────────────────────────────────────
-namespace {
-// 卸载通知: 后序遍历（子先于父，镜像 React cleanup 顺序），必须在 unbind 之后、
-// unique_ptr 析构之前调用——此时 View 与 JS ctx 均存活。
-// HMR 整树重建不走此路径（JS 侧清理依赖 ctx 销毁自动回收）。
-void notifyUnmountRecursive(View *v) {
-    if (!v) return;
-    for (auto &c : v->children) notifyUnmountRecursive(c.get());
-    if (v->isMounted() && v->handlers.onUnmount) v->handlers.onUnmount();
-}
-}    // namespace
-
 // 挂载通知: 前序遍历（父先于子，父 onMount 内可安全访问子树），仅对新建节点
 // (consumePendingMount 命中) 触发；由 KwikRuntime 在树构建完成后调用
 void ElementParser::firePendingMounts(View *root) {
@@ -928,113 +1265,245 @@ void ElementParser::firePendingMounts(View *root) {
     for (auto &c : root->children) firePendingMounts(c.get());
 }
 
+std::unique_ptr<View> ElementParser::reconcileChildNode(const JSValueRef &jsChild, std::unique_ptr<View> oldView) {
+    return reconcileNode(jsChild, std::move(oldView));
+}
+
 void ElementParser::reconcileChildren(View *parent, const JSValueRef &childrenVal,
                                       std::vector<std::unique_ptr<View>> &oldChildren) {
     if (!childrenVal.isArray()) return;
+    JSContext *ctx = childrenVal.context();
+    const std::size_t oldN = oldChildren.size();
+    std::vector<View *> oldOrder;
+    oldOrder.reserve(oldN);
+    for (auto &up : oldChildren) oldOrder.push_back(up.get());
 
-    std::size_t oldN = oldChildren.size();
+    auto oldState = std::static_pointer_cast<ChildState>(parent->childExprState());
 
-    // ── ① 建 id→索引 映射 ──
-    std::unordered_map<std::string, std::size_t> oldById;
-    for (std::size_t i = 0; i < oldN; ++i) {
-        if (!oldChildren[i]->props.id.empty()) oldById[oldChildren[i]->props.id] = i;
+    // ── 拆分旧子节点：静态列表 + 各 expr 槽位旧子节点列表 ──
+    std::vector<std::unique_ptr<View>> oldStaticChildren;
+    std::vector<std::vector<std::unique_ptr<View>>> oldSlotChildren(oldState ? oldState->slots.size() : 0);
+    if (oldState) {
+        std::unordered_map<View *, std::unique_ptr<View>> pool;
+        for (auto &up : oldChildren) {
+            if (up) pool.emplace(up.get(), std::move(up));
+        }
+        oldChildren.clear();
+        for (const auto &entry : oldState->plan) {
+            if (!entry.isSlot) {
+                auto it = pool.find(entry.view);
+                if (it != pool.end()) {
+                    oldStaticChildren.push_back(std::move(it->second));
+                    pool.erase(it);
+                }
+            } else if (entry.slotIndex >= 0
+                       && static_cast<std::size_t>(entry.slotIndex) < oldSlotChildren.size()) {
+                auto *slot = oldState->slots[entry.slotIndex].get();
+                if (!slot) continue;
+                auto &vec = oldSlotChildren[entry.slotIndex];
+                for (View *raw : slot->childPtrs) {
+                    auto it = pool.find(raw);
+                    if (it != pool.end()) {
+                        vec.push_back(std::move(it->second));
+                        pool.erase(it);
+                    }
+                }
+            }
+        }
+        // 计划外遗留旧节点并回静态列表（保守：正常参与匹配/清理）
+        for (auto &[raw, up] : pool) {
+            if (up) oldStaticChildren.push_back(std::move(up));
+        }
+        pool.clear();
+    } else {
+        // 无槽位旧状态：保持原顺序（位置匹配依赖顺序）
+        oldStaticChildren = std::move(oldChildren);
+        oldChildren.clear();
     }
 
-    // ── ② 逐个新节点匹配 ──
-    std::vector<bool> claimed(oldN, false);
+    auto newState = std::make_shared<ChildState>();
+    std::vector<ChildState::Entry> newPlan;
     std::vector<std::unique_ptr<View>> newChildren;
-    std::vector<bool> freshChild;    // 27：与 newChildren 平行——true=新建子树（含类型切换），挂接后需补主题解析
+    std::vector<View *> freshRoots;
+    bool anyFresh = false;
+    bool oldSlotRemoved = false;
+    std::size_t unclaimed = 0;
+
+    // ── 静态旧子节点匹配状态（id 优先 → 位置+类型）──
+    const std::size_t staticOldN = oldStaticChildren.size();
+    std::unordered_map<std::string, std::size_t> staticById;
+    for (std::size_t i = 0; i < staticOldN; ++i) {
+        if (oldStaticChildren[i] && !oldStaticChildren[i]->props.id.empty()) {
+            staticById[oldStaticChildren[i]->props.id] = i;
+        }
+    }
+    std::vector<bool> staticClaimed(staticOldN, false);
+    std::size_t staticPosCursor = 0;
+
+    std::vector<bool> oldSlotUsed(oldState ? oldState->slots.size() : 0, false);
+    std::size_t slotOrdinal = 0;
     int newLen = childrenVal.getArrayLength();
-    std::size_t posCursor = 0;    // 位置匹配游标（遍历 oldN，跳过已被 id 认领的）
+
+    auto *reg = getRegisteredRegistry();
 
     for (int i = 0; i < newLen; ++i) {
         auto jsChild = childrenVal.getArrayElement(i);
-        std::string jsType = jsChild.getProperty("type").toString();
+        JSValue fn = JS_UNDEFINED;
+        if (readExprMarker(ctx, jsChild.raw(), fn)) {
+            const std::size_t oldOrdinal = slotOrdinal++;
+            std::unique_ptr<ChildSlot> oldSlot;
+            std::vector<std::unique_ptr<View>> oldSlotViews;
+            if (oldState && oldOrdinal < oldState->slots.size()) {
+                oldSlot = std::move(oldState->slots[oldOrdinal]);
+                oldSlotUsed[oldOrdinal] = true;
+                if (oldOrdinal < oldSlotChildren.size()) oldSlotViews = std::move(oldSlotChildren[oldOrdinal]);
+            }
+
+            auto slot = std::make_unique<ChildSlot>(parent, ctx, fn);
+            JS_FreeValue(ctx, fn);
+
+            bool ok = false;
+            JSValue result = slot->evaluateInitial(ok);
+            if (!ok) {
+                js_log_pending_exception(ctx, "expr(children)");
+                JS_FreeValue(ctx, result);
+                // 求值异常保留旧值：有旧槽位则沿用旧槽位/旧子节点
+                if (oldSlot) {
+                    for (auto &up : oldSlotViews) {
+                        if (up) newChildren.push_back(std::move(up));
+                    }
+                    slot = std::move(oldSlot);
+                }
+            } else {
+                auto descs = collectExprChildDescriptors(ctx, result);
+                JS_FreeValue(ctx, result);
+                std::size_t slotUnclaimed = 0;
+                auto rec = reconcileScopedChildren(parent, descs, std::move(oldSlotViews), slotUnclaimed);
+                unclaimed += slotUnclaimed;
+                slot->childPtrs.clear();
+                for (auto &up : rec.children) {
+                    if (!up) continue;
+                    slot->childPtrs.push_back(up.get());
+                    newChildren.push_back(std::move(up));
+                }
+                for (View *fresh : rec.freshRoots) {
+                    if (fresh) freshRoots.push_back(fresh);
+                }
+                if (!rec.freshRoots.empty()) anyFresh = true;
+            }
+
+            int slotIdx = static_cast<int>(newState->slots.size());
+            newState->slots.push_back(std::move(slot));
+            newPlan.push_back(ChildState::Entry{true, slotIdx, nullptr});
+            continue;
+        }
+
+        // 条件渲染 null/false/undefined 跳过（与 parseNode 一致）
+        if (jsChild.isNull() || jsChild.isUndefined()) continue;
+        auto typeVal = jsChild.getProperty("type");
+        std::string jsType = typeVal.toString();
+        if (typeVal.isNull() || typeVal.isUndefined()
+            || (jsType.empty() && typeVal.isBool() && !typeVal.toBool())) {
+            continue;
+        }
         auto jsProps = jsChild.getProperty("props");
         std::string jsId;
-
-        // 尝试读 id
         if (jsProps.isObject() && jsProps.hasProperty("id")) jsId = jsProps.getProperty("id").toString();
 
         std::size_t matchIdx = std::numeric_limits<std::size_t>::max();
-
-        // ── id 优先匹配 ──
         if (!jsId.empty()) {
-            auto it = oldById.find(jsId);
-            if (it != oldById.end() && !claimed[it->second]) {
-                std::string_view oldType = to_string(oldChildren[it->second]->type());
+            auto it = staticById.find(jsId);
+            if (it != staticById.end() && !staticClaimed[it->second]) {
+                std::string_view oldType = to_string(oldStaticChildren[it->second]->type());
                 std::string_view newType = canonicalTypeName(jsType);
-                if (oldType == newType) { matchIdx = it->second; }
+                if (oldType == newType) matchIdx = it->second;
             }
         }
-
-        // ── id 未命中 → 位置+类型匹配 ──
         if (matchIdx == std::numeric_limits<std::size_t>::max()) {
             std::string_view newType = canonicalTypeName(jsType);
-            for (; posCursor < oldN; ++posCursor) {
-                if (claimed[posCursor]) continue;
-                std::string_view oldType = to_string(oldChildren[posCursor]->type());
+            for (; staticPosCursor < staticOldN; ++staticPosCursor) {
+                if (staticClaimed[staticPosCursor] || !oldStaticChildren[staticPosCursor]) continue;
+                std::string_view oldType = to_string(oldStaticChildren[staticPosCursor]->type());
                 if (oldType == newType) {
-                    matchIdx = posCursor;
-                    ++posCursor;
+                    matchIdx = staticPosCursor;
+                    ++staticPosCursor;
                     break;
                 }
             }
         }
 
-        // ── 复用 or 新建 ──
-        // 27：fresh 标记按指针身份判定——reconcileNode 返回指针 ≠ 旧指针
-        // 即类型切换新建；parseNode 路径恒新建。两类子树缺乏主题解析
-        // （resolveThemeDefaults 仅 parse 入口调用），挂接后统一补
         if (matchIdx != std::numeric_limits<std::size_t>::max()) {
-            claimed[matchIdx] = true;
-            View *oldPtr = oldChildren[matchIdx].get();
-            auto oldView = std::move(oldChildren[matchIdx]);
-            auto node = reconcileNode(jsChild, std::move(oldView));
-            freshChild.push_back(node.get() != oldPtr);
+            staticClaimed[matchIdx] = true;
+            View *oldPtr = oldStaticChildren[matchIdx].get();
+            auto node = reconcileNode(jsChild, std::move(oldStaticChildren[matchIdx]));
+            if (!node) continue;
+            bool fresh = node.get() != oldPtr;
+            if (fresh) {
+                freshRoots.push_back(node.get());
+                anyFresh = true;
+            }
+            newPlan.push_back(ChildState::Entry{false, -1, node.get()});
             newChildren.push_back(std::move(node));
         } else {
-            auto child = parseNode(jsChild);
-            freshChild.push_back(child != nullptr);
-            newChildren.push_back(std::move(child));
+            auto node = parseNode(jsChild);
+            if (!node) continue;
+            freshRoots.push_back(node.get());
+            anyFresh = true;
+            newPlan.push_back(ChildState::Entry{false, -1, node.get()});
+            newChildren.push_back(std::move(node));
         }
     }
 
-    // ── ③ 清理未被认领的旧节点 ──
-    auto *reg = getRegisteredRegistry();
-    std::size_t unclaimed = 0;
-    for (std::size_t i = 0; i < oldN; ++i) {
-        if (!claimed[i] && oldChildren[i]) {
+    // ── 清理未被认领的旧静态节点 ──
+    for (std::size_t i = 0; i < staticOldN; ++i) {
+        if (!staticClaimed[i] && oldStaticChildren[i]) {
             ++unclaimed;
-            // 稳N1：销毁整棵子树前整子树解绑——单节点 unbind 会让后代条目
-            // 悬空，State 变更 notify 直写已释放内存（UAF）
-            if (reg) reg->unbindSubtree(oldChildren[i].get());
-            notifyUnmountRecursive(oldChildren[i].get());    // 卸载通知: 析构前 this/ctx 均有效
-            // unique_ptr 在此析构 → 递归 ~View()
+            if (reg) reg->unbindSubtree(oldStaticChildren[i].get());
+            notifyUnmountRecursive(oldStaticChildren[i].get());
+        }
+    }
+    // ── 清理本轮未再出现的旧槽位子节点 ──
+    for (std::size_t s = 0; s < oldSlotUsed.size(); ++s) {
+        if (oldSlotUsed[s]) continue;
+        oldSlotRemoved = true;
+        for (auto &up : oldSlotChildren[s]) {
+            if (!up) continue;
+            ++unclaimed;
+            if (reg) reg->unbindSubtree(up.get());
+            notifyUnmountRecursive(up.get());
         }
     }
 
-    // P1b：结构变化（子节点增删/新建/类型切换）→ 父级标脏（视觉重编 +
-    // 测量重算）。此前靠 rebuildTree 尾部全树 markAllDirty 兜底，精准化
-    // 后由这里承接；纯 props 更新（无结构变化）不触发，保持增量收益
-    bool structural = (newChildren.size() != oldN) || unclaimed > 0
-                      || std::any_of(freshChild.begin(), freshChild.end(), [](bool f) { return f; });
+    bool orderChanged = false;
+    if (newChildren.size() == oldOrder.size()) {
+        for (std::size_t i = 0; i < oldOrder.size(); ++i) {
+            if (newChildren[i].get() != oldOrder[i]) {
+                orderChanged = true;
+                break;
+            }
+        }
+    }
+    bool structural = (newChildren.size() != oldN) || unclaimed > 0 || oldSlotRemoved || anyFresh
+                      || orderChanged;
     if (structural) {
         parent->markDirty();
         parent->requestLayout();
-        s_reconcileStructural = true;    // 通报 rebuildTree：本帧需结构级重绘
+        s_reconcileStructural = true;
     }
 
-    // 替换 parent 的 children
-    parent->children.clear();    // View::children 是 public vector<unique_ptr<View>>
-    for (std::size_t i = 0; i < newChildren.size(); ++i) {
-        View *raw = newChildren[i].get();
-        parent->addChild(std::move(newChildren[i]));
-        // 27：必须挂接（addChild 设 parent_）后再解析——theme() 需沿 parent_
-        // 上溯到 ThemeProvider；此时父链已完整，token 不再落 defaultTheme。
-        // 仅新建子树解析（复用节点的本层重解析由 reconcileNode 统一补，
-        // 不经此处；65 换肤的复用子树重解析另走 themeChanged 定向通路）
-        if (freshChild[i]) resolveThemeTree(raw);
+    newState->plan = std::move(newPlan);
+    parent->children.clear();
+    for (auto &up : newChildren) {
+        if (up) parent->addChild(std::move(up));
+    }
+    // 新建子树挂接后补主题解析（父链已完整）
+    for (View *fresh : freshRoots) {
+        if (fresh) resolveThemeTree(fresh);
+    }
+    if (!newState->slots.empty()) {
+        parent->setChildExprState(newState);
+    } else {
+        parent->setChildExprState(std::shared_ptr<void>{});
     }
 }
 

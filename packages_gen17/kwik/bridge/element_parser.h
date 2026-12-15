@@ -150,6 +150,13 @@ public:
      */
     static void firePendingMounts(View *root);
 
+    /** @brief 子节点 reconcile 入口（children expr 槽位局部更新复用）
+     *
+     * 与 reconcileNode 同语义：类型一致复用旧 View，不一致销毁新建。
+     * 供 children expr 槽位局部 reconcile 调用，不触发整树 reconcile。
+     */
+    static std::unique_ptr<View> reconcileChildNode(const JSValueRef &jsChild, std::unique_ptr<View> oldView);
+
 private:
     // ==================== 内部实现 ====================
     /**

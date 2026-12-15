@@ -261,8 +261,9 @@ public:
      */
     View(View &&other) noexcept :
         props(std::move(other.props)), children(std::move(other.children)), frame(other.frame),
-        handlers(std::move(other.handlers)), propMeta(std::move(other.propMeta)), parent_(other.parent_),
-        mounted_(other.mounted_), pendingMount_(other.pendingMount_) {
+        handlers(std::move(other.handlers)), propMeta(std::move(other.propMeta)),
+        propExprState_(std::move(other.propExprState_)), childExprState_(std::move(other.childExprState_)),
+        parent_(other.parent_), mounted_(other.mounted_), pendingMount_(other.pendingMount_) {
         fixChildrenParent();
         other.parent_ = nullptr;
     }
@@ -600,6 +601,15 @@ public:
      * binding_ 持有 JS 侧 State 引用，View 销毁或绑定移除后
      * 必须及时释放，否则悬空回写/引用泄漏（稳N1 配套）。*/
     void clearBinding();
+
+    /** @brief 节点级动态表达式状态挂载点（bridge 反应层持有，View 不解释内容）
+     *
+     * propExprState = 属性级 expr 槽；childExprState = children 槽位状态。
+     * 随 View 析构自动释放 → 反应层槽位注销依赖/队列，防悬空。 */
+    void setPropExprState(std::shared_ptr<void> state) { propExprState_ = std::move(state); }
+    const std::shared_ptr<void> &propExprState() const { return propExprState_; }
+    void setChildExprState(std::shared_ptr<void> state) { childExprState_ = std::move(state); }
+    const std::shared_ptr<void> &childExprState() const { return childExprState_; }
     /**
      * @brief 获取当前 View 从父树继承的主题数据
      *
@@ -764,6 +774,10 @@ private:
      */
 
 private:
+    // bridge 反应层节点状态（不透明 shared_ptr；声明在 children 之后 → 析构时
+    // 先于 children 释放，槽位注销早于子节点销毁）
+    std::shared_ptr<void> propExprState_;
+    std::shared_ptr<void> childExprState_;
     View *parent_ = nullptr;        // 父节点 (addChild 自动设置, 裸指针不参与所有权)
     bool subtreeDirty_ = true;      // 子树中有脏节点 (首帧全遍历; 帧门信号)
     bool needsRelayout_ = false;    // 标记需要 re-layout

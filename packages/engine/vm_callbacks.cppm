@@ -41,3 +41,16 @@ export RenderCallback get_render_callback();
  * @brief 获取增量更新回调（供 bridge bindings 中 state_set_property 使用）
  */
 export IncrementalCallback get_incremental_callback();
+
+/**
+ * @brief 根渲染作用域回调（由 bridge 反应层注册）
+ *
+ * QuickJSContext 在调用 rootView（首次导出/expandRootView）前后通知，
+ * 供依赖追踪层记录根渲染读取的 State key（兼容旧派生 UI 自动重建）。
+ */
+export using RootScopeCallback = std::function<void(bool entering)>;
+
+export void set_root_scope_callback(RootScopeCallback callback);
+
+/** @brief 通知进入/离开根渲染作用域（未注册回调时安全 no-op） */
+export void notify_root_scope(bool entering);

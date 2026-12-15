@@ -22,6 +22,8 @@
  *   notify() — IncrementalCallback 中调用，查询并执行 setPropertyTyped
  *   clear()  — rebuildTree 开头调用，清除旧 View 树对应的悬空指针
  */
+enum class NativeNotifyResult { None, Handled, Fallback };
+
 class BindingRegistry {
 public:
     /**
@@ -30,7 +32,7 @@ public:
      * @param key      State 上的属性名
      * @param view     绑定的目标 View 实例
      * @param propName View 上对应的属性名
-     * @param dataOnly true=纯数据绑定（State 变更只直写 View，不触发根 render）
+     * @param dataOnly 旧代码兼容标记（当前渲染决策不再依赖该位）
      *
      * state.key 变更时，notify 通过 (statePtr, key) 查到 view，
      * 调用 view->setPropertyTyped(propName, typedValue)。
@@ -56,17 +58,23 @@ public:
      */
     bool notify(void* statePtr, const std::string& key, JSContext* ctx, JSValueConst newValue);
 
-    /**
-     * @brief 最近一次 notify 是否全部命中了 dataOnly 绑定
-     *
-     * state_set_property / state.update 据此决定是否跳过根 render：
-     * true = 所有实际写入的绑定都声明了 dataOnly，派生 UI 未参与，
-     * 调用方可以只保留脏区重绘。
-     */
+    /** @brief 最近一次 notify 是否全部命中带 dataOnly 标记的绑定（兼容查询） */
     bool lastNotifyDataOnly() const { return lastNotifyDataOnly_; }
 
     /** @brief 指定 (View, prop) 是否已有 State 绑定（setProp 冲突检查用） */
     bool hasBinding(View *view, std::string_view propName) const;
+
+    /** @brief 指定 (state, key) 是否仍有有效 ref 绑定（根读告警判据） */
+    bool hasKeyBinding(void *statePtr, const std::string &key) const;
+
+    /**
+     * @brief HostState 原生标量直写（跳过 JSValue 转换）
+     * @return None=该 key 无 ref 绑定；Handled=全部绑定已直写；
+     *         Fallback=存在需要 JS 语义转换的 prop，调用方回退通用 notify
+     */
+    NativeNotifyResult notifyNativeNumber(void *statePtr, const char *key, double value);
+    NativeNotifyResult notifyNativeBool(void *statePtr, const char *key, bool value);
+    NativeNotifyResult notifyNativeString(void *statePtr, const char *key, const std::string &value);
 
     /**
      * @brief 清空所有注册（rebuildTree 开头调用）
@@ -116,16 +124,19 @@ private:
         }
     };
 
+    NativeNotifyResult notifyNativeScalar(void *statePtr, const char *key, int kind, double number,
+                                          bool boolean, const std::string &text);
+
     std::unordered_multimap<BindingKey, Entry, BindingKeyHash> bindings_;
     bool lastNotifyDataOnly_ = false;
 };
 
-/**
- * @brief 查询最近一次 State 增量通知是否全部为 dataOnly 绑定
- *
- * 由 state_set_property / state.update 在 incCb 返回 true 后调用：
- * true 表示绑定视图已直写且无需根 render；false（含无 registry）走原路径。
- */
+/** @brief HostState 原生标量直写入口（无活动 registry 时返回 None） */
+NativeNotifyResult notifyNativeStateNumber(void *statePtr, const char *key, double value);
+NativeNotifyResult notifyNativeStateBool(void *statePtr, const char *key, bool value);
+NativeNotifyResult notifyNativeStateString(void *statePtr, const char *key, const std::string &value);
+
+/** @brief 查询最近一次 State 增量通知是否全部为带 dataOnly 标记的绑定（兼容查询） */
 bool lastBindingNotifyDataOnly();
 
 /**
@@ -203,4 +214,97 @@ void setRegisteredRegistry(BindingRegistry* reg);
  * @return 由 setRegisteredRegistry 注册的指针，未设置时返回 nullptr
  */
 BindingRegistry* getRegisteredRegistry();
+
+// ============================================================================
+// 节点级动态表达式（expr）反应层
+//
+// State 写入不再默认触发根 render：属性/children 槽位的 expr(fn) 经
+// ReactiveSlot 订阅 State key；写入时按 (statePtr,key) 依赖索引标脏，
+// 运行时每帧调用 exprFlushPending 合并求值、直写 View 属性。
+// 旧根渲染读取（未包 expr 的派生 UI）按 key 记录并由 State 写入决定是否
+// 走兼容自动重建（rootRenderRead）；显式整树失效走 invalidateTree()。
+// ============================================================================
+
+/** @brief 一条 State 依赖：State 对象指针 + 属性名 */
+struct ExprDep {
+    void *statePtr = nullptr;
+    std::string key;
+    bool operator==(const ExprDep &o) const { return statePtr == o.statePtr && key == o.key; }
+};
+
+/**
+ * @brief 反应式表达式槽位基类
+ *
+ * 生命周期由挂载它的 View 状态对象持有；析构自动注销依赖与脏队列。
+ * 子类在 evaluateSlot() 中调用 evalTracked() 执行 JS 表达式并应用结果。
+ */
+class ReactiveSlot {
+public:
+    ReactiveSlot(JSContext *ctx, JSValueConst fn);
+    virtual ~ReactiveSlot();
+    ReactiveSlot(const ReactiveSlot &) = delete;
+    ReactiveSlot &operator=(const ReactiveSlot &) = delete;
+
+    /** @brief 标记槽位脏并按帧合并入队（同帧多次写入只求值一次） */
+    void markDirty();
+    bool isQueued() const { return queued_; }
+    bool isDirty() const { return dirty_; }
+    /** @brief flush 出队时清脏标记（求值期间再次标脏会重新入队） */
+    void onDequeued() {
+        queued_ = false;
+        dirty_ = false;
+    }
+    JSContext *context() const { return ctx_; }
+    JSValueConst functionValue() const { return fn_; }
+    bool sameFunction(JSValueConst fn) const { return JS_VALUE_GET_PTR(fn_) == JS_VALUE_GET_PTR(fn); }
+
+    /** @brief 执行一次表达式求值并应用结果（由 exprFlushPending 调用） */
+    virtual void evaluateSlot() = 0;
+
+protected:
+    /**
+     * @brief 在依赖追踪下调用 fn_
+     *
+     * 求值前移除旧依赖，成功后注册新依赖并做版本守卫（求值期间同 key
+     * 再写入 → 重新标脏）；异常时恢复旧依赖并返回 ok=false，旧值保留。
+     * 返回 JSValue 所有权归调用方（含异常值，须记录后释放）。
+     */
+    JSValue evalTracked(bool &ok);
+
+    JSContext *ctx_ = nullptr;
+    JSValue fn_ = JS_UNDEFINED;
+    std::vector<ExprDep> deps_;
+
+private:
+    bool dirty_ = false;
+    bool queued_ = false;
+};
+
+/** @brief 安装根渲染作用域回调（register_kwikui_module 调用，幂等） */
+void exprInstallHooks();
+/** @brief 根渲染作用域开关（由 QuickJSContext 经 vm_callbacks 触发） */
+void exprBeginRootRenderTracking();
+void exprEndRootRenderTracking();
+bool exprIsTrackingActive();
+/** @brief 内部读取（ref 解析等）临时关闭追踪的嵌套计数 */
+void exprPushSuppressTracking();
+void exprPopSuppressTracking();
+/** @brief State 属性读取打点（state_get_property / 嵌套 Proxy get 调用） */
+void exprTrackStateRead(void *statePtr, const char *key);
+/** @brief State 属性写入通知：递增版本并标脏命中的 expr 槽位 */
+void exprNotifyStateWrite(void *statePtr, const char *key);
+/** @brief 该 key 是否被最近一次根渲染函数读取（旧派生 UI 兼容判据） */
+bool exprStateKeyReadByRootRender(void *statePtr, const char *key);
+/** @brief 是否有待求值的 expr 槽位（运行时帧门/唤醒判定用） */
+bool exprHasPendingUpdates();
+/** @brief 按帧求值全部脏槽位；返回是否发生结构变化（供运行时标记结构重绘） */
+bool exprFlushPending(JSContext *ctx);
+/** @brief children 槽位局部 reconcile 发生结构增删时通报 */
+void exprMarkStructuralChange();
+/** @brief State 回收时清理该 statePtr 的依赖/版本/根读取记录 */
+void exprForgetState(void *statePtr);
+/** @brief 解析/同步 View 的 props 中 __expr_*Fn 隐藏属性并注册属性槽位 */
+void exprReconcilePropBindings(View *view, JSContext *ctx, JSValueConst props);
+/** @brief 将类型化属性写入 View（含隐式 transition 路径；供属性 expr 槽复用） */
+bool applyViewPropUpdate(View *view, const std::string &propName, const TypedProp &value);
 #endif // KWIK_BRIDGE_BINDING_REGISTRY_H

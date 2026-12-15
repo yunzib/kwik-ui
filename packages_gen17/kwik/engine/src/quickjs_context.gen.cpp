@@ -227,11 +227,19 @@ bool QuickJSContext::extractDefaultExport(JSValue namespaceObj) {
         JS_FreeValue(context, defaultExport);
         return false;
     }
+    // 旧函数式根视图：expandedRoot 由 JS_Call 独立持有，换模块前先释放
+    // （静态导出时 expandedRoot 与 rootView 同引用别名，不可双 Free）
+    if (JS_IsFunction(context, rootView) && !JS_IsUndefined(expandedRoot) && !JS_IsNull(expandedRoot)) {
+        JS_FreeValue(context, expandedRoot);
+    }
+    expandedRoot = JS_NULL;
     JS_FreeValue(context, rootView);
     rootView = defaultExport;
     // 初始化展开视图: 静态对象直接引用, 函数则首次调用
     if (JS_IsFunction(context, rootView)) {
+        notify_root_scope(true);
         expandedRoot = JS_Call(context, rootView, JS_UNDEFINED, 0, nullptr);
+        notify_root_scope(false);
         if (JS_IsException(expandedRoot)) {
             js_log_pending_exception(context, "DefaultExport");
             JS_FreeValue(context, expandedRoot);
@@ -370,14 +378,22 @@ std::string QuickJSContext::getStringProp(JSContext *ctx, JSValueConst obj, cons
 
 void QuickJSContext::expandRootView() {
     if (JS_IsFunction(context, rootView)) {
-        if (!JS_IsUndefined(expandedRoot)) { JS_FreeValue(context, expandedRoot); }
+        if (!JS_IsUndefined(expandedRoot) && !JS_IsNull(expandedRoot)) { JS_FreeValue(context, expandedRoot); }
+        notify_root_scope(true);
         expandedRoot = JS_Call(context, rootView, JS_UNDEFINED, 0, nullptr);
+        notify_root_scope(false);
         if (JS_IsException(expandedRoot)) {
             js_log_pending_exception(context, "expandRootView");
             JS_FreeValue(context, expandedRoot);
             expandedRoot = JS_NULL;
         }
     }
+}
+
+void QuickJSContext::releaseExpandedRoot() {
+    if (!context || !JS_IsFunction(context, rootView)) return;
+    if (!JS_IsUndefined(expandedRoot) && !JS_IsNull(expandedRoot)) JS_FreeValue(context, expandedRoot);
+    expandedRoot = JS_NULL;
 }
 
 void QuickJSContext::registerBytecodeModules(const BytecodeModule *modules, int count) {

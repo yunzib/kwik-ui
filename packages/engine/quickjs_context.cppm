@@ -84,6 +84,15 @@ public:
      */
     void expandRootView();
 
+    /**
+     * @brief 解析完成后释放函数式根视图的展开描述符
+     *
+     * 函数式导出再次 expandRootView 会重新调用根函数；解析后保留整棵
+     * 静态描述符对象树只会增加 QuickJS 堆占用。静态对象导出与
+     * rootView 同引用，不在此释放。
+     */
+    void releaseExpandedRoot();
+
     void setKwikuiModule(JSModuleDef *m) { kwikuiModule_ = m; }
     JSModuleDef *getKwikuiModule() const { return kwikuiModule_; }
 

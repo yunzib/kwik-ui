@@ -2207,26 +2207,30 @@ static void test_paste_maxlength() {
 
 // ── 行为锁: State 嵌套变更 ──
 // State 顶层 exotic set 只捕获 `s.key = v`；嵌套 `s.user.name = x` /
-// `s.items.push(x)` 经 get 时包装的 Proxy 转发并向重建回调发信号。
-// 同时锁：Proxy 身份稳定、Array.isArray 不丢、只读不触发重建。
+// `s.items.push(x)` 经 get 时包装的 Proxy 按顶层 key 失效。
+// 语义：只有根渲染读过该顶层 key 才兼容自动重建；未读 key（s2）不触发
+// 根 render（expr/ref 直写由反应层/绑定表处理）。同时锁 Proxy 身份稳定、
+// Array.isArray 不丢、只读不触发重建。
 static void test_state_nested_reactivity() {
     QuickJSContext q;
     CHECK(register_kwikui_module(q));
     CHECK(q.evalModule(
         "import { State } from 'kwikui';"
         "globalThis.s = new State({user:{name:'a'}, items:[1,2], deep:{n:0}});"
+        "globalThis.s2 = new State({user:{name:'a'}, items:[1,2]});"
         "if (s.user !== s.user) throw new Error('nested proxy identity');"
         "if (!Array.isArray(s.items)) throw new Error('proxy array lost');"
-        "export default 0;",
+        // 根渲染函数读取 s 的三个顶层 key（记录 rootRead）
+        "export default () => { void s.user.name; void s.deep.n; void s.items.length; return 0; };",
         "state_nested_init"));
 
     q.clearRenderFlag();
-    CHECK(q.evalScript("void s.user.name; void s.items.length;"));
+    CHECK(q.evalScript("void s.user.name; void s.items.length; void s2.user.name;"));
     CHECK(!q.isRenderNeeded());
 
     q.clearRenderFlag();
     CHECK(q.evalScript("s.user.name = 'b'; if (s.user.name !== 'b') throw new Error('set');"));
-    CHECK(q.isRenderNeeded());
+    CHECK(q.isRenderNeeded());    // user 被根渲染读过 → 兼容自动重建
 
     q.clearRenderFlag();
     CHECK(q.evalScript("s.deep.n = 1;"));
@@ -2243,6 +2247,13 @@ static void test_state_nested_reactivity() {
     q.clearRenderFlag();
     CHECK(q.evalScript("s.user = {name:'c'};"));
     CHECK(q.isRenderNeeded());
+
+    // s2 的顶层 key 未被根渲染读取：嵌套/顶层写入均不触发根 render（新默认）
+    q.clearRenderFlag();
+    CHECK(q.evalScript("s2.user.name = 'b'; if (s2.user.name !== 'b') throw new Error('set2');"));
+    CHECK(!q.isRenderNeeded());
+    CHECK(q.evalScript("s2.user = {name:'d'}; if (s2.user.name !== 'd') throw new Error('set2top');"));
+    CHECK(!q.isRenderNeeded());
 }
 
 // ── 行为锁: 吞键收口 + Tab 放行 ──

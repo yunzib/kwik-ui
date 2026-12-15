@@ -98,8 +98,29 @@ static void resolveRefProp(JSContext *ctx, JSValueConst props, const char *propN
     }
     const char *tagStr = JS_ToCString(ctx, tag);
     bool isBind = tagStr && strcmp(tagStr, "__kwik_bind__") == 0;
+    bool isExpr = tagStr && strcmp(tagStr, "__kwik_expr__") == 0;
     JS_FreeCString(ctx, tagStr);
     JS_FreeValue(ctx, tag);
+    if (isExpr) {
+        // expr(fn) 属性绑定：立即求值初值参与 parse，并注入 __expr_{prop}Fn
+        // 供 element_parser/反应层注册属性槽位（调用方已抑制追踪）
+        JSValue fn = JS_GetPropertyUint32(ctx, val, 1);
+        JS_FreeValue(ctx, val);
+        if (!JS_IsFunction(ctx, fn)) {
+            JS_FreeValue(ctx, fn);
+            return;
+        }
+        JSValue current = JS_Call(ctx, fn, JS_UNDEFINED, 0, nullptr);
+        if (JS_IsException(current)) {
+            js_log_pending_exception(ctx, "expr");
+            JS_FreeValue(ctx, current);
+            current = JS_UNDEFINED;
+        }
+        JS_SetPropertyStr(ctx, props, propName, current);    // 消耗 current
+        std::string fnName = "__expr_" + std::string(propName) + "Fn";
+        JS_SetPropertyStr(ctx, props, fnName.c_str(), fn);    // 消耗 fn
+        return;
+    }
     if (!isBind) {
         JS_FreeValue(ctx, val);
         return;
@@ -162,8 +183,16 @@ static void resolveRefProp(JSContext *ctx, JSValueConst props, const char *propN
  * 遍历 props 对象的所有可枚举属性，对每个属性执行 resolveRefProp。
  * 被 makeElement 调用，统一处理所有组件的 ref 绑定，无需各 js_xxx 工厂函数手写。
  */
+struct SuppressTrackingGuard {
+    SuppressTrackingGuard() { exprPushSuppressTracking(); }
+    ~SuppressTrackingGuard() { exprPopSuppressTracking(); }
+};
+
 static void resolveAllRefProps(JSContext *ctx, JSValueConst props) {
     if (!JS_IsObject(props)) return;
+    // 工厂期 ref 当前值读取 / expr 初值求值属内部读取：不记录为根渲染依赖，
+    // 也不计入表达式依赖（后者由 element_parser 注册槽位时追踪捕获）
+    SuppressTrackingGuard suppressGuard;
 
     JSPropertyEnum *tab;
     std::uint32_t len;
@@ -228,11 +257,27 @@ JSValue makeElementHelper(JSContext *ctx, const char *type, JSValueConst props, 
  * 踩过）。嵌套数组（数组元素本身是数组）不展开，交由 parseNode 告警。
  * @return 新数组（调用方负责 JS_FreeValue）
  */
+// children 实参展开时保护 expr(fn) 标记数组（标记本身是数组，不能当子数组展开）
+static bool isExprMarkerValue(JSContext *ctx, JSValueConst v) {
+    if (!js_value_is_array(ctx, v)) return false;
+    JSValue tag = JS_GetPropertyUint32(ctx, v, 0);
+    bool isExpr = false;
+    if (JS_IsString(tag)) {
+        const char *s = JS_ToCString(ctx, tag);
+        if (s) {
+            isExpr = strcmp(s, "__kwik_expr__") == 0;
+            JS_FreeCString(ctx, s);
+        }
+    }
+    JS_FreeValue(ctx, tag);
+    return isExpr;
+}
+
 static JSValue collectChildren(JSContext *ctx, int argc, JSValueConst *argv, int first) {
     JSValue arr = JS_NewArray(ctx);
     std::uint32_t n = 0;
     for (int i = first; i < argc; ++i) {
-        if (js_value_is_array(ctx, argv[i])) {
+        if (js_value_is_array(ctx, argv[i]) && !isExprMarkerValue(ctx, argv[i])) {
             JSValue lenVal = JS_GetPropertyStr(ctx, argv[i], "length");
             std::uint32_t len = 0;
             JS_ToUint32(ctx, &len, lenVal);
@@ -285,12 +330,47 @@ static StateData *state_from_handler(JSContext *ctx, JSValueConst handler) {
     return sd;
 }
 
-static void state_notify_nested(JSContext *ctx, JSValueConst handler) {
-    if (!state_from_handler(ctx, handler)) return;
-    if (auto renCb = get_render_callback()) renCb();
+static void state_notify_nested(JSContext *ctx, JSValueConst handler, JSValueConst target) {
+    StateData *sd = state_from_handler(ctx, handler);
+    if (!sd) return;
+    void *statePtr = sd->stateObjPtr;
+    auto it = sd->nestedTopKeys.find(static_cast<JSObject *>(JS_VALUE_GET_PTR(target)));
+    bool needRender = false;
+    if (it != sd->nestedTopKeys.end()) {
+        for (const auto &key : it->second) {
+            if (statePtr) exprNotifyStateWrite(statePtr, key.c_str());
+            if (sd->autoRenderMode > 0) {
+                needRender = true;
+            } else if (sd->autoRenderMode == 0 && statePtr
+                       && exprStateKeyReadByRootRender(statePtr, key.c_str())) {
+                // 兼容旧派生 UI：根渲染直接读过该顶层 key 才走整树重建
+                needRender = true;
+            }
+        }
+    } else if (sd->autoRenderMode > 0) {
+        needRender = true;
+    }
+    if (needRender) {
+        if (auto renCb = get_render_callback()) renCb();
+    }
 }
 
-static JSValue state_wrap_nested(JSContext *ctx, StateData *sd, JSValueConst target) {
+static std::vector<std::string> state_keys_of(StateData *sd, JSValueConst target) {
+    auto it = sd->nestedTopKeys.find(static_cast<JSObject *>(JS_VALUE_GET_PTR(target)));
+    return it == sd->nestedTopKeys.end() ? std::vector<std::string>{} : it->second;
+}
+
+static void state_assoc_keys(StateData *sd, JSValueConst target, const std::vector<std::string> &keys) {
+    if (keys.empty()) return;
+    auto &assoc = sd->nestedTopKeys[static_cast<JSObject *>(JS_VALUE_GET_PTR(target))];
+    for (const auto &k : keys) {
+        if (std::find(assoc.begin(), assoc.end(), k) == assoc.end()) assoc.push_back(k);
+    }
+}
+
+static JSValue state_wrap_nested(JSContext *ctx, StateData *sd, JSValueConst target,
+                                 const std::string &topKey = {}) {
+    if (!topKey.empty()) state_assoc_keys(sd, target, std::vector<std::string>{topKey});
     JSObject *key = static_cast<JSObject *>(JS_VALUE_GET_PTR(target));
     auto it = sd->nestedProxies.find(key);
     if (it != sd->nestedProxies.end()) return JS_DupValue(ctx, it->second);
@@ -298,6 +378,19 @@ static JSValue state_wrap_nested(JSContext *ctx, StateData *sd, JSValueConst tar
     JSValue proxy = JS_NewProxy(ctx, target, sd->handler);
     if (JS_IsException(proxy)) return proxy;
     sd->nestedProxies.emplace(key, JS_DupValue(ctx, proxy));    // 缓存持一份，身份稳定
+    return proxy;
+}
+
+static JSValue state_wrap_nested_keys(JSContext *ctx, StateData *sd, JSValueConst target,
+                                      const std::vector<std::string> &keys) {
+    state_assoc_keys(sd, target, keys);
+    JSObject *key = static_cast<JSObject *>(JS_VALUE_GET_PTR(target));
+    auto it = sd->nestedProxies.find(key);
+    if (it != sd->nestedProxies.end()) return JS_DupValue(ctx, it->second);
+    if (JS_IsUndefined(sd->handler)) return JS_DupValue(ctx, target);
+    JSValue proxy = JS_NewProxy(ctx, target, sd->handler);
+    if (JS_IsException(proxy)) return proxy;
+    sd->nestedProxies.emplace(key, JS_DupValue(ctx, proxy));
     return proxy;
 }
 
@@ -320,10 +413,16 @@ static JSValue state_proxy_get(JSContext *ctx, JSValueConst this_val, int argc, 
     JS_FreeAtom(ctx, atom);
     if (JS_IsException(val)) return val;
     StateData *sd = state_from_handler(ctx, this_val);
-    if (sd && state_should_wrap(ctx, val, sd)) {
-        JSValue proxy = state_wrap_nested(ctx, sd, val);
-        JS_FreeValue(ctx, val);
-        return proxy;
+    if (sd) {
+        auto keys = state_keys_of(sd, argv[0]);
+        if (!keys.empty() && exprIsTrackingActive() && sd->stateObjPtr) {
+            for (const auto &k : keys) exprTrackStateRead(sd->stateObjPtr, k.c_str());
+        }
+        if (state_should_wrap(ctx, val, sd)) {
+            JSValue proxy = state_wrap_nested_keys(ctx, sd, val, keys);
+            JS_FreeValue(ctx, val);
+            return proxy;
+        }
     }
     return val;
 }
@@ -336,7 +435,7 @@ static JSValue state_proxy_set(JSContext *ctx, JSValueConst this_val, int argc, 
     JS_FreeAtom(ctx, atom);
     if (ret < 0) return JS_EXCEPTION;
     if (ret == 0) return JS_FALSE;
-    state_notify_nested(ctx, this_val);
+    state_notify_nested(ctx, this_val, argv[0]);
     return JS_TRUE;
 }
 
@@ -348,7 +447,7 @@ static JSValue state_proxy_delete(JSContext *ctx, JSValueConst this_val, int arg
     JS_FreeAtom(ctx, atom);
     if (ret < 0) return JS_EXCEPTION;
     if (ret == 0) return JS_FALSE;
-    state_notify_nested(ctx, this_val);
+    state_notify_nested(ctx, this_val, argv[0]);
     return JS_TRUE;
 }
 
@@ -373,6 +472,8 @@ static void state_finalizer(JSRuntime *rt, JSValue val) {
         if (!JS_IsUndefined(sd->handler)) JS_FreeValueRT(rt, sd->handler);
         for (auto &entry : sd->nestedProxies) JS_FreeValueRT(rt, entry.second);
         sd->nestedProxies.clear();
+        sd->nestedTopKeys.clear();
+        exprForgetState(sd->stateObjPtr);
         delete sd;
     }
 }
@@ -382,10 +483,28 @@ static JSValue state_get_property(JSContext *ctx, JSValueConst obj, JSAtom atom,
     StateData *sd = static_cast<StateData *>(JS_GetOpaque2(ctx, obj, state_class_id));
     if (!sd) return JS_UNDEFINED;
 
+    // HostState 原生标量 shadow 按需物化到 data（避免写路径走 JS 往返）
+    if (!sd->nativeScalars.empty()) {
+        const char *shadowKey = JS_AtomToCString(ctx, atom);
+        if (shadowKey) {
+            materializeNativeScalar(ctx, sd, shadowKey);
+            JS_FreeCString(ctx, shadowKey);
+        }
+    }
     JSValue val = JS_GetProperty(ctx, sd->data, atom);
+    if (exprIsTrackingActive()) {
+        const char *k = JS_AtomToCString(ctx, atom);
+        if (k) {
+            exprTrackStateRead(JS_VALUE_GET_PTR(obj), k);
+            JS_FreeCString(ctx, k);
+        }
+    }
     if (!JS_IsUndefined(val)) {
         if (state_should_wrap(ctx, val, sd)) {
-            JSValue proxy = state_wrap_nested(ctx, sd, val);
+            const char *k = JS_AtomToCString(ctx, atom);
+            std::string key = k ? k : "";
+            if (k) JS_FreeCString(ctx, k);
+            JSValue proxy = state_wrap_nested(ctx, sd, val, key);
             JS_FreeValue(ctx, val);
             return proxy;
         }
@@ -407,26 +526,30 @@ static int state_set_property(JSContext *ctx, JSValueConst obj, JSAtom atom, JSV
     if (!sd) return -1;
     int ret = JS_SetProperty(ctx, sd->data, atom, JS_DupValue(ctx, value));
     if (ret >= 0) {
-        // 增量回写：dataOnly 绑定（ref(..., {dataOnly:true})）已直写且
-        // 声明不参与派生 UI，跳过根 render；普通/混合绑定仍 reconcile，
-        // 保证未绑定的派生 UI 不陈旧。
-        bool handled = false;
-        bool dataOnly = false;
-        auto incCb = get_incremental_callback();
-        if (incCb) {
-            const char *key = JS_AtomToCString(ctx, atom);
-            if (key) {
-                Log::debug("State set_property called   incCb: {}  key: {}", (void *)incCb, key);
-                handled = incCb(JS_VALUE_GET_PTR(obj), key, ctx, value);
-                if (handled) dataOnly = lastBindingNotifyDataOnly();
-                Log::debug("[StateSet] key={} incHandled={} dataOnly={}", key, handled, dataOnly);    // 逐键回写属热路径（键盘输入），info 刷屏
-                JS_FreeCString(ctx, key);
+        const char *key = JS_AtomToCString(ctx, atom);
+        if (key) {
+            if (!sd->nativeScalars.empty()) sd->nativeScalars.erase(key);
+            auto incCb = get_incremental_callback();
+            if (incCb) incCb(JS_VALUE_GET_PTR(obj), key, ctx, value);
+            const bool rootRead = exprStateKeyReadByRootRender(JS_VALUE_GET_PTR(obj), key);
+            exprNotifyStateWrite(JS_VALUE_GET_PTR(obj), key);
+
+            // 更新语义：默认仅当该 key 被旧根渲染函数读取（未包 expr/ref 的
+            // 派生 UI）才兼容根重建；expr/ref 直写不触发整树重建。
+            // autoRenderMode: 1=强制兼容重建, -1=彻底关闭, 0=默认(根读判定)
+            bool autoNeed = false;
+            if (sd->autoRenderMode > 0)
+                autoNeed = true;
+            else if (sd->autoRenderMode == 0)
+                autoNeed = rootRead;
+
+            if (autoNeed) {
+                if (auto renCb = get_render_callback()) {
+                    Log::debug("State set_property called   renCb (rootRead={})", rootRead);
+                    renCb();
+                }
             }
-        }
-        auto renCb = get_render_callback();
-        if (renCb && !(handled && dataOnly)) {
-            Log::debug("State set_property called   renCb");
-            renCb();
+            JS_FreeCString(ctx, key);
         }
     }
     return ret;
@@ -477,7 +600,7 @@ static JSValue js_root(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     JSValue children = JS_NewArray(ctx);
     int n = 0;
     for (int i = first; i < argc; i++) {
-        if (js_value_is_array(ctx, argv[i])) {
+        if (js_value_is_array(ctx, argv[i]) && !isExprMarkerValue(ctx, argv[i])) {
             std::uint32_t len = 0;
             JSValue lenVal = JS_GetPropertyStr(ctx, argv[i], "length");
             JS_ToUint32(ctx, &len, lenVal);
@@ -834,11 +957,25 @@ static JSValue js_revealText(JSContext *ctx, JSValueConst this_val, int argc, JS
     return JS_NewBool(ctx, false);
 }
 
+// 解析 State/HostState 的可选配置：{ autoRender: true | false }
+//   未提供 = 0（默认：仅根渲染读过的 key 兼容自动重建）
+//   true   = 1（强制旧语义：非 expr/ref 直写场景总是触发根重建）
+//   false  = -1（关闭自动根重建，只靠 expr/ref/invalidateTree）
+static int parseAutoRenderMode(JSContext *ctx, JSValueConst opt) {
+    if (!JS_IsObject(opt)) return 0;
+    JSValue v = JS_GetPropertyStr(ctx, opt, "autoRender");
+    int mode = 0;
+    if (!JS_IsUndefined(v) && !JS_IsNull(v)) mode = JS_ToBool(ctx, v) > 0 ? 1 : -1;
+    JS_FreeValue(ctx, v);
+    return mode;
+}
+
 // 创建 State 实例（State 构造函数 / HostState 共用）
-static JSValue createStateObject(JSContext *ctx, JSValueConst initial) {
+static JSValue createStateObject(JSContext *ctx, JSValueConst initial, int autoRenderMode = 0) {
     Log::info("Creating State instance");
     StateData *sd = new (std::nothrow) StateData();
     if (!sd) return JS_EXCEPTION;
+    sd->autoRenderMode = autoRenderMode;
     JSValue obj = JS_UNDEFINED;
     JSValue proto = JS_UNDEFINED;
     JSValue plain = JS_UNDEFINED;
@@ -864,6 +1001,7 @@ static JSValue createStateObject(JSContext *ctx, JSValueConst initial) {
     if (JS_IsException(obj)) goto fail;
     JS_FreeValue(ctx, proto);    // ← 释放 proto 引用
     proto = JS_UNDEFINED;
+    sd->stateObjPtr = JS_VALUE_GET_PTR(obj);
 
     // 嵌套 Proxy handler（持 State 引用；成功后 StateData 才挂到 obj）
     sd->handler = state_make_handler(ctx, obj);
@@ -885,7 +1023,9 @@ fail:
 
 static JSValue js_state_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv) {
     (void)new_target;
-    return createStateObject(ctx, (argc > 0) ? argv[0] : JS_UNDEFINED);
+    JSValue initial = (argc > 0) ? argv[0] : JS_UNDEFINED;
+    int autoRenderMode = argc > 1 ? parseAutoRenderMode(ctx, argv[1]) : 0;
+    return createStateObject(ctx, initial, autoRenderMode);
 }
 
 /**
@@ -904,7 +1044,8 @@ static JSValue js_host_state_ctor(JSContext *ctx, JSValueConst this_val, int arg
         return JS_ThrowTypeError(ctx, "HostState: invalid name");
     }
     JSValue initial = (argc > 1 && JS_IsObject(argv[1])) ? argv[1] : JS_UNDEFINED;
-    JSValue state = createStateObject(ctx, initial);
+    int autoRenderMode = argc > 2 ? parseAutoRenderMode(ctx, argv[2]) : 0;
+    JSValue state = createStateObject(ctx, initial, autoRenderMode);
     if (JS_IsException(state)) {
         JS_FreeCString(ctx, name);
         return state;
@@ -942,39 +1083,43 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
     // （quickjs 按 kind 过滤属性）——同文件 resolveRefProp :140 有正确写法对照
     if (JS_GetOwnPropertyNames(ctx, &tab, &len, props, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) != 0) return JS_UNDEFINED;
 
-    // ── 阶段 ①②：批量写入与逐键增量（属性写入链可能抛 C++ 异常——非法
+    // ── 阶段 ①②：批量写入与逐键通知（属性写入链可能抛 C++ 异常——非法
     //    数值串沿 stof/strtod 链传播；入口统一收场防穿 QuickJS C 栈）──
-    bool allHandled = true;
-    bool allDataOnly = true;
-    bool anyNotify = false;
+    bool needRootRender = false;
     bool threw = false;
     try {
         for (std::uint32_t i = 0; i < len; ++i) {
             JSAtom atom = tab[i].atom;
             JSValue val = JS_GetProperty(ctx, props, atom);
             JS_SetProperty(ctx, sd->data, atom, val);
-        }
-
-        auto incCb = get_incremental_callback();
-        if (incCb) {
-            for (std::uint32_t i = 0; i < len && allHandled; ++i) {
-                const char *key = JS_AtomToCString(ctx, tab[i].atom);
+            if (!sd->nativeScalars.empty()) {
+                const char *key = JS_AtomToCString(ctx, atom);
                 if (key) {
-                    // 从 sd->data 读回已写入的新值
-                    JSAtom atom = tab[i].atom;
-                    JSValue newVal = JS_GetProperty(ctx, sd->data, atom);
-                    bool handled = incCb(JS_VALUE_GET_PTR(this_val), key, ctx, newVal);
-                    JS_FreeValue(ctx, newVal);
-                    anyNotify = true;
-                    if (!handled) {
-                        allHandled = false;
-                        allDataOnly = false;
-                    } else if (!lastBindingNotifyDataOnly()) {
-                        allDataOnly = false;
-                    }
+                    sd->nativeScalars.erase(key);
                     JS_FreeCString(ctx, key);
                 }
             }
+        }
+
+        auto incCb = get_incremental_callback();
+        for (std::uint32_t i = 0; i < len; ++i) {
+            const char *key = JS_AtomToCString(ctx, tab[i].atom);
+            if (!key) continue;
+            // 从 sd->data 读回已写入的新值
+            JSValue newVal = JS_GetProperty(ctx, sd->data, tab[i].atom);
+            if (incCb) incCb(JS_VALUE_GET_PTR(this_val), key, ctx, newVal);
+            JS_FreeValue(ctx, newVal);
+
+            const bool rootRead = exprStateKeyReadByRootRender(JS_VALUE_GET_PTR(this_val), key);
+            exprNotifyStateWrite(JS_VALUE_GET_PTR(this_val), key);
+
+            bool autoNeed = false;
+            if (sd->autoRenderMode > 0)
+                autoNeed = true;
+            else if (sd->autoRenderMode == 0)
+                autoNeed = rootRead;
+            if (autoNeed) needRootRender = true;
+            JS_FreeCString(ctx, key);
         }
     } catch (const std::exception &e) {
         Log::error("state.update 属性写入异常收场: {}", e.what());
@@ -991,11 +1136,10 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
     // 异常收场：转为 JS 异常（调用方可捕获），不再继续
     if (threw) return JS_ThrowTypeError(ctx, "state.update: 属性写入失败（详见日志）");
 
-    // 全部 key 命中 dataOnly 绑定 → 跳过根 render；任一普通 key/未命中
-    // 仍走 reconcile，保证未绑定的派生 UI 不陈旧。
-    {
-        auto renCb = get_render_callback();
-        if (renCb && !(anyNotify && allHandled && allDataOnly)) renCb();
+    // 逐键判定汇总：仅旧根渲染读过的 key（或 autoRender:true）触发根重建；
+    // expr/ref 直写由反应层/绑定表直写 View，不再整树 reconcile。
+    if (needRootRender) {
+        if (auto renCb = get_render_callback()) renCb();
     }
 
     return JS_UNDEFINED;
@@ -1533,15 +1677,15 @@ static JSValue register_state_class(JSContext *ctx, JSValueConst this_val, int a
 }
 
 // ============================================================================
-// ref(state, key[, {dataOnly:true}]) — 创建双向绑定标记
+// ref(state, key[, options]) — 创建双向绑定标记
 //
 // 返回一个标记数组 ["__kwik_bind__", state, key, options]，供 resolveRefProp 识别。
 // state 必须是一个 State exotic 对象，key 是 state 上的属性名。
-// dataOnly=true：State 变更只直写绑定 View，不触发根 render（热数据快路径）。
+// 绑定写入只直写 View 属性，不触发根 render；options.dataOnly 为旧代码兼容位。
 //
 // 用法:
 //   Checkbox({ text: "同意", checked: ref(form, "agree") })
-//   Text({ text: ref(plc, "temp", { dataOnly: true }) })
+//   Text({ text: ref(plc, "temp") })
 // ============================================================================
 static JSValue js_ref(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     if (argc < 2 || JS_IsUndefined(argv[0]) || JS_IsUndefined(argv[1])) return JS_UNDEFINED;
@@ -1567,6 +1711,34 @@ static JSValue js_ref(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     }
 
     return arr;
+}
+
+// ============================================================================
+// expr(fn) — 节点级动态表达式标记（属性位置 / children 槽位共用）
+//
+// 返回 ["__kwik_expr__", fn]：
+//   - props 位置：工厂期求值初值参与 parse，element_parser 注册属性槽位，
+//     失效时只重算该表达式并直写 View 属性（不重建整树）
+//   - children 位置：由元素解析器识别为子节点槽位，局部 reconcile
+// ============================================================================
+static JSValue js_expr(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 1 || !JS_IsFunction(ctx, argv[0])) {
+        return JS_ThrowTypeError(ctx, "expr: requires a function");
+    }
+    JSValue arr = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, arr, 0, JS_NewString(ctx, "__kwik_expr__"));
+    JS_SetPropertyUint32(ctx, arr, 1, JS_DupValue(ctx, argv[0]));
+    return arr;
+}
+
+// invalidateTree() — 显式整树失效兜底（HMR/整页切换/未包 expr 的复杂变更）
+static JSValue js_invalidateTree(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)ctx;
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    if (auto renCb = get_render_callback()) renCb();
+    return JS_UNDEFINED;
 }
 
 // ============================================================================
@@ -1699,7 +1871,7 @@ static JSValue js_theme_provider(JSContext *ctx, JSValueConst this_val, int argc
     JSValue children = JS_NewArray(ctx);
     int n = 0;
     for (int i = first; i < argc; i++) {
-        if (js_value_is_array(ctx, argv[i])) {
+        if (js_value_is_array(ctx, argv[i]) && !isExprMarkerValue(ctx, argv[i])) {
             std::uint32_t len = 0;
             JSValue lenVal = JS_GetPropertyStr(ctx, argv[i], "length");
             JS_ToUint32(ctx, &len, lenVal);
@@ -2102,6 +2274,9 @@ static JSValue js_frameStats(JSContext *ctx, JSValueConst this_val, int argc, JS
 bool register_kwikui_module(QuickJSContext &qctx) {
     JSContext *ctx = qctx.getPtr();
 
+    // 反应层钩子：根渲染作用域追踪（幂等；每次新 context 重挂）
+    exprInstallHooks();
+
     // LazyList 数据源工厂显式注册（替代被链接器丢弃的静态注册：
     // 无人 import kwik.bridge.js_lazy_list_source → 其对象文件不进静态库链接）
     registerLazyListSourceFactory(
@@ -2144,6 +2319,8 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JS_CFUNC_DEF("TextArea", 2, js_textarea),
         JS_CFUNC_DEF("Dropdown", 2, js_dropdown),
         JS_CFUNC_DEF("ref", 3, js_ref),
+        JS_CFUNC_DEF("expr", 1, js_expr),
+        JS_CFUNC_DEF("invalidateTree", 0, js_invalidateTree),
         JS_CFUNC_DEF("Slider", 2, js_slider),
         JS_CFUNC_DEF("ProgressBar", 2, js_progressbar),
         JS_CFUNC_DEF("Switch", 2, js_switch),

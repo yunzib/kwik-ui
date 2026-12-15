@@ -422,26 +422,47 @@ compatibility: opencode
 
 ### ref 解析（JS 侧）
 - `ref(state, "key")` → 返回标记数组 `["__kwik_bind__", state, "key"]`
-- `ref(state, "key", {dataOnly:true})` → 数组第 4 项带 dataOnly 标记
-- `makeElement`/`makeElementHelper` → `resolveAllRefProps(ctx, props)` → 遍历 prop →
-  `resolveRefProp` → 检测 `["__kwik_bind__", ...]` → 读当前值替换 → 注入 `__bind_*State/Key[/DataOnly]`
+- `ref(state, "key", {dataOnly:true})` → 旧选项仍解析保留，不影响渲染决策
+- `makeElement`/`makeElementHelper` → `resolveAllRefProps(ctx, props)`（抑制根读追踪）
+  → 遍历 prop → `resolveRefProp` → 检测 `["__kwik_bind__", ...]` → 读当前值替换 →
+  注入 `__bind_*State/Key`
 - **必须**：`JS_GetOwnPropertyNames` flags 组合 `JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY`，
   单独 `JS_GPN_ENUM_ONLY` 返回 0 条属性
 
+### expr 节点级动态表达式
+- `expr(fn)` → 返回标记数组 `["__kwik_expr__", fn]`
+- props 值位置：`resolveRefProp` 立即求初值替换 prop，并注入 `__expr_{prop}Fn`；
+  `applyBindings` 末尾 `exprReconcilePropBindings` 建立 `PropExprSlot`（ReactiveSlot）
+- children 数组位置：`parseChildrenWithSlots` 识别标记，建 `ChildSlot`/`ChildState`
+  （plan 记录静态 View* 与槽位）；槽位结果支持 null/单节点/数组/嵌套数组，
+  只对槽位旧子节点局部 reconcile，静态兄弟指针不变，增删触发 onUnmount/onMount
+- 反应层（`packages/bridge/src/expr_runtime.cpp`）：
+  - 读取追踪：State `state_get_property` / 嵌套 Proxy get 打点 →
+    `(statePtr, key)`，求值前清旧 deps、成功后换新、异常恢复旧 deps；版本守卫防求值
+    期间写入漏更新；嵌套 Proxy 修改按所属顶层 key 失效
+  - 依赖索引 `(statePtr,key) → ReactiveSlot*`；写入标脏，每帧 `exprFlushPending`
+    合并求值 → TypedProp 比较 → `applyViewPropUpdate`（transition 或
+    setPropertyTyped+markDirty）
+  - 根渲染作用域由 `vm_callbacks` `notify_root_scope` 包裹，记录根渲染读过的 key：
+    写入这些 key 且无 ref/expr 订阅时兼容整树重建并一次性告警；`autoRender` 选项
+    （true/false/默认）控制兼容重建；`invalidateTree()` 显式整树失效
+
 ### 绑定注册（C++ 侧，parse 时）
 - `PropsExtractor::tryRecordBinding` → propMeta 标记 hasBinding
-- `applyBindings(View*, props)` → propMeta.forEachBinding → 读 `__bind_*State/Key/DataOnly`
-  → setBinding（反向）→ BindingRegistry::bind（正向查询表，带 dataOnly）
+- `applyBindings(View*, props)` → propMeta.forEachBinding → 读 `__bind_*State/Key`
+  → setBinding（反向）→ BindingRegistry::bind（正向查询表）
 - **关键顺序**：`setRegisteredRegistry(&bindingRegistry_)` 必须在**首次 parse 之前**调用，
-  否则首次 parse 绑定全丢，需首次 state 变更触发 rebuildTree 才补注册
+  否则首次 parse 绑定全丢
 
-### 增量更新（State 变更时）
-- `state.xxx++` → QuickJS trap → incCb → BindingRegistry::notify → jsValueToTypedProp
-  → setPropertyTyped → markDirty
-- 普通绑定：renCb → setRenderNeeded → rebuildTree（同步派生 UI）
-- dataOnly 绑定：跳过 renCb，只保留脏区重绘
-### 非绑定属性回退
-- `handled=false` → renCb → setRenderNeeded → 主循环 rebuildTree
+### 增量更新（State/HostState 变更时）
+- `state.xxx++` → QuickJS trap / HostState `writeScalar` →
+  `BindingRegistry::notify` 或原生标量 `notifyNative*`（HostState 纯 C++ 槽：
+  shadow 延迟物化，跳过 JSValue 读写往返）→ setPropertyTyped → markDirty
+- 默认不触发根 render；只有根渲染直接读过（未包 ref/expr）的 key 或 `autoRender:true`
+  才 `renCb` → `setRenderNeeded` → `rebuildTree` 兼容旧派生 UI
+- 未绑定且未被根读取的 key 只更新 State；需要显式刷新用 `invalidateTree()`
+- Runtime `tick` 先 flush expr 槽位再处理根重建/布局；`needsFrame/nextWakeupMs`
+  计入待求值槽位；函数式根描述符解析完成后由 `releaseExpandedRoot()` 释放
 
 ## Native Source（四通道数据面）
 

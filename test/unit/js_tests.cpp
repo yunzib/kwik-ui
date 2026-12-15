@@ -110,6 +110,51 @@ static bool eval_module(const char *filename, const std::string &code) {
     return ok;
 }
 
+static JSValue callGlobalValue(JSContext *c, const char *name, int argc = 0, JSValueConst *argv = nullptr) {
+    JSValue g = JS_GetGlobalObject(c);
+    JSValue fn = JS_GetPropertyStr(c, g, name);
+    JS_FreeValue(c, g);
+    JSValue ret = JS_Call(c, fn, JS_UNDEFINED, argc, argv);
+    JS_FreeValue(c, fn);
+    if (JS_IsException(ret)) js_log_pending_exception(c, name);
+    return ret;
+}
+
+static void callGlobalVoid(JSContext *c, const char *name, int argc = 0, JSValueConst *argv = nullptr) {
+    JSValue ret = callGlobalValue(c, name, argc, argv);
+    JS_FreeValue(c, ret);
+}
+
+static int callGlobalInt(JSContext *c, const char *name, int argc = 0, JSValueConst *argv = nullptr) {
+    JSValue ret = callGlobalValue(c, name, argc, argv);
+    int v = 0;
+    if (!JS_IsException(ret)) JS_ToInt32(c, &v, ret);
+    JS_FreeValue(c, ret);
+    return v;
+}
+
+static int globalInt(JSContext *c, const char *name) {
+    JSValue g = JS_GetGlobalObject(c);
+    JSValue v = JS_GetPropertyStr(c, g, name);
+    int r = 0;
+    if (!JS_IsException(v)) JS_ToInt32(c, &r, v);
+    JS_FreeValue(c, v);
+    JS_FreeValue(c, g);
+    return r;
+}
+
+static int globalIntField(JSContext *c, const char *objName, const char *field) {
+    JSValue g = JS_GetGlobalObject(c);
+    JSValue obj = JS_GetPropertyStr(c, g, objName);
+    JSValue v = JS_GetPropertyStr(c, obj, field);
+    int r = 0;
+    if (!JS_IsException(v)) JS_ToInt32(c, &r, v);
+    JS_FreeValue(c, v);
+    JS_FreeValue(c, obj);
+    JS_FreeValue(c, g);
+    return r;
+}
+
 // ── 行为锁: T0-⑥ 数据驱动批 ──
 // ① E9 查重：同 (state,key,view,prop) 重复 bind（reconcile 每轮重绑形态）
 //    notify 只写一次——原纯 insert 同键无界增长、写入 N 倍
@@ -335,7 +380,7 @@ static void test_textview_state_update_reconcile() {
 
     // textview.js 全结构复刻（4 区块：富文本 / 绑定+按钮 / 只读 / getProp-setProp）
     CHECK(eval_module("tv_state_recon.mjs",
-                      "import { Root, View, Text, Button, TextView, State, ref, getProp, setProp } from 'kwikui';\n"
+                      "import { Root, View, Text, Button, TextView, State, ref, expr, getProp, setProp } from 'kwikui';\n"
                       "const form = new State({ content: 'Hello World from State' });\n"
                       "globalThis.__build = () => Root(View({ id: 'root', width: 800, height: 600, background: '#FAFAFA', gap: 8 }, [\n"
                       "    View({ padding: 16 }, [\n"
@@ -354,7 +399,7 @@ static void test_textview_state_update_reconcile() {
                       "    ]),\n"
                       "    View({ height: 1, background: '#E0E0E0' }),\n"
                       "    View({ padding: 16 }, [\n"
-                      "        Text({ text: `State content: ${form.content}`, fontSize: 16, margin: [0, 0, 8, 0] }),\n"
+                      "        Text({ text: expr(() => `State content: ${form.content}`), fontSize: 16, margin: [0, 0, 8, 0] }),\n"
                       "        TextView({ id: 'boundTextview', value: ref(form, 'content'), placeholder: '输入内容...',\n"
                       "                   width: 400, height: 80, borderRadius: 6, background: '#FFFFFF',\n"
                       "                   borderColor: '#E0E0E0', borderWidth: 1 }),\n"
@@ -418,14 +463,15 @@ static void test_textview_state_update_reconcile() {
     collectButtonsProbe_(v1.get(), btns1);
     checkButtonFrames_(btns1, "phaseA");
 
-    // ── 相 B：真实 Tap 点 Clear → form.update（notify 直写活树 + renCb）──
+    // ── 相 B：真实 Tap 点 Clear → form.update（ref 直写 + expr 局部更新，不根重建）──
     CHECK(btns1.size() == 4);
     CHECK(g_renders == 0);
     DispatchEvent tap;
     tap.type = DispatchEvent::Type::Tap;
     View &clearBtn = *btns1[1];
     clearBtn.onEvent(tap);
-    CHECK(g_renders > 0);    // update() 恒触发 renCb（N1 定案）
+    CHECK(g_renders == 0);    // expr/ref 直写不触发根 render
+    CHECK(!exprFlushPending(c));
     TextView *tv1 = findTextViewProbe_(v1.get(), "boundTextview");
     CHECK(tv1 != nullptr && tv1->value().empty());    // 真实 notify 直写已生效
 
@@ -455,6 +501,7 @@ static void test_textview_state_update_reconcile() {
     tap2.type = DispatchEvent::Type::Tap;
     View &resetBtn = *btns2[0];
     resetBtn.onEvent(tap2);
+    CHECK(!exprFlushPending(c));
     JSValue d3 = callGlobal("__build");
     CHECK(!JS_IsException(d3));
     JSValueRef held3(c, d3);
@@ -471,9 +518,9 @@ static void test_textview_state_update_reconcile() {
     teardown_callbacks();
 }
 
-// ── 行为锁: dataOnly 绑定 + typed setProp ──
-// ref(..., {dataOnly:true})：State 变更只直写绑定 View，不触发根 render；
-// 普通绑定仍走 reconcile。setPropNumber/Bool 直写原生属性，不产生 render。
+// ── 行为锁: ref 直写绑定 + typed setProp ──
+// State 写入默认不再根重建：ref 绑定直写 View；dataOnly 选项兼容保留但
+// 不再是判定位。setPropNumber/Bool 直写原生属性，不产生 render。
 static void test_data_only_binding_and_typed_setprop() {
     reset_callbacks();
     JSContext *c = g_ctx->getPtr();
@@ -534,20 +581,20 @@ static void test_data_only_binding_and_typed_setprop() {
     CHECK(g_renders == 0);
     CHECK(t->text_.text == "b");
 
-    // 普通绑定：仍走 render
+    // 普通 ref 绑定：直写 View，不触发根 render（未包 expr 的派生 UI 需自行 expr/invalidate）
     callGlobal("__setTemp");
-    CHECK(g_renders == 1);
+    CHECK(g_renders == 0);
     CHECK(normal->props.width.has_value() && *normal->props.width == 30.0f);
 
-    // update() 双 dataOnly key：直写且跳过 render
+    // update() 批量直写：不触发根 render
     callGlobal("__update");
-    CHECK(g_renders == 1);
+    CHECK(g_renders == 0);
     CHECK(v->props.width.has_value() && *v->props.width == 140.0f);
     CHECK(t->text_.text == "c");
 
     // typed setProp：直写原生属性，无 render；bool getProp 返回原生 true
     callGlobal("__typed");
-    CHECK(g_renders == 1);
+    CHECK(g_renders == 0);
     CHECK(v->props.width.has_value() && *v->props.width == 99.0f);
     CHECK(normal->props.disabled == true);
     {
@@ -577,14 +624,16 @@ static void test_host_state_and_cpp_setprop() {
 
     CHECK(eval_module("host_state.mjs",
                       "import { Root, View, Text, HostState, ref } from 'kwikui';\n"
-                      "const plc = new HostState('plc', { temp: 20, label: 'a', width: 50 });\n"
+                      "const plc = new HostState('plc', { temp: 20, label: 'a', width: 50, numText: '1' });\n"
                       "globalThis.__initialTemp = plc.temp;\n"
+                      "globalThis.__getTemp = () => plc.temp;\n"
                       "const chain = new HostState('chain', { x: 1 });\n"
                       "globalThis.__hostStateOk = (chain.x === 1);\n"
                       "globalThis.__build = () => Root(View({ id: 'root', width: 400, height: 300 }, [\n"
                       "  View({ id: 'v', width: ref(plc, 'width'), height: 10 }),\n"
                       "  Text({ id: 't', text: ref(plc, 'label') }),\n"
                       "  Text({ id: 'd', text: `T=${plc.temp}` }),\n"
+                      "  Text({ id: 'nt', text: ref(plc, 'numText') }),\n"
                       "  View({ id: 'b', width: 10, height: 10 }),\n"
                       "]));\n"
                       "export default null;\n"));
@@ -615,38 +664,547 @@ static void test_host_state_and_cpp_setprop() {
     View *v = root->findById("v");
     View *b = root->findById("b");
     auto *t = dynamic_cast<Text *>(root->findById("t"));
-    CHECK(v && b && t);
+    auto *nt = dynamic_cast<Text *>(root->findById("nt"));
+    CHECK(v && b && t && nt);
     CHECK(g_renders == 0);
 
-    // C++ 直写 State：普通绑定 → 直写 + reconcile
+    // C++ 直写 State：ref 绑定直写 View，不触发根 render
     CHECK(HostStateRegistry::setString(c, "plc", "label", "b"));
-    CHECK(g_renders == 1);
+    CHECK(g_renders == 0);
     CHECK(t->text_.text == "b");
 
     CHECK(HostStateRegistry::setNumber(c, "plc", "width", 120));
-    CHECK(g_renders == 2);
+    CHECK(g_renders == 0);
     CHECK(v->props.width.has_value() && *v->props.width == 120.0f);
+
+    // 类型不兼容的绑定回退 JS 转换（number → string prop）
+    CHECK(HostStateRegistry::setNumber(c, "plc", "numText", 123));
+    CHECK(g_renders == 0);
+    CHECK(nt->text_.text == "123");
 
     // C++ setProp：直写 View，不产生 render（即使 prop 已有绑定）
     CHECK(HostProp::setNumber(c, "v", "width", 77));
-    CHECK(g_renders == 2);
+    CHECK(g_renders == 0);
     CHECK(v->props.width.has_value() && *v->props.width == 77.0f);
 
     CHECK(HostProp::setString(c, "t", "text", "host"));
-    CHECK(g_renders == 2);
+    CHECK(g_renders == 0);
     CHECK(t->text_.text == "host");
 
     CHECK(HostProp::setBool(c, "b", "disabled", true));
-    CHECK(g_renders == 2);
+    CHECK(g_renders == 0);
     CHECK(b->props.disabled == true);
 
-    // 未绑定 key：State 变更走 render（派生 UI 需要重建）
+    // 未绑定 key（未被根渲染读取、未包 expr）：只更新 State，不触发根 render
     CHECK(HostStateRegistry::setNumber(c, "plc", "temp", 30));
-    CHECK(g_renders == 3);
+    CHECK(g_renders == 0);
+    // 原生 shadow 在 JS 读取时物化回 State backing
+    CHECK(callGlobalInt(c, "__getTemp") == 30);
+    CHECK(HostStateRegistry::setNumber(c, "plc", "temp", 31));
+    CHECK(callGlobalInt(c, "__getTemp") == 31);
 
     HostStateRegistry::clear(c);
     setRegisteredRegistry(nullptr);
     g_ctx->setUserPointer(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: expr(fn) 属性绑定 — 依赖追踪 / 局部直写 / 值相等跳过 / 动态依赖 ──
+static void test_expr_prop_binding_reactive() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    CHECK(eval_module("expr_prop.mjs", R"JS(
+import { Root, View, Text, State, expr, invalidateTree } from 'kwikui';
+const s = new State({ a: 1, b: 10, flag: true, user: { name: 'ann' } });
+globalThis.__cnt = { a: 0, b: 0, dyn: 0, user: 0 };
+globalThis.__resetCnt = () => { __cnt.a = 0; __cnt.b = 0; __cnt.dyn = 0; __cnt.user = 0; };
+globalThis.__build = () => Root(View({ id: 'root', width: 400, height: 300 }, [
+  Text({ id: 'ta', text: expr(() => { __cnt.a++; return 'A=' + s.a; }) }),
+  Text({ id: 'tb', text: expr(() => { __cnt.b++; return 'B=' + s.b; }) }),
+  Text({ id: 'td', text: expr(() => { __cnt.dyn++; return s.flag ? 'a' + s.a : 'b' + s.b; }) }),
+  Text({ id: 'tu', text: expr(() => { __cnt.user++; return 'U=' + s.user.name; }) }),
+  View({ id: 'vw', width: expr(() => s.a * 10), height: 10 }),
+]));
+globalThis.__setA = (v) => { s.a = v; };
+globalThis.__setB = (v) => { s.b = v; };
+globalThis.__setFlag = (v) => { s.flag = v; };
+globalThis.__setName = (v) => { s.user.name = v; };
+globalThis.__upd = (v) => { s.update({ a: v, b: v + 1 }); };
+globalThis.__invokeInvalidate = () => invalidateTree();
+ export default null;
+)JS"));
+    JSValue d = callGlobalValue(c, "__build");
+    CHECK(!JS_IsException(d));
+    JSValueRef held(c, d);
+    auto root = ElementParser::parseNode(held);
+    CHECK(root != nullptr);
+    if (root) {
+        auto *ta = dynamic_cast<Text *>(root->findById("ta"));
+        auto *tb = dynamic_cast<Text *>(root->findById("tb"));
+        auto *td = dynamic_cast<Text *>(root->findById("td"));
+        auto *tu = dynamic_cast<Text *>(root->findById("tu"));
+        View *vw = root->findById("vw");
+        CHECK(ta && tb && td && tu && vw);
+        if (ta && tb && td && tu && vw) {
+            CHECK(ta->text_.text == "A=1");
+            CHECK(tb->text_.text == "B=10");
+            CHECK(td->text_.text == "a1");
+            CHECK(tu->text_.text == "U=ann");
+            CHECK(vw->props.width.has_value() && *vw->props.width == 10.0f);
+            CHECK(!exprHasPendingUpdates());
+            CHECK(g_renders == 0);
+
+            auto invokeInt = [&](const char *fn, int v) {
+                JSValue a = JS_NewInt32(c, v);
+                callGlobalVoid(c, fn, 1, &a);
+                JS_FreeValue(c, a);
+            };
+            auto invokeBool = [&](const char *fn, bool v) {
+                JSValue a = JS_NewBool(c, v);
+                callGlobalVoid(c, fn, 1, &a);
+                JS_FreeValue(c, a);
+            };
+            auto invokeStr = [&](const char *fn, const char *v) {
+                JSValue a = JS_NewString(c, v);
+                callGlobalVoid(c, fn, 1, &a);
+                JS_FreeValue(c, a);
+            };
+
+            // ① 单 key 写入：只重算依赖该 key 的 expr，直写 View，不根重建
+            callGlobalVoid(c, "__resetCnt");
+            root->clearAllDirtySubtree();
+            invokeInt("__setA", 4);
+            CHECK(g_renders == 0);
+            CHECK(exprHasPendingUpdates());
+            CHECK(!exprFlushPending(c));
+            CHECK(!exprHasPendingUpdates());
+            CHECK(ta->text_.text == "A=4");
+            CHECK(td->text_.text == "a4");
+            CHECK(vw->props.width.has_value() && *vw->props.width == 40.0f);
+            CHECK(globalIntField(c, "__cnt", "a") == 1);
+            CHECK(globalIntField(c, "__cnt", "b") == 0);
+            CHECK(globalIntField(c, "__cnt", "dyn") == 1);
+            CHECK(globalIntField(c, "__cnt", "user") == 0);
+
+            // ② 值相等：仍求值但不 setPropertyTyped / 不 markDirty
+            root->clearAllDirtySubtree();
+            callGlobalVoid(c, "__resetCnt");
+            invokeInt("__setA", 4);
+            CHECK(!exprFlushPending(c));
+            CHECK(globalIntField(c, "__cnt", "a") == 1);
+            CHECK(!root->hasDirtySubtree());
+
+            // ③ 动态依赖切换：flag false 后 td 只依赖 b，a 写入不再求值 td
+            callGlobalVoid(c, "__resetCnt");
+            invokeBool("__setFlag", false);
+            CHECK(g_renders == 0);
+            CHECK(!exprFlushPending(c));
+            CHECK(td->text_.text == "b10");
+            CHECK(globalIntField(c, "__cnt", "dyn") == 1);
+            CHECK(globalIntField(c, "__cnt", "a") == 0);
+            callGlobalVoid(c, "__resetCnt");
+            invokeInt("__setA", 5);
+            CHECK(!exprFlushPending(c));
+            CHECK(ta->text_.text == "A=5");
+            CHECK(td->text_.text == "b10");
+            CHECK(globalIntField(c, "__cnt", "a") == 1);
+            CHECK(globalIntField(c, "__cnt", "dyn") == 0);
+            callGlobalVoid(c, "__resetCnt");
+            invokeInt("__setB", 20);
+            CHECK(!exprFlushPending(c));
+            CHECK(tb->text_.text == "B=20");
+            CHECK(td->text_.text == "b20");
+            CHECK(globalIntField(c, "__cnt", "b") == 1);
+            CHECK(globalIntField(c, "__cnt", "dyn") == 1);
+
+            // ④ 嵌套 Proxy：state.user.name 写入按顶层 key 'user' 失效 expr
+            callGlobalVoid(c, "__resetCnt");
+            invokeStr("__setName", "bob");
+            CHECK(g_renders == 0);
+            CHECK(!exprFlushPending(c));
+            CHECK(tu->text_.text == "U=bob");
+            CHECK(globalIntField(c, "__cnt", "user") == 1);
+
+            // ⑤ state.update 批量写入：多 key 同帧合并求值，不根重建
+            callGlobalVoid(c, "__resetCnt");
+            invokeInt("__upd", 7);
+            CHECK(g_renders == 0);
+            CHECK(!exprFlushPending(c));
+            CHECK(ta->text_.text == "A=7");
+            CHECK(tb->text_.text == "B=8");
+            CHECK(td->text_.text == "b8");
+            CHECK(vw->props.width.has_value() && *vw->props.width == 70.0f);
+            CHECK(globalIntField(c, "__cnt", "a") == 1);
+            CHECK(globalIntField(c, "__cnt", "b") == 1);
+            CHECK(globalIntField(c, "__cnt", "dyn") == 1);
+            CHECK(globalIntField(c, "__cnt", "user") == 0);
+
+            // ⑥ 显式整树失效入口
+            callGlobalVoid(c, "__invokeInvalidate");
+            CHECK(g_renders == 1);
+        }
+    }
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: expr 异常保留旧值并恢复依赖；HostState 直写走 expr 不根重建 ──
+static void test_expr_exception_and_host_state() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    CHECK(eval_module("expr_err.mjs", R"JS(
+import { Root, Text, State, expr } from 'kwikui';
+const s = new State({ n: 1, boom: false });
+globalThis.__buildE = () => Root(Text({
+  id: 'e',
+  text: expr(() => { if (s.boom) throw new Error('expr boom'); return 'ok=' + s.n; }),
+}));
+globalThis.__setN = (v) => { s.n = v; };
+globalThis.__setBoom = (v) => { s.boom = v; };
+ export default null;
+)JS"));
+    JSValue de = callGlobalValue(c, "__buildE");
+    CHECK(!JS_IsException(de));
+    JSValueRef heldE(c, de);
+    auto rootE = ElementParser::parseNode(heldE);
+    CHECK(rootE != nullptr);
+    if (rootE) {
+        auto *te = dynamic_cast<Text *>(rootE->findById("e"));
+        CHECK(te != nullptr);
+        if (te) {
+            CHECK(te->text_.text == "ok=1");
+            JSValue a2 = JS_NewInt32(c, 2);
+            callGlobalVoid(c, "__setN", 1, &a2);
+            JS_FreeValue(c, a2);
+            CHECK(!exprFlushPending(c));
+            CHECK(te->text_.text == "ok=2");
+            JSValue bt = JS_NewBool(c, true);
+            callGlobalVoid(c, "__setBoom", 1, &bt);
+            JS_FreeValue(c, bt);
+            CHECK(!exprFlushPending(c));
+            CHECK(te->text_.text == "ok=2");    // 异常保留旧值
+            JSValue a3 = JS_NewInt32(c, 3);
+            callGlobalVoid(c, "__setN", 1, &a3);
+            JS_FreeValue(c, a3);
+            CHECK(!exprFlushPending(c));
+            CHECK(te->text_.text == "ok=2");
+            JSValue bf = JS_NewBool(c, false);
+            callGlobalVoid(c, "__setBoom", 1, &bf);
+            JS_FreeValue(c, bf);
+            CHECK(!exprFlushPending(c));
+            CHECK(te->text_.text == "ok=3");
+            CHECK(g_renders == 0);
+        }
+    }
+
+    // HostState C++ 直写 + 嵌套数组/对象 Proxy → expr 局部更新
+    CHECK(HostStateRegistry::setNumber(c, "hx", "temp", 5));
+    CHECK(eval_module("expr_host.mjs", R"JS(
+import { Root, View, Text, HostState, State, expr } from 'kwikui';
+const h = new HostState('hx', { temp: 1 });
+const s = new State({ items: [{ t: 'a' }], user: { name: 'x' } });
+globalThis.__buildH = () => Root(View({ id: 'rootH', width: 300, height: 200 }, [
+  Text({ id: 'ht', text: expr(() => 'T=' + h.temp) }),
+  Text({ id: 'hi', text: expr(() => 'N=' + s.items.length) }),
+  Text({ id: 'hu', text: expr(() => 'U=' + s.user.name) }),
+]));
+globalThis.__push = () => { s.items.push({ t: 'b' }); };
+globalThis.__rename = () => { s.user.name = 'y'; };
+ export default null;
+)JS"));
+    // HostState pending latest 覆盖初值：slot 捕获初值应为 5
+    JSValue dh = callGlobalValue(c, "__buildH");
+    CHECK(!JS_IsException(dh));
+    JSValueRef heldH(c, dh);
+    auto rootH = ElementParser::parseNode(heldH);
+    CHECK(rootH != nullptr);
+    if (rootH) {
+        auto *ht = dynamic_cast<Text *>(rootH->findById("ht"));
+        auto *hi = dynamic_cast<Text *>(rootH->findById("hi"));
+        auto *hu = dynamic_cast<Text *>(rootH->findById("hu"));
+        CHECK(ht && hi && hu);
+        if (ht && hi && hu) {
+            CHECK(ht->text_.text == "T=5");
+            CHECK(hi->text_.text == "N=1");
+            CHECK(hu->text_.text == "U=x");
+            CHECK(!exprHasPendingUpdates());
+            int renders0 = g_renders;
+            CHECK(HostStateRegistry::setNumber(c, "hx", "temp", 9));
+            CHECK(g_renders == renders0);
+            CHECK(exprHasPendingUpdates());
+            CHECK(!exprFlushPending(c));
+            CHECK(ht->text_.text == "T=9");
+
+            callGlobalVoid(c, "__push");
+            CHECK(g_renders == renders0);
+            CHECK(!exprFlushPending(c));
+            CHECK(hi->text_.text == "N=2");
+
+            callGlobalVoid(c, "__rename");
+            CHECK(g_renders == renders0);
+            CHECK(!exprFlushPending(c));
+            CHECK(hu->text_.text == "U=y");
+        }
+    }
+
+    HostStateRegistry::clear(c);
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 根渲染读取兼容重建 / autoRender 开关 / invalidateTree ──
+static void test_expr_root_read_and_autorender_options() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    CHECK(eval_module("expr_rootread.mjs", R"JS(
+import { Root, Text, State, invalidateTree } from 'kwikui';
+const legacy = new State({ n: 1 });
+const optOut = new State({ n: 1 }, { autoRender: false });
+const force = new State({ x: 0 }, { autoRender: true });
+globalThis.__setLegacy = (v) => { legacy.n = v; };
+globalThis.__setOptOut = (v) => { optOut.n = v; };
+globalThis.__setForce = (v) => { force.x = v; };
+globalThis.__invalidate = () => invalidateTree();
+ export default () => Root(Text({ text: `L=${legacy.n},O=${optOut.n}` }));
+)JS"));
+    JSValue a2 = JS_NewInt32(c, 2);
+    callGlobalVoid(c, "__setLegacy", 1, &a2);
+    CHECK(g_renders == 1);    // 根渲染读过 legacy.n → 兼容重建
+    callGlobalVoid(c, "__setOptOut", 1, &a2);
+    CHECK(g_renders == 1);    // autoRender:false 关闭自动根重建
+    callGlobalVoid(c, "__setForce", 1, &a2);
+    CHECK(g_renders == 2);    // autoRender:true 强制兼容重建
+    JS_FreeValue(c, a2);
+    callGlobalVoid(c, "__invalidate");
+    CHECK(g_renders == 3);    // 显式整树失效
+
+    teardown_callbacks();
+}
+
+// ── 行为锁: children expr(fn) 槽位局部 reconcile（静态兄弟指针不变/增删生命周期）──
+static void test_expr_children_slots() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    CHECK(eval_module("expr_children.mjs", R"JS(
+import { Root, View, Flex, Text, State, expr } from 'kwikui';
+const s = new State({ show: true, label: 'x', items: [{ t: 'a' }] });
+globalThis.__mounts = 0;
+globalThis.__unmounts = 0;
+globalThis.__slotEvals = 0;
+globalThis.__resetLc = () => { __mounts = 0; __unmounts = 0; __slotEvals = 0; };
+globalThis.__build = () => View({ id: 'root', width: 400, height: 300 }, [
+  Text({ id: 'lead', text: 'lead' }),
+  expr(() => {
+    __slotEvals++;
+    return s.show ? [
+      Text({ id: 'itemA', text: expr(() => 'A:' + s.label),
+             onMount: () => { __mounts++; }, onUnmount: () => { __unmounts++; } }),
+      Text({ id: 'itemB', text: 'B' }),
+    ] : null;
+  }),
+  Flex({ id: 'list' }, [
+    expr(() => s.items.map((it) => Text({ text: it.t }))),
+  ]),
+  Text({ id: 'tail', text: 'tail' }),
+]);
+globalThis.__setShow = (v) => { s.show = v; };
+globalThis.__setLabel = (v) => { s.label = v; };
+globalThis.__push = () => { s.items.push({ t: 'b' }); };
+ export default null;
+)JS"));
+    JSValue d = callGlobalValue(c, "__build");
+    CHECK(!JS_IsException(d));
+    JSValueRef held(c, d);
+    auto root = ElementParser::parseNode(held);
+    CHECK(root != nullptr);
+    if (root) {
+        View *lead = root->findById("lead");
+        View *tail = root->findById("tail");
+        View *list = root->findById("list");
+        auto *itemA = dynamic_cast<Text *>(root->findById("itemA"));
+        View *itemB = root->findById("itemB");
+        CHECK(lead && tail && list && itemA && itemB);
+        CHECK(root->children.size() == 5);    // lead, itemA, itemB, list, tail
+        if (root->children.size() == 5) {
+            CHECK(root->children[0].get() == lead);
+            CHECK(root->children[1].get() == itemA);
+            CHECK(root->children[2].get() == itemB);
+            CHECK(root->children[3].get() == list);
+            CHECK(root->children[4].get() == tail);
+        }
+        CHECK(list && list->children.size() == 1);
+        if (list && list->children.size() == 1) {
+            auto *t0 = dynamic_cast<Text *>(list->children[0].get());
+            CHECK(t0 && t0->text_.text == "a");
+        }
+        CHECK(itemA && itemA->text_.text == "A:x");
+        ElementParser::firePendingMounts(root.get());
+        CHECK(globalInt(c, "__mounts") == 1);
+        callGlobalVoid(c, "__resetLc");
+
+        // ① 内层属性 expr 更新：只重算属性槽，槽位本身不重求值，静态兄弟指针不变
+        JSValue sy = JS_NewString(c, "y");
+        callGlobalVoid(c, "__setLabel", 1, &sy);
+        JS_FreeValue(c, sy);
+        CHECK(g_renders == 0);
+        CHECK(!exprFlushPending(c));
+        CHECK(itemA && itemA->text_.text == "A:y");
+        CHECK(root->findById("itemA") == itemA);
+        CHECK(globalInt(c, "__slotEvals") == 0);
+        CHECK(root->findById("lead") == lead && root->findById("tail") == tail);
+
+        // ② 槽位返回 null：仅移除该槽位子节点，父局部标脏，onUnmount 触发
+        JSValue bf = JS_NewBool(c, false);
+        callGlobalVoid(c, "__setShow", 1, &bf);
+        JS_FreeValue(c, bf);
+        CHECK(g_renders == 0);
+        CHECK(exprFlushPending(c));    // 槽位结构变化
+        CHECK(root->children.size() == 3);
+        if (root->children.size() == 3) {
+            CHECK(root->children[0].get() == lead);
+            CHECK(root->children[1].get() == list);
+            CHECK(root->children[2].get() == tail);
+        }
+        CHECK(globalInt(c, "__unmounts") == 1);
+        CHECK(globalInt(c, "__mounts") == 0);
+        CHECK(root->findById("itemA") == nullptr);
+
+        // ③ 槽位恢复：重新创建子节点，静态兄弟仍为原指针，onMount 触发
+        callGlobalVoid(c, "__resetLc");
+        JSValue bt = JS_NewBool(c, true);
+        callGlobalVoid(c, "__setShow", 1, &bt);
+        JS_FreeValue(c, bt);
+        CHECK(exprFlushPending(c));
+        CHECK(root->children.size() == 5);
+        if (root->children.size() == 5) {
+            CHECK(root->children[0].get() == lead);
+            CHECK(root->children[4].get() == tail);
+        }
+        auto *itemA2 = dynamic_cast<Text *>(root->findById("itemA"));
+        CHECK(itemA2 != nullptr && itemA2->text_.text == "A:y");
+        CHECK(globalInt(c, "__mounts") == 1);
+
+        // ④ 嵌套数组 Proxy 驱动的槽位：items.push → 槽位局部增加子节点
+        CHECK(list && list->children.size() == 1);
+        callGlobalVoid(c, "__push");
+        CHECK(g_renders == 0);
+        CHECK(exprFlushPending(c));
+        CHECK(list && list->children.size() == 2);
+        if (list && list->children.size() == 2) {
+            auto *t0 = dynamic_cast<Text *>(list->children[0].get());
+            auto *t1 = dynamic_cast<Text *>(list->children[1].get());
+            CHECK(t0 && t0->text_.text == "a");
+            CHECK(t1 && t1->text_.text == "b");
+        }
+        CHECK(root->findById("lead") == lead && root->findById("tail") == tail);
+
+        // ⑤ 整树 reconcile 兼容槽位：静态与槽位子节点按 id 复用
+        JSValue d2 = callGlobalValue(c, "__build");
+        CHECK(!JS_IsException(d2));
+        JSValueRef held2(c, d2);
+        View *oldLead = lead;
+        View *oldTail = tail;
+        View *oldItemA = root->findById("itemA");
+        auto root2 = ElementParser::reconcile(c, held2.raw(), std::move(root));
+        CHECK(root2 != nullptr);
+        if (root2) {
+            CHECK(root2->children.size() == 5);
+            CHECK(root2->findById("lead") == oldLead);
+            CHECK(root2->findById("tail") == oldTail);
+            CHECK(root2->findById("itemA") == oldItemA);
+            View *list2 = root2->findById("list");
+            CHECK(list2 && list2->children.size() == 2);
+            root = std::move(root2);
+        }
+    }
+    root.reset();
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 元素级 expr 兜底（children 槽位返回整元素描述符，局部 reconcile）──
+static void test_expr_element_fallback() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    CHECK(eval_module("expr_elem.mjs", R"JS(
+import { View, Flex, Text, State, expr } from 'kwikui';
+const s = new State({ mode: 'text', on: true });
+globalThis.__evals = 0;
+globalThis.__mounts = 0;
+globalThis.__unmounts = 0;
+globalThis.__reset = () => { __evals = 0; __mounts = 0; __unmounts = 0; };
+globalThis.__build = () => View({ id: 'root', width: 400, height: 300 }, [
+  Text({ id: 'keep', text: 'keep' }),
+  expr(() => {
+    __evals++;
+    if (s.mode === 'text') {
+      return Text({ id: 'dyn', text: s.on ? 'ON' : 'OFF',
+                    onMount: () => { __mounts++; }, onUnmount: () => { __unmounts++; } });
+    }
+    return Flex({ id: 'dyn', direction: 'row' }, [
+      Text({ id: 'inner', text: 'flex' }),
+    ]);
+  }),
+]);
+globalThis.__toggle = (v) => { s.on = v; };
+globalThis.__mode = (v) => { s.mode = v; };
+ export default null;
+)JS"));
+    JSValue d = callGlobalValue(c, "__build");
+    CHECK(!JS_IsException(d));
+    JSValueRef held(c, d);
+    auto root = ElementParser::parseNode(held);
+    CHECK(root != nullptr);
+    if (root) {
+        View *keep = root->findById("keep");
+        auto *dyn = dynamic_cast<Text *>(root->findById("dyn"));
+        CHECK(keep && dyn && dyn->text_.text == "ON");
+        CHECK(root->children.size() == 2);
+        ElementParser::firePendingMounts(root.get());
+        CHECK(globalInt(c, "__mounts") == 1);
+        callGlobalVoid(c, "__reset");
+
+        // ① 槽位依赖切换：整元素描述符重求值，但类型一致原地复用
+        JSValue bf = JS_NewBool(c, false);
+        callGlobalVoid(c, "__toggle", 1, &bf);
+        JS_FreeValue(c, bf);
+        CHECK(g_renders == 0);
+        CHECK(!exprFlushPending(c));
+        CHECK(root->findById("dyn") == dyn);
+        CHECK(dyn && dyn->text_.text == "OFF");
+        CHECK(globalInt(c, "__evals") == 1);
+        CHECK(globalInt(c, "__mounts") == 0);
+        CHECK(globalInt(c, "__unmounts") == 0);
+        CHECK(root->findById("keep") == keep);
+
+        // ② 类型切换：局部销毁旧元素并新建 Flex，静态兄弟不变
+        JSValue ms = JS_NewString(c, "flex");
+        callGlobalVoid(c, "__mode", 1, &ms);
+        JS_FreeValue(c, ms);
+        CHECK(g_renders == 0);
+        CHECK(exprFlushPending(c));
+        CHECK(globalInt(c, "__evals") == 2);
+        CHECK(globalInt(c, "__unmounts") == 1);
+        CHECK(root->findById("dyn") != nullptr);
+        CHECK(root->findById("dyn") && root->findById("dyn")->type() == ElementType::FlexLayout);
+        CHECK(root->findById("inner") != nullptr);
+        CHECK(root->findById("keep") == keep);
+        CHECK(root->children.size() == 2);
+    }
+    root.reset();
+    setRegisteredRegistry(nullptr);
     teardown_callbacks();
 }
 
@@ -1493,8 +2051,7 @@ static void test_state_update_enumerates_string_keys() {
     CHECK(std::find(g_keys.begin(), g_keys.end(), "a") != g_keys.end());
     CHECK(std::find(g_keys.begin(), g_keys.end(), "b") != g_keys.end());
     CHECK(std::find(g_keys.begin(), g_keys.end(), "c") != g_keys.end());
-    CHECK(g_renders == 1);    // N1 定案（保守方案）：update 批量回写后无条件触发全量重建
-                              // （每调用一次 update 一次；派生 UI 一致性优先，性能挂 ⑨ 评估）
+    CHECK(g_renders == 0);    // update 只逐键通知绑定/expr，不自动根 render
 
     teardown_callbacks();
 }
@@ -3286,6 +3843,11 @@ int main() {
     test_textview_state_update_reconcile();    // 复现探针：textview demo 点击按钮后按钮消失
     test_data_only_binding_and_typed_setprop();
     test_host_state_and_cpp_setprop();
+    test_expr_prop_binding_reactive();           // expr 属性绑定 + 依赖失效 + 局部直写
+    test_expr_exception_and_host_state();        // expr 异常保旧值 + HostState/嵌套 Proxy
+    test_expr_root_read_and_autorender_options(); // 根读兼容 + autoRender 开关 + invalidateTree
+    test_expr_children_slots();                  // children expr 槽位局部 reconcile
+    test_expr_element_fallback();                // 元素级 expr 兜底局部 reconcile
     test_source_registry_and_writers();
     test_native_sources_in_components();
     test_channel_command_to_source_writer();

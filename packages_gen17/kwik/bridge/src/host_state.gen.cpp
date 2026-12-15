@@ -56,37 +56,49 @@ void applyPending(JSContext *ctx, const std::string &name, StateData *sd) {
     if (ctxIt->second.empty()) g_pending.erase(ctxIt);
 }
 
-bool writeValue(JSContext *ctx, HostStateEntry &entry, const std::string &key, JSValue value) {
+bool writeScalar(JSContext *ctx, HostStateEntry &entry, const std::string &key, NativeScalar scalar) {
     StateData *sd = entry.sd;
-    JSAtom atom = JS_NewAtomLen(ctx, key.data(), key.size());
-    if (atom == JS_ATOM_NULL) {
-        JS_FreeValue(ctx, value);
-        return false;
-    }
-    // 写 backing data：不经过 State exotic set_property trap，避免重复 JS 通知；
-    // 后续手动走 BindingRegistry/renCb，与 JS 侧赋值同一出口。
-    if (JS_SetProperty(ctx, sd->data, atom, value) < 0) {
+    // 原生标量直写槽：值先落 shadow；命中纯 C++ ref 绑定直接转 TypedProp
+    // 写 View，不构造 JSValue 也不调用 QuickJS 读写。JS/expr 读取该 key 时
+    // 由 state_get_property 物化回 data；类型不兼容的绑定回退 JS 路径。
+    sd->nativeScalars[key] = std::move(scalar);
+
+    NativeNotifyResult nr = NativeNotifyResult::None;
+    const NativeScalar &stored = sd->nativeScalars[key];
+    if (stored.kind == NativeScalar::Kind::Number)
+        nr = notifyNativeStateNumber(entry.statePtr, key.c_str(), stored.number);
+    else if (stored.kind == NativeScalar::Kind::Bool)
+        nr = notifyNativeStateBool(entry.statePtr, key.c_str(), stored.boolean);
+    else
+        nr = notifyNativeStateString(entry.statePtr, key.c_str(), stored.text);
+
+    if (nr == NativeNotifyResult::Fallback) {
+        materializeNativeScalar(ctx, sd, key.c_str());
+        JSAtom atom = JS_NewAtomLen(ctx, key.data(), key.size());
+        if (atom == JS_ATOM_NULL) return false;
+        JSValue current = JS_GetProperty(ctx, sd->data, atom);
         JS_FreeAtom(ctx, atom);
-        return false;
-    }
-
-    JSValue current = JS_GetProperty(ctx, sd->data, atom);
-    JS_FreeAtom(ctx, atom);
-    if (JS_IsException(current)) {
+        if (JS_IsException(current)) {
+            JS_FreeValue(ctx, current);
+            return false;
+        }
+        if (auto incCb = get_incremental_callback()) incCb(entry.statePtr, key.c_str(), ctx, current);
         JS_FreeValue(ctx, current);
-        return false;
     }
 
-    bool handled = false;
-    bool dataOnly = false;
-    if (auto incCb = get_incremental_callback()) {
-        handled = incCb(entry.statePtr, key.c_str(), ctx, current);
-        if (handled) dataOnly = lastBindingNotifyDataOnly();
-    }
-    JS_FreeValue(ctx, current);
+    const bool rootRead = exprStateKeyReadByRootRender(entry.statePtr, key.c_str());
+    exprNotifyStateWrite(entry.statePtr, key.c_str());
 
-    // 普通/混合绑定仍需 reconcile；dataOnly 只保留脏区重绘。
-    if (auto renCb = get_render_callback(); renCb && !(handled && dataOnly)) renCb();
+    // 与 JS 侧 State 写入同语义：expr/ref 直写不重建整树；仅旧根渲染
+    // 读取过的 key（或 autoRender:true）保留兼容自动重建。
+    bool autoNeed = false;
+    if (sd->autoRenderMode > 0)
+        autoNeed = true;
+    else if (sd->autoRenderMode == 0)
+        autoNeed = rootRead;
+    if (autoNeed) {
+        if (auto renCb = get_render_callback()) renCb();
+    }
     return true;
 }
 }    // namespace
@@ -127,14 +139,24 @@ bool HostStateRegistry::has(JSContext *ctx, const std::string &name) {
 
 bool HostStateRegistry::setNumber(JSContext *ctx, const std::string &name, const std::string &key, double value) {
     if (!ctx || !std::isfinite(value)) return false;
-    if (auto *entry = findState(ctx, name)) return writeValue(ctx, *entry, key, JS_NewFloat64(ctx, value));
+    if (auto *entry = findState(ctx, name)) {
+        NativeScalar scalar;
+        scalar.kind = NativeScalar::Kind::Number;
+        scalar.number = value;
+        return writeScalar(ctx, *entry, key, std::move(scalar));
+    }
     g_pending[ctx][name][key] = value;    // JS HostState 尚未构造：存 latest
     return true;
 }
 
 bool HostStateRegistry::setBool(JSContext *ctx, const std::string &name, const std::string &key, bool value) {
     if (!ctx) return false;
-    if (auto *entry = findState(ctx, name)) return writeValue(ctx, *entry, key, JS_NewBool(ctx, value));
+    if (auto *entry = findState(ctx, name)) {
+        NativeScalar scalar;
+        scalar.kind = NativeScalar::Kind::Bool;
+        scalar.boolean = value;
+        return writeScalar(ctx, *entry, key, std::move(scalar));
+    }
     g_pending[ctx][name][key] = value;
     return true;
 }
@@ -142,8 +164,12 @@ bool HostStateRegistry::setBool(JSContext *ctx, const std::string &name, const s
 bool HostStateRegistry::setString(JSContext *ctx, const std::string &name, const std::string &key,
                                   const std::string &value) {
     if (!ctx) return false;
-    if (auto *entry = findState(ctx, name))
-        return writeValue(ctx, *entry, key, JS_NewStringLen(ctx, value.data(), value.size()));
+    if (auto *entry = findState(ctx, name)) {
+        NativeScalar scalar;
+        scalar.kind = NativeScalar::Kind::String;
+        scalar.text = value;
+        return writeScalar(ctx, *entry, key, std::move(scalar));
+    }
     g_pending[ctx][name][key] = value;
     return true;
 }

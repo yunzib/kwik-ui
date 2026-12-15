@@ -2,10 +2,10 @@
 // 宿主：test/example.cpp 的 DataPlaneDemo::setup()（./example.exe dataplane）
 //
 // 约定：
-//   - HostState 的 5 个 key 都绑定 dataOnly，C++ 直写不触发 reconcile；
+//   - HostState 的 5 个 key 都由 ref 直写绑定，C++ 写入不触发 reconcile；
 //   - Native Source 的数据由 C++ Writer 写，JS 只传 source 名字/配置；
 //   - setProp 目标只由 C++ 写（id 在 JS 侧声明），页面不重建故不会被覆盖；
-//   - Channel 只走命令/事件，结果写回 State 的 dataOnly key。
+//   - Channel 只走命令/事件，结果写回页面 State 的 ref 绑定 key。
 import {
     Flex, View, Text, Button, Checkbox, ProgressBar, State, HostState, ref,
     channel, Chart, Table, LazyList, getSourceSnapshot,
@@ -17,12 +17,12 @@ const plc = new HostState("plc", {
     temp: 20, running: false, speed: 0, status: "待机", label: "T=20.0°C",
 });
 
-// 页面本地状态（Channel / 快照回显）；dataOnly 绑定避免任何 reconcile。
+// 页面本地状态（Channel / 快照回显）；ref 直写绑定不触发 reconcile。
 const ui = new State({
     status: "就绪", result: "—", tick: "等待 C++ 心跳…", snap: "—",
 });
 
-// ── 通道 4：Channel 接收（C++ → JS 通知；回调写 State 的 dataOnly key）──
+// ── 通道 4：Channel 接收（C++ → JS 通知；回调写 State 的绑定 key）──
 channel.on("demo:notify", (d) => {
     ui.status = "C++ 通知：" + d;
 });
@@ -69,22 +69,22 @@ export default () => Flex({
     Flex({ direction: "row", gap: 10 }, [
         card("① HostState · rt.state('plc').setNumber/setBool/setString", [
             Text({
-                text: ref(plc, "label", { dataOnly: true }),
+                text: ref(plc, "label"),
                 fontSize: 24, fontWeight: "bold", color: "#58a6ff",
             }),
             Flex({ direction: "row", alignItems: "center", gap: 8 }, [
-                Checkbox({ checked: ref(plc, "running", { dataOnly: true }), disabled: true }),
-                Text({ text: ref(plc, "status", { dataOnly: true }), fontSize: 13, color: "#3fb950" }),
+                Checkbox({ checked: ref(plc, "running"), disabled: true }),
+                Text({ text: ref(plc, "status"), fontSize: 13, color: "#3fb950" }),
             ]),
             ProgressBar({
-                value: ref(plc, "temp", { dataOnly: true }), min: 0, max: 50,
+                value: ref(plc, "temp"), min: 0, max: 50,
                 width: 240, trackHeight: 8, color: "#58a6ff", trackColor: "#21262d",
             }),
             ProgressBar({
-                value: ref(plc, "speed", { dataOnly: true }), min: 0, max: 100,
+                value: ref(plc, "speed"), min: 0, max: 100,
                 width: 240, trackHeight: 8, color: "#3fb950", trackColor: "#21262d",
             }),
-            Text({ text: "5 个 key 均 dataOnly 绑定：宿主直写不触发根 reconcile", fontSize: 11, color: "#8b949e" }),
+            Text({ text: "5 个 key 均 ref 直写绑定：宿主直写不触发根 reconcile", fontSize: 11, color: "#8b949e" }),
         ]),
         card("③ C++ setProp · rt.setPropString/Number/Bool（瞬时属性）", [
             Text({ id: "hostPropText", text: "等待 C++ setProp…", fontSize: 15, color: "#e6edf3" }),
@@ -135,7 +135,7 @@ export default () => Flex({
             }),
         ]),
         card("④ Channel · channel.send/on/call（命令与事件）", [
-            Text({ text: ref(ui, "tick", { dataOnly: true }), fontSize: 12, color: "#8b949e" }),
+            Text({ text: ref(ui, "tick"), fontSize: 12, color: "#8b949e" }),
             Flex({ direction: "row", gap: 8 }, [
                 Button({
                     ...BTN, text: "send 通知", width: 96,
@@ -168,9 +168,9 @@ export default () => Flex({
                     },
                 }),
             ]),
-            Text({ text: ref(ui, "status", { dataOnly: true }), fontSize: 13, color: "#e6edf3" }),
-            Text({ text: ref(ui, "result", { dataOnly: true }), fontSize: 12, color: "#58a6ff" }),
-            Text({ text: ref(ui, "snap", { dataOnly: true }), fontSize: 12, color: "#8b949e" }),
+            Text({ text: ref(ui, "status"), fontSize: 13, color: "#e6edf3" }),
+            Text({ text: ref(ui, "result"), fontSize: 12, color: "#58a6ff" }),
+            Text({ text: ref(ui, "snap"), fontSize: 12, color: "#8b949e" }),
         ]),
     ]),
 ]);

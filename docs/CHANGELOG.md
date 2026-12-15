@@ -1,5 +1,37 @@
 # 更新日志
 
+# 0.6.19 — 2026-12-15
+### 新增（节点级动态表达式与 State 更新语义）
+- **`expr(fn)` 属性绑定**：props 值位置声明；初始求值参与 parse，并建立属性级反应槽位
+  追踪读取的 State key（含嵌套 Proxy 的顶层 key）；写入只标脏命中槽位，按帧合并
+  求值 → `TypedProp` 比较（相等跳过）→ `setPropertyTyped + markDirty`，支持既有
+  transition 路径；异常保留旧值并恢复依赖，版本守卫防求值期间写入漏更新。
+- **`expr(fn)` children 槽位与元素级兜底**：children 数组位置支持 `expr(fn)`（返回
+  null/单元素/数组/嵌套数组）；仅对槽位旧子节点做局部 reconcile（id 优先、位置+
+  类型复用），静态兄弟 View 指针不变；增删节点触发解绑/`onUnmount`/`onMount` 与
+  主题解析；槽位返回整元素描述符可局部重建复杂配置组件（Chart/Table 等）。
+- **默认消除 State 全树重建**：State/HostState 写入不再默认重跑根渲染函数 +
+  整树 reconcile；`ref` 直写绑定与 `expr` 槽位直接更新 View。新增
+  `invalidateTree()` 显式整树失效；`autoRender` 选项（`true`/`false`/默认）兼容旧
+  派生 UI：根渲染函数直接读取过的顶层 key 写入仍走整树重建并输出一次性告警。
+  `state.update` 批量逐键通知并同帧合并求值；`dataOnly` 选项保留解析但不再是渲染
+  决策位；嵌套 Proxy 写入按顶层 key 精确失效。
+- **HostState 原生标量直写槽**：`setNumber/setBool/setString` 命中纯 C++ `ref` 槽位
+  时直接转 `TypedProp` 写 View，值先落 shadow、JS/expr 读取时再物化回 backing data，
+  跳过 QuickJS 读写往返；类型不匹配的绑定自动回退通用 JS 转换路径。
+- **内存与帧门**：函数式根视图描述符解析完成后释放（`releaseExpandedRoot`），只保留
+  动态节点的表达式函数/绑定；`tick` 在根重建前先刷新 expr 槽位，`needsFrame` /
+  `nextWakeupMs` 计入待求值反应槽，空转零帧。
+- **文档/示例**：重写 `docs/2. State.md`（expr 属性/children 槽/元素级兜底/粒度选择/
+  autoRender/invalidateTree/HostState），更新 `docs/9. 数据面.md`、快速上手、PropBus、
+  SKILL 与 `test/ui/dataplane.js`（HostState/页面 State 改为 `ref` 直写绑定）。
+
+### 测试
+- js_tests 新增/更新行为锁：expr 属性依赖追踪与值相等跳过、动态依赖分支、嵌套
+  Proxy、state.update 合并、异常保旧值与依赖恢复、根读兼容/autoRender/invalidateTree、
+  children 槽位增删与静态兄弟指针稳定、元素级 expr 兜底、HostState 原生 shadow 物化
+  与类型回退；core_tests 更新嵌套 State 语义（未根读 key 不触发根 render）。
+
 # 0.6.18 — 2026-12-14
 ### 文档与示例（四通道数据面）
 - **四通道数据面文档重写**：`docs/9. 数据面.md` 补齐 HostState / Native Source /

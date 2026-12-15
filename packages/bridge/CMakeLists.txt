@@ -29,6 +29,7 @@ target_sources(kwik_bridge
         src/element_parser.cpp
         src/prop_bus.cpp
         src/binding_registry.cpp
+        src/expr_runtime.cpp
         src/bindings.cpp
         src/host_state.cpp
         src/host_prop.cpp

@@ -375,6 +375,7 @@ bool KwikRuntime::init() {
 
     // ⑥ 解析 View 树
     tree_ = ElementParser::parse(jsCtx_.getPtr(), jsCtx_.getRootView());
+    jsCtx_.releaseExpandedRoot();    // 静态描述符解析后释放，只保留动态 expr 函数/绑定
     if (!tree_) {
         Log::error("UI parsing failed!");
         return degradeToErrorPage("UI 构建失败",
@@ -523,6 +524,12 @@ bool KwikRuntime::tick(bool hotReloadEnabled) {
         needsRedraw_ = true;
     }
 
+    // 节点级动态表达式按帧合并求值：直写 View 属性/局部 children 槽位，
+    // 不重跑根渲染函数；必须在根重建与布局请求处理之前消费。
+    if (exprHasPendingUpdates()) {
+        if (exprFlushPending(jsCtx_.getPtr())) treeStructureChanged_ = true;
+    }
+
     if (jsCtx_.isRenderNeeded()) {
         // 重建树前先停止所有动画，避免 target_ 悬空
         animations_.stopAll();
@@ -550,7 +557,8 @@ bool KwikRuntime::tick(bool hotReloadEnabled) {
 }
 
 bool KwikRuntime::needsFrame() const {
-    return needsRedraw_ || (tree_ && tree_->hasDirtySubtree()) || jsCtx_.hasPendingAnimationFrame();
+    return needsRedraw_ || (tree_ && tree_->hasDirtySubtree()) || jsCtx_.hasPendingAnimationFrame()
+           || exprHasPendingUpdates();
 }
 
 std::int64_t KwikRuntime::nextWakeupMs() const {
@@ -573,7 +581,7 @@ std::int64_t KwikRuntime::nextWakeupMs() const {
     }
 
     if (needsRedraw_ || jsCtx_.isRenderNeeded() || jsCtx_.hasPendingAnimationFrame() ||
-        pendingResizeW_ > 0 || resizeBurstFrames_ > 0 ||
+        exprHasPendingUpdates() || pendingResizeW_ > 0 || resizeBurstFrames_ > 0 ||
         (tree_ && (tree_->hasDirtySubtree() || tree_->hasLayoutRequest()))) {
         take(0);
     }
@@ -596,6 +604,7 @@ void KwikRuntime::rebuildTree() {
     tree_ = ElementParser::reconcile(jsCtx_.getPtr(), jsCtx_.getRootView(),
                                      std::move(tree_)    // 旧树所有权转移
     );
+    jsCtx_.releaseExpandedRoot();    // 静态描述符解析后释放
 
     // P1b 精准标脏：不再全树 markAllMeasureDirty/markAllDirty——reconcile 的
     // 各 props 应用路径已按值 diff 逐节点 markDirty + requestLayout（含结构
@@ -933,6 +942,7 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
 
     // 解析 View 树（旧树已销毁，用 parse 而非 reconcile）
     tree_ = ElementParser::parse(jsCtx_.getPtr(), jsCtx_.getRootView());
+    jsCtx_.releaseExpandedRoot();    // 静态描述符解析后释放
     if (!tree_) {
         Log::error("[HMR] UI 解析失败");
         hmrDegrade("热重载失败（UI 树构建）", config_.jsPath);
