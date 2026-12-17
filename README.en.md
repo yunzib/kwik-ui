@@ -193,7 +193,7 @@ export default () => Root(
 
 ## 3.3 Channel Communication Example
 
-Channel provides bidirectional communication between JS and C++, supporting both one-way notifications and request-response patterns (see [docs/4. Channel.md](docs/4.%20Channel.md), Chinese).
+Channel provides bidirectional communication between JS and C++, supporting both one-way notifications and request-response patterns (see [docs/4. Channel.md](docs/4.%20Channel.md), Chinese). Channel carries commands/events only (same-topic sends within one frame collapse to the last value) and is not for per-sample or bulk data; use Native Sources for trends, tables, and lists (see [docs/9. 数据面.md](docs/9.%20数据面.md)).
 
 **JS side:**
 ```js

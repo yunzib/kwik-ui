@@ -468,7 +468,7 @@ compatibility: opencode
 
 ## Native Source（四通道数据面）
 
-- 宿主数据不镜像进 JS State；`Channel` 只做命令/事件。
+- 宿主数据不镜像进 JS State；`Channel` 只做命令/事件，不承载批量/二进制数据；批量/持续数据走 Source/Writer + 组件。
 - `rt.series(name, cap)` / `rt.timedSeries(name, cap)` / `rt.table(name)` / `rt.value(name)`
   返回 move-only Writer；任意线程写，`SourceRegistry` 按名字合并 UI 失效。
 - 注册表只暴露 const 读面：`find/findSeries/findTimedSeries/findTable/findValue/findAs<T>`

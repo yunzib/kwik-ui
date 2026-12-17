@@ -53,6 +53,7 @@ export const meta = {
             ['Data::asString()', 'std::get', '-', { zh: '非字符串抛 std::bad_variant_access，不是返回空串', en: 'Throws on non-strings; does not return ""' }],
             ['对象 / 数组载荷', '→ JSON 字符串', '-', { zh: '跨边界即 stringify，与真字符串不可区分', en: 'Stringified at the boundary, indistinguishable from a string' }],
             ['数字载荷', '→ double', '-', { zh: 'isNumber() 真、isInt() 假；int64 只来自 C++ 构造', en: 'isNumber() true, isInt() false; int64 only from C++' }],
+            ['批量/二进制快照 / 大数据', '不适合', '-', { zh: 'Channel 只做命令/事件；批量/持续数据走 DataSource（TimedSeries/Table/Value + 组件），低频快照用 getSourceSnapshot', en: 'Commands/events only; use DataSource (TimedSeries/Table/Value + views) for bulk/continuous data, getSourceSnapshot for low-frequency reads' }],
         ] },
     ],
 };

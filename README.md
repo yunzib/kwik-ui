@@ -194,7 +194,7 @@ export default () => Root(
 
 ## 3.3 Channel 通信示例
 
-Channel 提供 JS 与 C++ 之间的双向通信，支持单向通知和请求-响应两种模式（详见 [docs/4. Channel.md](docs/4.%20Channel.md)）。
+Channel 提供 JS 与 C++ 之间的双向通信，支持单向通知和请求-响应两种模式（详见 [docs/4. Channel.md](docs/4.%20Channel.md)）。Channel 只承载命令/事件（同 topic 同帧合并只保留最后一条），不传逐样本或大块数据；趋势/表格/列表树走 Native Source（见 [docs/9. 数据面.md](docs/9.%20数据面.md)）。
 
 **JS 端：**
 ```js
