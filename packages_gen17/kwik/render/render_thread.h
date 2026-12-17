@@ -125,11 +125,19 @@ public:
      * @brief 获取帧统计信息
      */
     struct FrameStats {
-        std::uint64_t totalFrames = 0;
-        std::uint64_t droppedFrames = 0;
-        float averageFrameTimeMs = 0.0f;
-        std::size_t maxQueueDepth = 0;
-        float lastInputToFrameMs = 0.0f;    // 最近一次键入到渲染提交的间隔（性能打点，近似口径）
+        std::uint64_t totalFrames = 0;              // 已完成渲染的帧数
+        std::uint64_t droppedFrames = 0;            // 渲染线程单帧超 16.67ms 的帧数
+        float averageFrameTimeMs = 0.0f;            // 渲染线程帧耗时 EMA（ms）
+        std::size_t queueDepth = 0;                 // 当前在途帧队列深度
+        std::size_t maxQueueDepth = 0;              // 在途帧队列深度峰值
+        float lastInputToFrameMs = 0.0f;            // 最近一次键入到渲染提交的间隔（近似口径）
+        float jsRenderMs = 0.0f;                    // JS 根渲染函数执行耗时 EMA（ms）
+        float reconcileMs = 0.0f;                   // View 树 reconcile 耗时 EMA（ms）
+        float layoutMs = 0.0f;                      // measure + layout 耗时 EMA（ms）
+        float paintMs = 0.0f;                       // UI 线程清单录制/装配耗时 EMA（ms）
+        float lastDataToFrameMs = 0.0f;             // 最近一次宿主数据写入到帧提交的间隔（ms）
+        std::int64_t gcHeapBytes = 0;               // QuickJS 堆占用快照（字节）
+        std::int64_t gcObjectCount = 0;             // QuickJS 对象数快照
     };
 
     FrameStats getFrameStats() const;
@@ -138,6 +146,21 @@ public:
      * @brief 写入最近键入→渲染提交延迟（UI 线程打点；渲染出方读取）
      */
     void updateInputLatency(float ms);
+
+    /** @brief 写入宿主数据写入→帧提交延迟 */
+    void updateDataLatency(float ms);
+
+    /** @brief 记录各 UI 阶段耗时（EMA），供 frameStats 读取 */
+    void recordJsRenderMs(float ms);
+    void recordReconcileMs(float ms);
+    void recordLayoutMs(float ms);
+    void recordPaintMs(float ms);
+
+    /** @brief 记录命令队列深度（当前值 + 峰值） */
+    void updateQueueDepth(std::size_t depth);
+
+    /** @brief 记录 QuickJS 堆/对象统计快照 */
+    void updateGcStats(std::int64_t heapBytes, std::int64_t objectCount);
 
     /**
      * @brief 重置帧统计信息

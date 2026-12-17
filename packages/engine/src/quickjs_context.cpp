@@ -397,6 +397,18 @@ void QuickJSContext::releaseExpandedRoot() {
     expandedRoot = JS_NULL;
 }
 
+QuickJSContext::MemoryStats QuickJSContext::memoryStats() const {
+    MemoryStats stats;
+    if (runtime && runtime->getPtr()) {
+        JSMemoryUsage usage{};
+        JS_ComputeMemoryUsage(runtime->getPtr(), &usage);
+        stats.heapBytes = usage.malloc_size;
+        stats.mallocCount = usage.malloc_count;
+        stats.objectCount = usage.obj_count;
+    }
+    return stats;
+}
+
 void QuickJSContext::registerBytecodeModules(const BytecodeModule *modules, int count) {
     for (int i = 0; i < count; i++) { bytecodeMap_[std::string(modules[i].name)] = {modules[i].data, modules[i].size}; }
 }

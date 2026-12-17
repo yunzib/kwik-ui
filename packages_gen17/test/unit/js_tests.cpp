@@ -45,6 +45,7 @@
 #include "kwik/render/graphics.h"
 #include "kwik/render/command.h"
 #include "kwik/render/command_buffer.h"
+#include "kwik/render/render_thread.h"
 #include "kwik/render/text/text_render_pipeline.h"
 #include "kwik/element/typed_prop.h"
 #include "kwik/event/event.h"
@@ -2848,6 +2849,68 @@ static void test_window_viewport_surface() {
     teardown_callbacks();
 }
 
+// ── 行为锁: frameStats 扩展字段（阶段耗时/数据延迟/队列/GC）──
+// 未挂统计源返回 undefined；挂上 RenderThread 后各字段按写入值透出，
+// jsRender/reconcile/layout/paint/dataLatency/gc/queue 字段完整且可读。
+static void test_frame_stats_extension() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    setRegisteredFrameStats(nullptr);
+    CHECK(eval_module("stats_probe_a.mjs",
+                      "import {frameStats} from 'kwikui';\n"
+                      "globalThis.__st0 = JSON.stringify(frameStats());\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__st0") == "undefined");
+
+    {
+        StubWindow win;
+        RenderThread rt(win, RenderThreadConfig{});
+        rt.resetFrameStats();
+        rt.recordJsRenderMs(2.5f);
+        rt.recordReconcileMs(1.5f);
+        rt.recordLayoutMs(3.0f);
+        rt.recordPaintMs(4.0f);
+        rt.updateDataLatency(1.25f);
+        rt.updateQueueDepth(2);
+        rt.updateGcStats(123456, 42);
+        setRegisteredFrameStats(&rt);
+
+        CHECK(eval_module("stats_probe_b.mjs",
+                          "import {frameStats} from 'kwikui';\n"
+                          "globalThis.__st = frameStats();\n"
+                          "export default null;\n"));
+        JSValue global = JS_GetGlobalObject(c);
+        JSValue st = JS_GetPropertyStr(c, global, "__st");
+        CHECK(JS_IsObject(st));
+        auto readNum = [&](const char *key) {
+            JSValue v = JS_GetPropertyStr(c, st, key);
+            double d = 0.0;
+            JS_ToFloat64(c, &d, v);
+            JS_FreeValue(c, v);
+            return d;
+        };
+        CHECK(std::abs(readNum("jsRenderMs") - 2.5) < 1e-3);
+        CHECK(std::abs(readNum("reconcileMs") - 1.5) < 1e-3);
+        CHECK(std::abs(readNum("layoutMs") - 3.0) < 1e-3);
+        CHECK(std::abs(readNum("paintMs") - 4.0) < 1e-3);
+        CHECK(std::abs(readNum("dataLatencyMs") - 1.25) < 1e-3);
+        CHECK(readNum("queueDepth") == 0.0);    // 未提交帧：实时队列为空
+        CHECK(readNum("maxQueueDepth") == 2.0);
+        CHECK(readNum("gcHeapBytes") == 123456.0);
+        CHECK(readNum("gcObjectCount") == 42.0);
+        JS_FreeValue(c, st);
+        JS_FreeValue(c, global);
+
+        const auto mem = g_ctx->memoryStats();
+        CHECK(mem.heapBytes > 0);
+        CHECK(mem.objectCount > 0);
+
+        setRegisteredFrameStats(nullptr);
+    }
+    teardown_callbacks();
+}
+
 // ── 行为锁: getSafeArea 查询面（安全区四边 + 键盘高度）──
 // 未挂窗也返回全零对象（insets 的零值是合法答案，JS 侧免判空）；挂窗后
 // 按 GetInsets 直出五字段。JS 侧以逻辑像素（vp/dp）消费，与 getWindowSize
@@ -4048,6 +4111,7 @@ int main() {
     test_keyup_pointer_js_surface();
     test_clipboard_js_roundtrip();
     test_window_viewport_surface();
+    test_frame_stats_extension();
     test_safe_area_surface();
     test_pointer_cursor_parse();
     test_scroll_events_js_surface();

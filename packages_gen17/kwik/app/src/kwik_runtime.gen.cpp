@@ -50,6 +50,17 @@
 namespace {
 const BytecodeModule *s_bytecodeModules = nullptr;
 int s_bytecodeModuleCount = 0;
+
+std::int64_t steadyNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+float elapsedMs(std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point end) {
+    return static_cast<float>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count() / 1e6);
+}
 }    // namespace
 
 extern "C" void kwik_register_app_js(const BytecodeModule *modules, int count) {
@@ -151,10 +162,28 @@ bool KwikRuntime::StateHandle::valid() const {
     return rt_ && HostStateRegistry::has(rt_->jsContext().getPtr(), name_);
 }
 
+void KwikRuntime::markDataWriteNs(std::int64_t ns) {
+    if (ns <= 0) return;
+    std::int64_t current = dataStampNs_.load(std::memory_order_relaxed);
+    while ((current == 0 || ns < current) &&
+           !dataStampNs_.compare_exchange_weak(current, ns, std::memory_order_relaxed)) {
+    }
+}
+
+std::int64_t KwikRuntime::takeDataStampNs() {
+    const std::int64_t own = dataStampNs_.exchange(0, std::memory_order_relaxed);
+    const std::int64_t source = sources_.consumeNotifyStampNs();
+    if (own == 0) return source;
+    if (source == 0) return own;
+    return std::min(own, source);
+}
+
 bool KwikRuntime::StateHandle::setNumber(std::string_view key, double value) {
     if (!rt_) return false;
-    auto apply = [rt = rt_, name = name_, key = std::string(key), value]() {
+    const std::int64_t stampNs = steadyNowNs();
+    auto apply = [rt = rt_, name = name_, key = std::string(key), value, stampNs]() {
         HostStateRegistry::setNumber(rt->jsContext().getPtr(), name, key, value);
+        rt->markDataWriteNs(stampNs);
     };
     if (auto *q = rt_->taskQueue(); q && !q->isMainThread()) {
         q->post(std::move(apply));
@@ -166,8 +195,10 @@ bool KwikRuntime::StateHandle::setNumber(std::string_view key, double value) {
 
 bool KwikRuntime::StateHandle::setBool(std::string_view key, bool value) {
     if (!rt_) return false;
-    auto apply = [rt = rt_, name = name_, key = std::string(key), value]() {
+    const std::int64_t stampNs = steadyNowNs();
+    auto apply = [rt = rt_, name = name_, key = std::string(key), value, stampNs]() {
         HostStateRegistry::setBool(rt->jsContext().getPtr(), name, key, value);
+        rt->markDataWriteNs(stampNs);
     };
     if (auto *q = rt_->taskQueue(); q && !q->isMainThread()) {
         q->post(std::move(apply));
@@ -179,8 +210,10 @@ bool KwikRuntime::StateHandle::setBool(std::string_view key, bool value) {
 
 bool KwikRuntime::StateHandle::setString(std::string_view key, std::string value) {
     if (!rt_) return false;
-    auto apply = [rt = rt_, name = name_, key = std::string(key), value = std::move(value)]() {
+    const std::int64_t stampNs = steadyNowNs();
+    auto apply = [rt = rt_, name = name_, key = std::string(key), value = std::move(value), stampNs]() {
         HostStateRegistry::setString(rt->jsContext().getPtr(), name, key, value);
+        rt->markDataWriteNs(stampNs);
     };
     if (auto *q = rt_->taskQueue(); q && !q->isMainThread()) {
         q->post(std::move(apply));
@@ -193,8 +226,11 @@ bool KwikRuntime::StateHandle::setString(std::string_view key, std::string value
 bool KwikRuntime::setPropNumber(const char *id, const char *prop, double value) {
     if (!id || !prop) return false;
     std::string sid = id, sprop = prop;
-    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), value]() {
-        return HostProp::setNumber(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), value);
+    const std::int64_t stampNs = steadyNowNs();
+    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), value, stampNs]() {
+        const bool ok = HostProp::setNumber(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), value);
+        if (ok) markDataWriteNs(stampNs);
+        return ok;
     };
     if (taskQueue_ && !taskQueue_->isMainThread()) {
         taskQueue_->post([apply = std::move(apply)]() { apply(); });
@@ -206,8 +242,11 @@ bool KwikRuntime::setPropNumber(const char *id, const char *prop, double value) 
 bool KwikRuntime::setPropBool(const char *id, const char *prop, bool value) {
     if (!id || !prop) return false;
     std::string sid = id, sprop = prop;
-    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), value]() {
-        return HostProp::setBool(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), value);
+    const std::int64_t stampNs = steadyNowNs();
+    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), value, stampNs]() {
+        const bool ok = HostProp::setBool(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), value);
+        if (ok) markDataWriteNs(stampNs);
+        return ok;
     };
     if (taskQueue_ && !taskQueue_->isMainThread()) {
         taskQueue_->post([apply = std::move(apply)]() { apply(); });
@@ -219,8 +258,11 @@ bool KwikRuntime::setPropBool(const char *id, const char *prop, bool value) {
 bool KwikRuntime::setPropString(const char *id, const char *prop, const char *value) {
     if (!id || !prop || !value) return false;
     std::string sid = id, sprop = prop, sval = value;
-    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), sval = std::move(sval)]() {
-        return HostProp::setString(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), sval.c_str());
+    const std::int64_t stampNs = steadyNowNs();
+    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), sval = std::move(sval), stampNs]() {
+        const bool ok = HostProp::setString(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), sval.c_str());
+        if (ok) markDataWriteNs(stampNs);
+        return ok;
     };
     if (taskQueue_ && !taskQueue_->isMainThread()) {
         taskQueue_->post([apply = std::move(apply)]() { apply(); });
@@ -486,6 +528,16 @@ void KwikRuntime::refreshInputSession() {
 // ============================================================================
 bool KwikRuntime::tick(bool hotReloadEnabled) {
     jsCtx_.resetExecWatchdog();    // 本帧全部 JS（dispatch/rAF/微任务/工厂）共享 1s 预算，防死循环冻结
+    {
+        // GC/堆观测：按 500ms 节流采样，避免每帧遍历 QuickJS 分配器
+        const auto now = std::chrono::steady_clock::now();
+        if (lastGcSample_ == std::chrono::steady_clock::time_point{} ||
+            now - lastGcSample_ >= std::chrono::milliseconds(500)) {
+            const auto mem = jsCtx_.memoryStats();
+            renderThread_.updateGcStats(mem.heapBytes, mem.objectCount);
+            lastGcSample_ = now;
+        }
+    }
     refreshInputSession();         // 焦点编辑器快照（光标/选区随事件更新）
     // Debug 热重载：JS 文件轮询（内部 300ms 节流；此前从未接线，HMR 不可达）。
     // 错误页降级模式下也跑——修补后的文件经 HMR 成功路径接管错误页
@@ -598,13 +650,18 @@ std::int64_t KwikRuntime::nextWakeupMs() const {
 // rebuildTree — State 变更后重建树
 // ============================================================================
 void KwikRuntime::rebuildTree() {
+    const auto jsStart = std::chrono::steady_clock::now();
     jsCtx_.expandRootView();
+    const auto jsEnd = std::chrono::steady_clock::now();
 
     // ── 增量 reconcile：旧树传入，类型一致的原位更新，不一致的自动析构 ──
     tree_ = ElementParser::reconcile(jsCtx_.getPtr(), jsCtx_.getRootView(),
                                      std::move(tree_)    // 旧树所有权转移
     );
     jsCtx_.releaseExpandedRoot();    // 静态描述符解析后释放
+    const auto reconcileEnd = std::chrono::steady_clock::now();
+    renderThread_.recordJsRenderMs(elapsedMs(jsStart, jsEnd));
+    renderThread_.recordReconcileMs(elapsedMs(jsEnd, reconcileEnd));
 
     // P1b 精准标脏：不再全树 markAllMeasureDirty/markAllDirty——reconcile 的
     // 各 props 应用路径已按值 diff 逐节点 markDirty + requestLayout（含结构
@@ -695,6 +752,7 @@ void KwikRuntime::buildErrorPageTree(const std::string &title, const std::string
 // ============================================================================
 void KwikRuntime::renderFrame() {
     auto t0 = std::chrono::steady_clock::now();
+    const auto paintStart = t0;
     float S = renderScale();
     syncTextDpiScale();
 
@@ -729,6 +787,19 @@ void KwikRuntime::renderFrame() {
         dr = Rect{0, 0, vs.width, vs.height};    // 全量脏区（逻辑空间）
     }
 
+    // ── 复合根清单（唯一渲染路径的回放源）──
+    // base 树 + 各弹层（与 drawAll 同序）。引用各 View 的不可变快照。
+    std::shared_ptr<const DisplayList> rootList;
+    if (auto *base = layers_.base()) {
+        auto root = std::make_shared<DisplayList>();
+        if (base->publishedList()) root->appendSubtree(base->publishedList());
+        layers_.forEachLayer([&](View *layer) {
+            if (layer->publishedList()) root->appendSubtree(layer->publishedList());
+        });
+        rootList = std::move(root);
+    }
+    renderThread_.recordPaintMs(elapsedMs(paintStart, std::chrono::steady_clock::now()));
+
     auto &frame = renderThread_.commandQueue().currentFrame();
     frame.frameId = ++frameId_;
     frame.dirtyRect = {dr.x * S, dr.y * S, dr.width * S, dr.height * S};
@@ -742,20 +813,17 @@ void KwikRuntime::renderFrame() {
         frame.resizeHeight = pendingResizeH_;
         pendingResizeW_ = pendingResizeH_ = 0;
     }
+    frame.displayList = std::move(rootList);    // 槽位复用：先清残留再装配
 
-    // ── 复合根清单（唯一渲染路径的回放源）──
-    // base 树 + 各弹层（与 drawAll 同序）。引用各 View 的不可变快照。
-    frame.displayList = nullptr;    // 槽位复用：先清残留再装配
-    if (auto *base = layers_.base()) {
-        auto root = std::make_shared<DisplayList>();
-        if (base->publishedList()) root->appendSubtree(base->publishedList());
-        layers_.forEachLayer([&](View *layer) {
-            if (layer->publishedList()) root->appendSubtree(layer->publishedList());
-        });
-        frame.displayList = root;
+    const bool submitted = renderThread_.commandQueue().submit();
+    if (submitted) renderThread_.updateQueueDepth(renderThread_.commandQueue().depth());
+
+    // 宿主数据写入→帧提交延迟：覆盖 HostState / setProp / Native Source 通知；
+    // 陈旧戳（无对应渲染/超过 500ms）丢弃，与键入延迟同口径
+    if (std::int64_t stampNs = takeDataStampNs(); stampNs > 0) {
+        const double ms = static_cast<double>(steadyNowNs() - stampNs) / 1e6;
+        if (ms >= 0.0 && ms < 500.0) renderThread_.updateDataLatency(static_cast<float>(ms));
     }
-
-    renderThread_.commandQueue().submit();
 
     if (frameId_ == 1) {
         Log::info("[startup] first_frame_cpu = {} ms",
@@ -770,12 +838,14 @@ void KwikRuntime::renderFrame() {
 // relayoutTree — measure 循环 + layout (共用)
 // ============================================================================
 void KwikRuntime::relayoutTree(Size sz) {
+    const auto layoutStart = std::chrono::steady_clock::now();
     View::setMeasurePhase(false);    // 内容测量阶段 (content 槽)
     tree_->measure(Constraints::loose(sz));
     View::setMeasurePhase(true);    // 布局阶段 (layout 槽 + 就地清测量脏)
     tree_->layout(Rect(0, 0, sz.width, sz.height));
     View::setMeasurePhase(false);
     if (tree_) tree_->clearMeasureFlagsSelf();    // 根节点自身标记在布局阶段不重测，这里清零
+    renderThread_.recordLayoutMs(elapsedMs(layoutStart, std::chrono::steady_clock::now()));
 }
 
 // ============================================================================

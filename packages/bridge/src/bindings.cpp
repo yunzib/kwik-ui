@@ -2256,7 +2256,7 @@ static JSValue js_getSourceSnapshot(JSContext *ctx, JSValueConst this_val, int a
     return JS_NULL;
 }
 
-// ── 帧统计出口（性能打点：EMA 帧毫秒/帧数/掉帧/键入→渲染提交延迟）──
+// ── 帧统计出口（性能打点：渲染帧耗时/各阶段耗时/延迟/队列/GC 观测）──
 // 统计源由 KwikRuntime::init 挂上（teardown 清）；未挂（headless/极早期）
 // 返回 undefined，调用方自行回退。
 static JSValue js_frameStats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -2268,6 +2268,15 @@ static JSValue js_frameStats(JSContext *ctx, JSValueConst this_val, int argc, JS
     JS_SetPropertyStr(ctx, obj, "total", JS_NewInt64(ctx, (std::int64_t)s.totalFrames));
     JS_SetPropertyStr(ctx, obj, "dropped", JS_NewInt64(ctx, (std::int64_t)s.droppedFrames));
     JS_SetPropertyStr(ctx, obj, "lastInputLatencyMs", JS_NewFloat64(ctx, s.lastInputToFrameMs));
+    JS_SetPropertyStr(ctx, obj, "jsRenderMs", JS_NewFloat64(ctx, s.jsRenderMs));
+    JS_SetPropertyStr(ctx, obj, "reconcileMs", JS_NewFloat64(ctx, s.reconcileMs));
+    JS_SetPropertyStr(ctx, obj, "layoutMs", JS_NewFloat64(ctx, s.layoutMs));
+    JS_SetPropertyStr(ctx, obj, "paintMs", JS_NewFloat64(ctx, s.paintMs));
+    JS_SetPropertyStr(ctx, obj, "dataLatencyMs", JS_NewFloat64(ctx, s.lastDataToFrameMs));
+    JS_SetPropertyStr(ctx, obj, "queueDepth", JS_NewInt64(ctx, (std::int64_t)s.queueDepth));
+    JS_SetPropertyStr(ctx, obj, "maxQueueDepth", JS_NewInt64(ctx, (std::int64_t)s.maxQueueDepth));
+    JS_SetPropertyStr(ctx, obj, "gcHeapBytes", JS_NewInt64(ctx, s.gcHeapBytes));
+    JS_SetPropertyStr(ctx, obj, "gcObjectCount", JS_NewInt64(ctx, s.gcObjectCount));
     return obj;
 }
 

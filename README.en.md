@@ -275,7 +275,7 @@ MinSizeRel; `CMAKE_BUILD_TYPE` is FORCE-bound to it).
 ```
 cmake -B build-cxx17 -G Ninja -DKWIK_BUILD_STD=cxx17   # consumes the packages_gen17/ snapshot
 cmake --build build-cxx17 -j
-ctest --test-dir build-cxx17                            # 7/7 (incl. golden; same gate as cxx26)
+ctest --test-dir build-cxx17                            # 8/8 (incl. golden/perf; same gate as cxx26)
 ```
 Configure-time snapshot freshness check runs by default (drift → FATAL with a hint
 to run `python scripts/kwik_sync17.py`); consumer projects may set
@@ -370,7 +370,7 @@ stopping Weston, deployment, display and input adaptation are covered in
 ## 4.5 Testing
 
 ```bash
-# Unit tests (pure logic, no window/GPU required; equivalent to cd build && ctest)
+# Unit tests (pure logic, no window/GPU required; full gate via cd build && ctest)
 ./test/kwik_unit_tests
 
 # Smoke tests (run from the build/test directory): runs each example for N frames,
@@ -383,6 +383,9 @@ python ../../test/tools/smoke.py --validation       # enable Vulkan validation l
 python ../../test/tools/smoke.py --exclude g3d,docs,video_stream,video_media
 # --exclude: comma-separated exclusion list (use in the cxx17 tree — video/g3d
 # third-party chains are not yet wired into the cxx17 build)
+
+# Performance gate (run from the build/test directory; or cd build && ctest -L perf)
+python ../../test/tools/perf_gate.py                # 10/20/60Hz workload + frameStats thresholds
 
 # Manually run a single example (normal window, for visual inspection)
 ./example.exe glass

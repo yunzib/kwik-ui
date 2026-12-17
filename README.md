@@ -277,7 +277,7 @@ cmake --build build-release -j      # 构建 Release
 ```
 cmake -B build-cxx17 -G Ninja -DKWIK_BUILD_STD=cxx17   # 消费 packages_gen17/ 入仓快照
 cmake --build build-cxx17 -j
-ctest --test-dir build-cxx17                            # 7/7（含 golden；与 cxx26 同口径）
+ctest --test-dir build-cxx17                            # 8/8（含 golden/perf；与 cxx26 同口径）
 ```
 配置期默认执行快照新鲜度校验（漂移即 FATAL 并提示 `python scripts/kwik_sync17.py`）；
 独立消费侧可 `KWIK_CXX17_VERIFY=OFF` 关闭。改动 `packages/` 后同步快照：
@@ -371,7 +371,7 @@ SDK 默认取 `$HOME/rk3566/SDK`（`KWIK_AARCH64_SDK` 覆盖）；停 Weston、�
 ## 4.5 测试
 
 ```bash
-# 单元测试（纯逻辑，不依赖窗口/GPU；等价 cd build && ctest）
+# 单元测试（纯逻辑，不依赖窗口/GPU；完整门禁用 cd build && ctest）
 ./test/kwik_unit_tests
 
 # 冒烟测试（在 build/test 目录运行）：遍历示例逐个跑 N 帧自动退出 + 扫描错误输出
@@ -382,6 +382,9 @@ python ../../test/tools/smoke.py --frames 400       # 加长帧数（动画路�
 python ../../test/tools/smoke.py --validation       # 开 Vulkan 验证层抓规格违规
 python ../../test/tools/smoke.py --exclude g3d,docs,video_stream,video_media
 # --exclude：逗号分隔排除（cxx17 构建树用——video/g3d 三方链未入 cxx17）
+
+# 性能门禁（在 build/test 目录运行；也可在 build 下 ctest -L perf）
+python ../../test/tools/perf_gate.py                # 10/20/60Hz 压测 + frameStats 阈值
 
 # 手动运行单个示例（正常窗口，目视检查）
 ./example.exe glass

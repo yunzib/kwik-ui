@@ -152,8 +152,8 @@ compatibility: opencode
   `KWIK_CXX17_TESTS`（仓内测试 target，消费侧 OFF）。
 - **deferred ext 边界**：video(FFmpeg)/g3d(fastgltf C++23) 三方链未入
   cxx17 构建；chart/gauge/trend 纯第一方已双模式。cxx17 smoke 白名单排除 4 demo。
-- **Clang（llvm-mingw，libc++）cxx17 口径**：快照线可用（ctest 7/7 +
-  smoke 40/40）；三方 simdjson 需 `<iterator>` 补丁（patches/simdjson/，
+- **Clang（llvm-mingw，libc++）cxx17 口径**：快照线可用（ctest 8/8 +
+  smoke 45/45）；三方 simdjson 需 `<iterator>` 补丁（patches/simdjson/，
   vendor_update --3way 可重放）；cxx26 模块线等 Clang 反射支持后恢复。
   注意运行期 libc++.dll 与编译器同源（PATH 上多工具链混装会加载错版
   DLL 报"无法定位程序输入点"）。
@@ -294,20 +294,22 @@ compatibility: opencode
 ## 验证门禁（提交前必跑）
 
 1. `cmake --build build -j`——零新增警告
-2. `ctest --test-dir build`——秒级纯逻辑单测；**改过渲染/布局/绘制路径**时
-   加跑 `ctest --test-dir build -L golden`——7 个代表场景（矩形/渐变/字形/
-   图片/控件/布局/毛玻璃）与 `test/golden/*.png` 像素基线对比。机制：
-   example 隐藏窗 + Vulkan swapchain 回读（`KWIK_CAPTURE` 写 PPM），
-   `KWIK_FORCE_SCALE=1` 固定渲染比例；基线随有意视觉变更更新
+2. `ctest --test-dir build`——8 项门禁（核心/逻辑单测 + golden + perf）；
+   golden 为 7 个代表场景（矩形/渐变/字形/图片/控件/布局/毛玻璃）与
+   `test/golden/*.png` 像素基线对比。机制：example 隐藏窗 + Vulkan
+   swapchain 回读（`KWIK_CAPTURE` 写 PPM），`KWIK_FORCE_SCALE=1` 固定渲染
+   比例；基线随有意视觉变更更新
    `cd build/test && python ../../test/tools/golden.py --update`。Linux CI
-   需 wayland 合成器（weston headless）+ lavapipe，基线按固定驱动生成
+   需 wayland 合成器（weston headless）+ lavapipe，基线按固定驱动生成。
+   性能门禁 `ctest -L perf`（`perf_gate`）跑 10/20/60Hz 三阶段并校验
+   `frameStats` 各阶段耗时/数据延迟/队列/GC 阈值
 3. `cd build/test && python ../../test/tools/smoke.py`——49 示例自动退出 +
    错误扫描；再跑 `--validation`（Vulkan 验证层）——两模式均须 49/49
 4. **改过 packages/ 或 scripts/kwik_transpile.py 时加跑**：
    `python scripts/kwik_transpile_selftest.py`（12 样本）+
    `python scripts/kwik_sync17.py`（快照同步）+
    `cmake --build build-cxx17 -j && ctest --test-dir build-cxx17`（cxx17
-   门禁 7/7（含 golden）；smoke 用 `--exclude g3d,docs,video_stream,video_media`）
+   门禁 8/8（含 golden/perf）；smoke 用 `--exclude g3d,docs,video_stream,video_media`）
 5. 视觉相关改动：`cd build/test && ./example.exe <demo>` 目视复验
    （glass/car/animation 等，JS 示例在 test/ui/*.js）
 6. 改过 platform/render 的 Linux 分支时：WSL 下

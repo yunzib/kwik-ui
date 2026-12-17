@@ -220,8 +220,12 @@ private:
     WindowInsets insets_{};              // 平台 insets（安全区 + 键盘高度；布局视口收缩用）
     std::chrono::steady_clock::time_point lastFileCheck_;    // HMR 上次轮询时间戳
     std::unordered_map<std::string, std::filesystem::file_time_type> fileWatchCache_;    // HMR 文件时间戳缓存
+    std::atomic<std::int64_t> dataStampNs_{0};    // 最近宿主数据写入时刻（ns；取走即清）
+    std::chrono::steady_clock::time_point lastGcSample_{};    // GC 堆统计上次采样时刻
 
     // ── 流程（原 Application 私有方法平移）──
+    void markDataWriteNs(std::int64_t ns);
+    std::int64_t takeDataStampNs();
     void rebuildTree();
     void renderFrame();
     void relayoutTree(Size sz);

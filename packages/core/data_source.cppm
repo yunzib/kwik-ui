@@ -905,6 +905,9 @@ public:
     /** @brief Writer/CustomSource 提交入口：线程安全，合并同名字的待刷新 */
     void notify(std::string_view name);
 
+    /** @brief 最近一次待处理通知的入队时刻（steady_clock ns；无则 0），取走即清 */
+    std::int64_t consumeNotifyStampNs();
+
 private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
@@ -929,6 +932,7 @@ struct SourceRegistry::Impl {
     std::unordered_set<std::string> pending;
     Dispatch dispatch;
     std::uint64_t nextToken = 1;
+    std::atomic<std::int64_t> notifyStampNs{0};    // 最早在途通知入队时刻（ns）
 };
 
 inline SourceRegistry::SourceRegistry() : impl_(std::make_shared<Impl>()) {}
@@ -952,6 +956,13 @@ inline std::function<void()> SourceRegistry::makeNotify(const std::string &name)
             std::lock_guard lock(impl->mutex);
             // 同名字在途通知合并：一次 flush 最多刷新一次（高频 append 背压）
             if (!impl->pending.insert(name).second) return;
+            const auto stampNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count();
+            std::int64_t expected = impl->notifyStampNs.load(std::memory_order_relaxed);
+            while ((expected == 0 || stampNs < expected) &&
+                   !impl->notifyStampNs.compare_exchange_weak(expected, stampNs, std::memory_order_relaxed)) {
+            }
             dispatch = impl->dispatch;
             task = [weak, name]() {
                 auto impl = weak.lock();
@@ -1116,6 +1127,7 @@ inline void SourceRegistry::clearAttachments() {
     impl_->attachments.clear();
     impl_->tokenToName.clear();
     impl_->pending.clear();
+    impl_->notifyStampNs.store(0, std::memory_order_relaxed);
 }
 
 inline void SourceRegistry::clear() {
@@ -1124,9 +1136,14 @@ inline void SourceRegistry::clear() {
     impl_->attachments.clear();
     impl_->tokenToName.clear();
     impl_->pending.clear();
+    impl_->notifyStampNs.store(0, std::memory_order_relaxed);
 }
 
 inline void SourceRegistry::notify(std::string_view name) {
     if (name.empty()) return;
     makeNotify(std::string(name))();
+}
+
+inline std::int64_t SourceRegistry::consumeNotifyStampNs() {
+    return impl_->notifyStampNs.exchange(0, std::memory_order_relaxed);
 }

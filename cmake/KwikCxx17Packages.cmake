@@ -274,6 +274,21 @@ if(KWIK_GOLDEN_TESTS AND TARGET example)
     endif()
 endif()
 
+# 性能门禁：与主线同一 perf demo / 阈值脚本，双线 ctest 覆盖。
+option(KWIK_PERF_TESTS "Register 10/20/60Hz performance gate (needs Vulkan + window system)" ON)
+if(KWIK_PERF_TESTS AND TARGET example)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME perf_gate
+                 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tools/perf_gate.py
+                         --exe $<TARGET_FILE:example>)
+        set_tests_properties(perf_gate PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/test"
+            LABELS perf
+            TIMEOUT 300)
+    endif()
+endif()
+
 add_executable(kwik_unit_tests "${KWIK_GEN17}/test/unit/core_tests.cpp")
 # kwik_bridge/kwik_engine：State 嵌套 Proxy 行为锁需要 QuickJSContext
 # 与 register_kwikui_module（与 cxx26 test/CMakeLists 同口径）
@@ -299,8 +314,8 @@ add_test(NAME chart_hit_probe COMMAND chart_hit_probe)
 
 add_executable(kwik_js_tests "${KWIK_GEN17}/test/unit/js_tests.cpp")
 target_link_libraries(kwik_js_tests PRIVATE
-    kwik_bridge kwik_engine kwik_element kwik_core kwik_event
-    kwik_ext_chart kwik_render kwik_ext_gauge kwik_ext_trend
+    kwik_bridge kwik_engine kwik_element kwik_core kwik_event kwik_render
+    kwik_ext_chart kwik_ext_gauge kwik_ext_trend
     qjs qjs-libc kwik17_gen_deps)
 target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_CHART KWIK_TEST_GAUGE KWIK_TEST_TREND)
 add_test(NAME js_tests COMMAND kwik_js_tests WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")

@@ -282,6 +282,32 @@ private:
     }
 };
 
+// ── perf demo：性能门禁压测宿主（16ms 写入 HostState，驱动数据延迟指标）──
+class PerfDemo {
+public:
+    static void setup(KwikRuntime &rt) {
+        auto &s = state();
+        s.host = rt.state("perfHost");
+        s.host.setNumber("counter", 0);
+        CoreTimer::setInterval(16, [] {
+            auto &st = state();
+            ++st.counter;
+            st.host.setNumber("counter", static_cast<double>(st.counter % 10000));
+        });
+    }
+
+private:
+    struct Detail {
+        KwikRuntime::StateHandle host;
+        int counter = 0;
+    };
+
+    static Detail &state() {
+        static Detail s;
+        return s;
+    }
+};
+
 // ── video_stream demo：主线程合成生产者（V1 推流验证）──
 // CoreTimer 驱动（无线程、退出零拆卸负担）；真实宿主在采集/解码线程
 // acquire → 写平面 → commit，用法相同。流在树构建前创建并先推一帧——
@@ -471,6 +497,7 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "channel") return "../../test/ui/channel.js";
         if (arg == "dataplane") return "../../test/ui/dataplane.js";    // 四通道数据面演示
         if (arg == "trend") return "../../test/ui/trend.js";            // 实时趋势（TimedSeries + Trend）
+        if (arg == "perf") return "../../test/ui/perf.js";               // 10/20/60Hz 性能门禁压测
         if (arg == "view") return "../../test/ui/view.js";
         if (arg == "text") return "../../test/ui/text.js";
         if (arg == "event") return "../../test/ui/event.js";
@@ -613,6 +640,7 @@ int main(int argc, char *argv[]) {
 
     if (argc >= 2 && std::string(argv[1]) == "channel") { ChannelTest::setup(); }
     if (argc >= 2 && std::string(argv[1]) == "dataplane") { DataPlaneDemo::setup(rt); }
+    if (argc >= 2 && std::string(argv[1]) == "perf") { PerfDemo::setup(rt); }
 #ifdef KWIK_HAVE_TREND
     if (argc >= 2 && std::string(argv[1]) == "trend") { TrendDemo::setup(rt); }
 #endif

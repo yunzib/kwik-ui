@@ -175,6 +175,14 @@ public:
     /// 调试：检查根视图状态的诊断信息
     void dumpRootState();
 
+    /** @brief QuickJS 堆/对象统计快照（frameStats 的 GC 观测面） */
+    struct MemoryStats {
+        std::int64_t heapBytes = 0;        // malloc_size：QuickJS 总分配字节
+        std::int64_t mallocCount = 0;      // malloc_count：分配块数
+        std::int64_t objectCount = 0;      // obj_count：JS 对象数
+    };
+    MemoryStats memoryStats() const;
+
 private:
     // ── 运行时 & 上下文 ──────────────────────────────────────────
     std::shared_ptr<QuickJSRuntime> runtime;    ///< 共享的 JSRuntime 实例

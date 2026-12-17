@@ -132,8 +132,11 @@ static void test_timed_series_registry_and_writer() {
     CHECK(!registry.series("trend").valid());           // 同名异类拒绝
     CHECK(registry.timedSeries("trend", 4).valid());    // 同名同类可取回
 
+    CHECK(registry.consumeNotifyStampNs() == 0);
     CHECK(writer.append(1000, 1.0));
     CHECK(tasks.size() == 1);
+    CHECK(registry.consumeNotifyStampNs() > 0);    // 通知入队时刻戳可读取
+    CHECK(registry.consumeNotifyStampNs() == 0);    // 取走即清
     drain();
     CHECK(refreshes == 1);
     CHECK(writer.append(2000, 2.0));

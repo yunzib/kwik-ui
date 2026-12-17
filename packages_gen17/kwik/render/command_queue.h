@@ -124,6 +124,13 @@ public:
      */
     void releaseGPU();
 
+    /** @brief 当前已提交但尚未被渲染线程释放的帧数（0..kMaxInFlight） */
+    std::size_t depth() const {
+        const std::size_t w = writeIdx_.load(std::memory_order_acquire);
+        const std::size_t r = releaseIdx_.load(std::memory_order_acquire);
+        return w >= r ? w - r : 0;
+    }
+
     /** @brief 唤醒阻塞的线程 */
     void wake();
 

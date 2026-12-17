@@ -1,5 +1,25 @@
 # 更新日志
 
+# 0.6.21 — 2026-12-17
+### 新增（性能观测与门禁）
+- **`frameStats` 扩展**：`kwikui.frameStats()` 新增 UI 各阶段耗时 EMA
+  （`jsRenderMs` / `reconcileMs` / `layoutMs` / `paintMs`）、数据延迟
+  `dataLatencyMs`（HostState、`setProp*` 与 Native Source 通知到画面提交，
+  取最近一次且超过 500ms 丢弃）、命令队列实时/峰值深度
+  `queueDepth` / `maxQueueDepth`，以及 QuickJS 堆快照 `gcHeapBytes` /
+  `gcObjectCount`（约 500ms 采样）；原有 `avgMs` / `total` / `dropped` /
+  `lastInputLatencyMs` 字段保持兼容。
+- **性能门禁**：新增 `example perf`（`test/ui/perf.js` + `PerfDemo` 16ms
+  写 HostState），按 10/20/60Hz 三阶段驱动 JS render → reconcile → layout →
+  paint；`test/tools/perf_gate.py` 校验阶段完整、字段齐全及阶段耗时/帧耗时/
+  数据延迟/队列/GC 阈值，注册为 `perf` 标签的 ctest 用例
+  （`KWIK_PERF_TESTS`，可用 `ctest -L perf` 单独运行）。
+
+### 修复
+- **帧统计包含空闲等待**：渲染线程帧耗时起点移至命令队列 `acquire` 之后，
+  `avgMs` 与 `droppedFrames` 只统计实际帧处理耗时，不再把等帧期间的阻塞
+  等待计入掉帧。
+
 # 0.6.20 — 2026-12-15
 ### 新增（实时趋势原生视图与定时序列数据面）
 - **TimedSeries 数据面**：`TimedSeriesBuffer`（固定容量环 + ns 时间戳、容量淘汰、

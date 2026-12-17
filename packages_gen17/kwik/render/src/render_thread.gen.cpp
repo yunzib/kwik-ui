@@ -101,13 +101,22 @@ BackendType RenderThread::backendType() const {
 
 RenderThread::FrameStats RenderThread::getFrameStats() const {
     std::lock_guard<std::mutex> lock(statsMutex_);
-    return frameStats_;
+    FrameStats stats = frameStats_;
+    stats.queueDepth = commandQueue_.depth();    // 队列深度取实时值
+    return stats;
 }
 
 void RenderThread::resetFrameStats() {
     std::lock_guard<std::mutex> lock(statsMutex_);
     frameStats_ = FrameStats{};
 }
+
+namespace {
+void updateEma(float &field, float sample) {
+    if (!(sample >= 0.0f) || !std::isfinite(sample)) return;
+    field = field == 0.0f ? sample : 0.9f * field + 0.1f * sample;
+}
+}    // namespace
 
 void RenderThread::suspendSurface() {
     // 先撤掉未消费的重建请求：挂起是更新状态（TERM 之后到达的 INIT 会
@@ -128,6 +137,43 @@ void RenderThread::rebindSurface(void *nativeHandle, int width, int height) {
 void RenderThread::updateInputLatency(float ms) {
     std::lock_guard<std::mutex> lock(statsMutex_);
     frameStats_.lastInputToFrameMs = ms;
+}
+
+void RenderThread::updateDataLatency(float ms) {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    frameStats_.lastDataToFrameMs = ms;
+}
+
+void RenderThread::recordJsRenderMs(float ms) {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    updateEma(frameStats_.jsRenderMs, ms);
+}
+
+void RenderThread::recordReconcileMs(float ms) {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    updateEma(frameStats_.reconcileMs, ms);
+}
+
+void RenderThread::recordLayoutMs(float ms) {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    updateEma(frameStats_.layoutMs, ms);
+}
+
+void RenderThread::recordPaintMs(float ms) {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    updateEma(frameStats_.paintMs, ms);
+}
+
+void RenderThread::updateQueueDepth(std::size_t depth) {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    frameStats_.queueDepth = depth;
+    if (depth > frameStats_.maxQueueDepth) frameStats_.maxQueueDepth = depth;
+}
+
+void RenderThread::updateGcStats(std::int64_t heapBytes, std::int64_t objectCount) {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    frameStats_.gcHeapBytes = heapBytes;
+    frameStats_.gcObjectCount = objectCount;
 }
 
 // ============================================================================
@@ -187,10 +233,10 @@ void RenderThread::threadMain() {
                 retryCount_ = 0;
             }
 
-            auto frameStartTime = std::chrono::high_resolution_clock::now();
-
             // 阻塞等待新帧；stop() 经唤醒序号 + notify 必达（不再 1ms 空转轮询）
             if (commandQueue_.acquire(true)) {
+                // 帧耗时只统计渲染线程处理本帧的时间，不含队列空闲等待
+                const auto frameStartTime = std::chrono::high_resolution_clock::now();
                 const auto &frame = commandQueue_.pendingFrame();
                 // 取帧期间到达的 surface 请求：先丢弃本帧回顶部处理，
                 // 避免用已失效的原生窗口 present

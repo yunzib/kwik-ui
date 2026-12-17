@@ -120,17 +120,17 @@ if(KWIK_BUILD_EXAMPLES)
     target_link_libraries(kwik_js_tests PRIVATE
         kwik_bridge       # State / 绑定层模块
         kwik_engine       # QuickJSContext / vm_callbacks
-        kwik_element kwik_core kwik_event
+        kwik_element kwik_core kwik_event kwik_render
         qjs qjs-libc      # quickjs.h 头与库（engine 亦为 PRIVATE 链接）
     )
     # Video 扩展开启时补链并启用其行为锁（KWIK_ENABLE_VIDEO=OFF 时跳过，不破构建）
     if(TARGET kwik_ext_video)
-        target_link_libraries(kwik_js_tests PRIVATE kwik_ext_video kwik_render)
+        target_link_libraries(kwik_js_tests PRIVATE kwik_ext_video)
         target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_VIDEO)
     endif()
     # Chart 扩展开启时补链并启用其行为锁（KWIK_ENABLE_CHART=OFF 时跳过，不破构建）
     if(TARGET kwik_ext_chart)
-        target_link_libraries(kwik_js_tests PRIVATE kwik_ext_chart kwik_render)
+        target_link_libraries(kwik_js_tests PRIVATE kwik_ext_chart)
         target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_CHART)
     endif()
     # Gauge 扩展同口径（独立元素行为锁）
@@ -160,6 +160,22 @@ if(KWIK_BUILD_EXAMPLES)
                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
                 LABELS golden
                 TIMEOUT 1800)
+        endif()
+    endif()
+
+    # 性能门禁：10/20/60Hz 分阶段压测 + frameStats 扩展阈值。
+    # 需要桌面会话/Vulkan（与 golden 同前提）；可用 ctest -L perf 单独跑。
+    option(KWIK_PERF_TESTS "Register 10/20/60Hz performance gate (needs Vulkan + window system)" ON)
+    if(KWIK_PERF_TESTS AND KWIK_RENDER_VULKAN)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME perf_gate
+                     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tools/perf_gate.py
+                             --exe $<TARGET_FILE:example>)
+            set_tests_properties(perf_gate PROPERTIES
+                WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+                LABELS perf
+                TIMEOUT 300)
         endif()
     endif()
 
