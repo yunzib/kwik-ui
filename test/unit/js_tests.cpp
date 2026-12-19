@@ -2135,6 +2135,31 @@ static void test_state_update_enumerates_string_keys() {
     teardown_callbacks();
 }
 
+// ── 行为锁: State 顶层 key 替换释放旧嵌套 Proxy 缓存（防 QuickJS 堆泄漏）──
+// 回归：nestedProxies 是 Proxy 强缓存（Proxy 强持 target）；此前只增不减，
+// 每次 s.key = 新数组/对象都把旧子图永久钉在 StateData 上 → 串口助手
+// 100ms 日志刷新最终打满 QuickJS 64MB 堆上限、JS 分配失败界面停摆。
+// 锁：128 次替换 8192 元素数组 + 读取触发包裹，GC 后堆不得残留整批旧数组。
+static void test_state_nested_proxy_cache_release() {
+    QuickJSContext q;
+    CHECK(register_kwikui_module(q));
+    CHECK(q.evalModule(
+        "import { State } from 'kwikui';\n"
+        "const s = new State({ big: [] });\n"
+        "for (let i = 0; i < 128; ++i) {\n"
+        "  s.big = new Array(8192).fill(i);\n"
+        "  void s.big.length;\n"
+        "}\n"
+        "s.big = [];\n"
+        "export default null;\n",
+        "state_proxy_cache_release"));
+    JS_RunGC(JS_GetRuntime(q.getPtr()));
+    const auto mem = q.memoryStats();
+    kwik::println("[statecache] heapBytes={} objects={}", mem.heapBytes, mem.objectCount);
+    CHECK(mem.heapBytes < 4 * 1024 * 1024);
+    teardown_callbacks();
+}
+
 // ── 行为锁: 非法属性输入入口收场（异常转 JS 异常 + 非有限值拒绝）──
 // "transform"/"shadow" 非法串沿 stof 链抛 C++ 异常——C 回调边界 catch 后
 // 转 JS 异常，宿主存活、模块跑完；"nan"/"1e999" 走 strtod 有限性拒绝，
@@ -4330,6 +4355,7 @@ int main() {
     test_props_diagnostics();            // 未知属性拼写建议 / 未知枚举告警 / 别名零误报
     test_dump_tree_observability();      // dumpTree 观测出口（F16 地基；须在 storm 前保纯净 VM）
     test_state_update_enumerates_string_keys();
+    test_state_nested_proxy_cache_release();
     test_l1_illegal_input_no_crash();
     test_console_and_rejection_observability();
     test_root_props_wired();             // 须在 storm 之前：预算测试中断后续测试执行

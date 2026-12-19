@@ -1,5 +1,19 @@
 # 更新日志
 
+# 0.6.28 — 2026-12-19
+
+### 修复
+- **State 嵌套 Proxy 强缓存泄漏导致长期运行卡死**：`state.tabs = ...` /
+  `State.update({tabs})` 等顶层 key 每次替换数组或对象时，`StateData::nestedProxies`
+  对新 target 缓存 Proxy（Proxy 强持原对象），旧 target 的整条子图（串口助手中的
+  旧 `tabs` / tab / `logLines` 数组与日志行）永不被 GC 回收，最终打满 QuickJS
+  64MB 内存上限，JS 分配失败、界面停止刷新并出现串口 `未连接` 错误。新增
+  `stateDropNestedForTopKey`：State 顶层写入（`state_set_property` /
+  `js_state_update`）及 HostState 回填（`materializeNativeScalar` / `applyPending`）
+  替换 key 时，按 `nestedTopKeys` 归属释放该 key 下全部嵌套 Proxy 缓存，保持
+  存活对象代理身份稳定的同时允许旧子图回收。新增 128 次大数组替换 + GC 后堆
+  占用行为锁（修复前 >8MB，修复后约 0.24MB）。
+
 # 0.6.27 — 2026-12-19
 
 ### 修复

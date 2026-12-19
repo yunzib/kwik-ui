@@ -49,6 +49,7 @@ void applyPending(JSContext *ctx, const std::string &name, StateData *sd) {
     for (const auto &[key, value] : nameIt->second) {
         JSAtom atom = JS_NewAtomLen(ctx, key.data(), key.size());
         if (atom == JS_ATOM_NULL) continue;
+        stateDropNestedForTopKey(ctx, sd, key);
         JS_SetProperty(ctx, sd->data, atom, pendingToJS(ctx, value));
         JS_FreeAtom(ctx, atom);
     }

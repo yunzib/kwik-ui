@@ -9,6 +9,7 @@
 
 #include "quickjs.h"
 
+#include <algorithm>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -51,12 +52,42 @@ inline JSValue nativeScalarToJS(JSContext *ctx, const NativeScalar &value) {
     return JS_UNDEFINED;
 }
 
+// 顶层 State key 被整体替换时，释放该 key 下所有嵌套 Proxy 缓存。
+// nestedProxies 是强引用缓存（Proxy 又强持 target）：若只增不减，每次
+// `state.tabs = ...` / `state.update({tabs})` 都会把旧数组/对象整条子图
+// 永久钉在 StateData 上（GC 不可回收），持续收发场景（串口日志）最终打满
+// QuickJS 64MB 堆上限 → JS 分配失败、界面停摆。这里按 nestedTopKeys 记录的
+// 顶层 key 归属精确回收；旧 target 若无其它 JS 引用即可被 GC 回收。
+inline void stateDropNestedForTopKey(JSContext *ctx, StateData *sd, const std::string &key) {
+    if (!ctx || !sd || key.empty()) return;
+    for (auto it = sd->nestedProxies.begin(); it != sd->nestedProxies.end();) {
+        bool affected = false;
+        auto kt = sd->nestedTopKeys.find(it->first);
+        if (kt != sd->nestedTopKeys.end()) {
+            auto &keys = kt->second;
+            auto pos = std::find(keys.begin(), keys.end(), key);
+            if (pos != keys.end()) {
+                affected = true;
+                keys.erase(pos);
+                if (keys.empty()) sd->nestedTopKeys.erase(kt);
+            }
+        }
+        if (affected) {
+            JS_FreeValue(ctx, it->second);
+            it = sd->nestedProxies.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 inline void materializeNativeScalar(JSContext *ctx, StateData *sd, const char *key) {
     if (!ctx || !sd || !key) return;
     auto it = sd->nativeScalars.find(key);
     if (it == sd->nativeScalars.end()) return;
     NativeScalar value = std::move(it->second);
     sd->nativeScalars.erase(it);
+    stateDropNestedForTopKey(ctx, sd, key);
     JSValue jv = nativeScalarToJS(ctx, value);
     if (JS_IsException(jv)) return;
     JS_SetPropertyStr(ctx, sd->data, key, jv);    // 消耗 jv

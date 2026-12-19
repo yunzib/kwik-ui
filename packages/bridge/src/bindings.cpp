@@ -530,6 +530,8 @@ static int state_set_property(JSContext *ctx, JSValueConst obj, JSAtom atom, JSV
         const char *key = JS_AtomToCString(ctx, atom);
         if (key) {
             if (!sd->nativeScalars.empty()) sd->nativeScalars.erase(key);
+            // 顶层 key 已换新值：释放旧值子树的嵌套 Proxy 强缓存（防堆泄漏）
+            stateDropNestedForTopKey(ctx, sd, key);
             auto incCb = get_incremental_callback();
             if (incCb) incCb(JS_VALUE_GET_PTR(obj), key, ctx, value);
             const bool rootRead = exprStateKeyReadByRootRender(JS_VALUE_GET_PTR(obj), key);
@@ -1110,6 +1112,8 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
             JSValue newVal = JS_GetProperty(ctx, sd->data, tab[i].atom);
             if (incCb) incCb(JS_VALUE_GET_PTR(this_val), key, ctx, newVal);
             JS_FreeValue(ctx, newVal);
+            // 顶层 key 已换新值：释放旧值子树的嵌套 Proxy 强缓存（防堆泄漏）
+            stateDropNestedForTopKey(ctx, sd, key);
 
             const bool rootRead = exprStateKeyReadByRootRender(JS_VALUE_GET_PTR(this_val), key);
             exprNotifyStateWrite(JS_VALUE_GET_PTR(this_val), key);
