@@ -91,7 +91,7 @@ private:
     /// 键定义：可打印键 charCode≠0（按 shift 取大写），功能键 keyCode≠0
     struct KeyDef {
         std::uint32_t charCode = 0;          // Unicode 码点（可打印键）
-        std::uint32_t keyCode = 0;           // 虚拟键码（功能键）
+        std::uint32_t keyCode = 0;           // 语义键码（kwik.core.keys；功能键）
         std::string label;              // 键面文字
         float weight = 1.0f;            // 宽度权重（space=5.0 / enter=2.0 加宽）
         bool isShift = false;           // shift 切换键（高亮 + sticky 大写）

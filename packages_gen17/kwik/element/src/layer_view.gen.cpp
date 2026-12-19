@@ -8,6 +8,7 @@
 #include "kwik/element/view.h"
 #include "kwik/element/layer_stack.h"
 #include "kwik/event/event.h"
+#include "kwik/core/keys.h"
 #include "kwik/core/types.h"
 #include "kwik/render/graphics.h"
 #include "kwik/core/log.h"
@@ -243,7 +244,7 @@ EventTarget *LayerView::hitTest(Point p) {
 // ── onEvent：ESC 关 / mask 点击关 / 内容消耗 ──
 bool LayerView::onEvent(const DispatchEvent &event) {
     if (!lp_.active) return false;
-    if (event.type == DispatchEvent::Type::KeyAction && event.keyCode == 27) {
+    if (event.type == DispatchEvent::Type::KeyAction && event.keyCode == keyValue(Key::Escape)) {
         if (lp_.modal) {
             close();
             return true;

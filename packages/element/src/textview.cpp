@@ -24,6 +24,7 @@ import kwik.render.graphics;
 import kwik.render.text.types;
 import kwik.render.text.pipeline;
 import kwik.event;
+import kwik.core.keys;
 import kwik.element.typed_prop;
 import kwik.core.log;
 
@@ -751,7 +752,7 @@ bool TextView::onEvent(const DispatchEvent &event) {
         // ── 链接命中：readOnly 点击 / 编辑态 Ctrl+点击 → onLinkClick ──
         // 编辑态普通点击仍走光标定位（编辑优先）；命中即消费不冒泡，
         // 双击计时锚清零防链接上双击残留误判词选
-        bool ctrlTap = (event.modifiers & 0x01) != 0;
+        bool ctrlTap = (event.modifiers & kKeyModCtrl) != 0;
         if ((tvp_.readOnly || ctrlTap) && off < plainText_.size()) {
             std::size_t ri = 0, rb = 0;
             locateByte_(off, ri, rb);
@@ -785,12 +786,12 @@ bool TextView::onEvent(const DispatchEvent &event) {
     if (event.type == DispatchEvent::Type::KeyAction) {
         if (!focused_) return false;
         auto vk = event.keyCode;
-        bool ctrl = (event.modifiers & 0x01) != 0;    // bit0=Ctrl / bit1=Shift（win32 侧按此填）
-        bool shift = (event.modifiers & 0x02) != 0;   // bit1=Shift → 扩展选区
+        bool ctrl = (event.modifiers & kKeyModCtrl) != 0;    // bit0=Ctrl / bit1=Shift（win32 侧按此填）
+        bool shift = (event.modifiers & kKeyModShift) != 0;   // bit1=Shift → 扩展选区
 
         if (ctrl) {
             switch (vk) {
-            case 0x42:
+            case keyValue(Key::KeyB):
                 if (!tvp_.readOnly) {
                     pushUndo_();
                     toggleStyle_(toggleBold_);
@@ -798,7 +799,7 @@ bool TextView::onEvent(const DispatchEvent &event) {
                     fireChange_();
                 }
                 break;
-            case 0x49:
+            case keyValue(Key::KeyI):
                 if (!tvp_.readOnly) {
                     pushUndo_();
                     toggleStyle_(toggleItalic_);
@@ -806,7 +807,7 @@ bool TextView::onEvent(const DispatchEvent &event) {
                     fireChange_();
                 }
                 break;
-            case 0x55:
+            case keyValue(Key::KeyU):
                 if (!tvp_.readOnly) {
                     pushUndo_();
                     toggleStyle_(toggleUnderline_);
@@ -814,8 +815,8 @@ bool TextView::onEvent(const DispatchEvent &event) {
                     fireChange_();
                 }
                 break;
-            case 0x41: selectAll_(); break;
-            case 0x43: {    // Ctrl+C：复制选区（无选区 = 全文平文本；readOnly 不设限）
+            case keyValue(Key::KeyA): selectAll_(); break;
+            case keyValue(Key::KeyC): {    // Ctrl+C：复制选区（无选区 = 全文平文本；readOnly 不设限）
                 if (auto *clip = clipOf(*this); clip) {
                     // 样式保留：先写纯文本（供外部应用），再追加 runs 自定义格式（本框架粘贴读回）
                     std::vector<TextRun> runs = selectionRuns_();
@@ -824,7 +825,7 @@ bool TextView::onEvent(const DispatchEvent &event) {
                 }
                 break;
             }
-            case 0x58: {    // Ctrl+X：剪选区（严格语义：无选区不操作；readOnly 不动）
+            case keyValue(Key::KeyX): {    // Ctrl+X：剪选区（严格语义：无选区不操作；readOnly 不动）
                 if (tvp_.readOnly || selectionStart_ == cursorPos_) break;
                 if (auto *clip = clipOf(*this); clip) {
                     pushUndo_();
@@ -840,7 +841,7 @@ bool TextView::onEvent(const DispatchEvent &event) {
                 }
                 break;
             }
-            case 0x56: {    // Ctrl+V：粘贴（选区优先删除 = 替换语义；runs 富文本优先，回落纯文本）
+            case keyValue(Key::KeyV): {    // Ctrl+V：粘贴（选区优先删除 = 替换语义；runs 富文本优先，回落纯文本）
                 if (tvp_.readOnly) break;
                 if (auto *clip = clipOf(*this); clip) {
                     std::vector<TextRun> runs;
@@ -859,17 +860,17 @@ bool TextView::onEvent(const DispatchEvent &event) {
                 }
                 break;
             }
-            case 0x5A:    // Ctrl+Z：撤销
+            case keyValue(Key::KeyZ):    // Ctrl+Z：撤销
                 if (!tvp_.readOnly) undo_();
                 break;
-            case 0x59:    // Ctrl+Y：重做
+            case keyValue(Key::KeyY):    // Ctrl+Y：重做
                 if (!tvp_.readOnly) redo_();
                 break;
             default: return false;
             }
         } else {
             switch (vk) {
-            case 0x08:
+            case keyValue(Key::Backspace):
                 if (!tvp_.readOnly) {
                     pushUndo_();
                     deleteBeforeCursor_();
@@ -877,7 +878,7 @@ bool TextView::onEvent(const DispatchEvent &event) {
                     fireChange_();
                 }
                 break;
-            case 0x2E:
+            case keyValue(Key::Delete):
                 if (!tvp_.readOnly) {
                     pushUndo_();
                     deleteAfterCursor_();
@@ -885,15 +886,15 @@ bool TextView::onEvent(const DispatchEvent &event) {
                     fireChange_();
                 }
                 break;
-            case 0x25: moveCursorLeft_(shift); break;
-            case 0x27: moveCursorRight_(shift); break;
-            case 0x26: moveCursorUp_(shift); break;
-            case 0x28: moveCursorDown_(shift); break;
-            case 0x24:    // VK_HOME → 行首
+            case keyValue(Key::ArrowLeft): moveCursorLeft_(shift); break;
+            case keyValue(Key::ArrowRight): moveCursorRight_(shift); break;
+            case keyValue(Key::ArrowUp): moveCursorUp_(shift); break;
+            case keyValue(Key::ArrowDown): moveCursorDown_(shift); break;
+            case keyValue(Key::Home):    // VK_HOME → 行首
                 cursorPos_ = 0;
                 if (!shift) selectionStart_ = cursorPos_;
                 break;
-            case 0x23:    // VK_END → 行尾
+            case keyValue(Key::End):    // VK_END → 行尾
                 cursorPos_ = plainText_.size();
                 if (!shift) selectionStart_ = cursorPos_;
                 break;

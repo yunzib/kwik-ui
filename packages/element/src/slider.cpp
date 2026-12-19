@@ -21,6 +21,7 @@ import kwik.render.command;
 import kwik.core.binding;
 import kwik.element.typed_prop;
 import kwik.event;
+import kwik.core.keys;
 
 import std;
 
@@ -276,18 +277,18 @@ bool Slider::onEvent(const DispatchEvent &event) {
     }
 
     case DispatchEvent::Type::KeyAction: {
-        int keyCode = static_cast<int>(event.keyCode);
+        const std::uint32_t keyCode = event.keyCode;
         float delta = (sp_.step > 0) ? sp_.step : 1.0f;
         float newVal = sp_.value;
         if (sp_.vertical) {
-            if (keyCode == 38)
+            if (keyCode == keyValue(Key::ArrowUp))
                 newVal += delta;    // ↑ 增大
-            else if (keyCode == 40)
+            else if (keyCode == keyValue(Key::ArrowDown))
                 newVal -= delta;    // ↓ 减小
         } else {
-            if (keyCode == 37)
+            if (keyCode == keyValue(Key::ArrowLeft))
                 newVal -= delta;    // ← 减小
-            else if (keyCode == 39)
+            else if (keyCode == keyValue(Key::ArrowRight))
                 newVal += delta;    // → 增大
         }
         newVal = std::clamp(newVal, sp_.min, sp_.max);

@@ -12,7 +12,8 @@ docsite: 无（待同步）
 `RawEvent{KeyDown}`，经树服务槽（kSvcEventRouter）取本树路由 → `feedRawEvent` →
 `KeyboardHandler` → `CharInput/KeyAction` → 聚焦的文本控件（Input/TextArea）消费。
 因此退格/光标/中文/emoji/readOnly 等编辑语义全部由 Input 引擎处理，无 JS 侧手工拼串。
-同时提供 `onKey` **旁路回调**，JS 可感知每次按键（不干预注入，载荷含 `modifiers`）。
+同时提供 `onKey` **旁路回调**，JS 可感知每次按键（不干预注入，载荷含 `modifiers` 与
+`key`/`code` 字符串，键码契约见 [10. 键码契约](../10.%20键码契约.md)）。
 
 按键链路为 **down 驱动**：PointerDown 即注入并亮按下态（视觉反馈早一步），
 长按 350ms 后每 60ms 连发（Backspace/Del/光标键/数字均可连发，shift/布局切换
@@ -39,7 +40,7 @@ docsite: 无（待同步）
     "offsetBottom": "number",              // bottom 锚定：离视口底缘上抬 px (默认 0，负值规范化为 0)
     "x": "number",                         // floating 锚定：左上角 x (默认 0)
     "y": "number",                         // floating 锚定：左上角 y (默认 0)
-    "onKey": "(e) => {}"                   // 按键回调 e={ value, charCode, keyCode, modifiers }
+    "onKey": "(e) => {}"                   // 按键回调 e={ value, charCode, keyCode, key, code, modifiers }
 }
 ```
 
@@ -64,8 +65,9 @@ docsite: 无（待同步）
   大写），shift 后首次注入自动撤销。
 - **工具行**（text/symbol 布局首行，独立降高 ~0.6×keyHeight，系统键盘惯例）：
   `← → ↑ ↓ Home End Del` 七功能键（number 布局不设工具行，光标键对数字编辑无意义）。
-- 功能键码（keyCode，与平台无关）：Backspace 0x08 / Enter 0x0D / Delete 0x2E /
-  Left 0x25 / Right 0x27 / Home 0x24 / End 0x23 / Up 0x26 / Down 0x28。
+- 功能键码（keyCode，语义键码契约 `kwik.core.keys`）：Backspace 0x08 / Enter 0x0D /
+  Delete 0x2E / ArrowLeft 0x25 / ArrowRight 0x27 / Home 0x24 / End 0x23 /
+  ArrowUp 0x26 / ArrowDown 0x28。
 - 可打印键 charCode 非 0，value 为其 UTF-8 串（shift 时已转大写）；功能键 value 为空。
 - 按下态视觉：按下键以 `keyActiveBackground` 深化 15% 的派生底色亮起（常规键与
   功能键均可辨），抬起/取消/失活即灭。
@@ -81,9 +83,11 @@ docsite: 无（待同步）
   → focusManager_.focused() 设 presetTarget → 聚焦 Input/TextArea::onEvent 消费
 
 - 自动注入保留（退格/光标/中文全对），onKey 为旁路通知，不干预注入。
-- `onKey` 载荷 `e={value, charCode, keyCode, modifiers}`：modifiers 与 RawEvent
-  同口径（bit0=Ctrl 0x1 / bit1=Shift 0x2）——shift 粘滞态下的注入与回调同步带
-  `modifiers=2`；功能键 value 为空。
+- `onKey` 载荷 `e={value, charCode, keyCode, key, code, modifiers}`：modifiers 与
+  RawEvent 同口径（bit0=Ctrl 0x1 / bit1=Shift 0x2 / bit2=Alt 0x4 / bit3=Meta 0x8）——
+  shift 粘滞态下的注入与回调同步带 `modifiers=2`；功能键 value 为空，`key`/`code`
+  取键名（如 `Enter`）；可打印键 `key` 取 `value`、`code` 由 `charCode` 按 US 布局
+  反推（`"a"` → `KeyA`、`"!"` → `Digit1`，非 US 字符为 `""`）。
 - 前置：需先点 Input 聚焦（focused() 有值）注入才有接收者。
 
 ## 焦点与关闭
@@ -115,14 +119,14 @@ readOnly/multiline）；新增编辑组件覆写该钩子即自动获得软键�
 ## 示例
 
 ```js
-import { View, Text, Input, Root, Keyboard } from 'kwikui';
+import { View, Text, Input, Root, Keyboard, keys } from 'kwikui';
 
 export default () => Root(
     View({ id: "root", width: 1280, height: 800, background: "#f5f5f5" }, [
         Input({ id: "inp", placeholder: "点击此处输入", width: 400, height: 40, x: 20, y: 20 }),
         // 键盘常驻底部；点 Input 聚焦后按键自动输入；点空白自动收起
         Keyboard({ id: "kb", visible: true, layout: "text",
-                   onKey: (e) => console.log("[onKey]", JSON.stringify(e)) })
+                   onKey: (e) => console.log("[onKey]", e.key, e.code, e.keyCode === keys.Enter) })
     ])
 );
 ```

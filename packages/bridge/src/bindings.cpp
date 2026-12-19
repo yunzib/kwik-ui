@@ -14,6 +14,7 @@ extern "C" JSCFunction *kwik_prop_set_bool_fn();
 module kwik.bridge.bindings;
 
 import kwik.core.log;
+import kwik.core.keys;          // keyConstants() → JS keys 命名键码对象
 import kwik.engine.context; //  访问 QuickJSContext::getUserPointer
 import kwik.engine.channel;
 import kwik.engine.js_value;    // JSValueRef（定时器/rAF 回调托管）
@@ -2416,6 +2417,14 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JS_SetPropertyStr(ctx, channelObj, "off", JS_NewCFunction(ctx, js_channel_off, "off", 2));
         JS_SetModuleExport(ctx, m, "channel", channelObj);
 
+        // ── 创建并导出 keys 命名键码对象（kwik.keys 契约；与 C++ Key 枚举同源）──
+        JSValue keysObj = JS_NewObject(ctx);
+        for (const auto &entry : keyConstants()) {
+            JS_SetPropertyStr(ctx, keysObj, entry.first.c_str(), JS_NewUint32(ctx, entry.second));
+        }
+        JS_FreezeObject(ctx, keysObj);
+        JS_SetModuleExport(ctx, m, "keys", keysObj);
+
         // ── 追加扩展元素 JS 导出 (init 时设置实际工厂函数) ──
         for (const auto &[name, spec] : ElementRegistry::instance().specs()) {
             if (spec.jsFactoryFn) {
@@ -2441,6 +2450,7 @@ bool register_kwikui_module(QuickJSContext &qctx) {
     JS_AddModuleExport(ctx, m, "HostState");
     // JS_AddModuleExport(ctx, m, "Channel");
     JS_AddModuleExport(ctx, m, "channel");    // 导出 channel 单例对象， 原有预留Channel类接口后续可废弃
+    JS_AddModuleExport(ctx, m, "keys");       // 语义键码命名常量对象（kwik.keys）
     // theme 已在 ui_exports[] 声明，勿重复 AddModuleExport：0.18 对重复导出名
     // 校验更严，模块 import { theme } 时会报 duplicate exported name（0.13 容忍）
 

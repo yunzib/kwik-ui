@@ -23,6 +23,7 @@ import kwik.engine.js_value;
 import kwik.core.props; // TextRun, FontWeight, FontStyle
 import kwik.core.types;
 import kwik.core.input_session;    // InputMode — makeFocusEvent mode 字符串映射
+import kwik.core.keys;    // 语义键码 → e.key / e.code / keys 契约
 import kwik.core.log;
 import kwik.bridge.js_table_data_source; // JsTableDataSource — onRowClick 行对象回取
 
@@ -301,13 +302,18 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
             slot = [ctx, h, name](const PointerArgs &a) {
                 const auto keyCode = static_cast<std::uint32_t>(a.x);
                 const auto mods = static_cast<std::uint32_t>(a.y);
+                const Key key = keyFromUint32(keyCode);
+                const std::string keyStr = keyName(key, mods);
+                const std::string codeStr = keyCodeName(key);
                 JSValue evt = JS_NewObject(ctx);
                 JS_SetPropertyStr(ctx, evt, "keyCode", JS_NewUint32(ctx, keyCode));
+                JS_SetPropertyStr(ctx, evt, "key", JS_NewString(ctx, keyStr.c_str()));
+                JS_SetPropertyStr(ctx, evt, "code", JS_NewString(ctx, codeStr.c_str()));
                 JS_SetPropertyStr(ctx, evt, "modifiers", JS_NewUint32(ctx, mods));
-                JS_SetPropertyStr(ctx, evt, "ctrlKey", JS_NewBool(ctx, (mods & 0x01) != 0));
-                JS_SetPropertyStr(ctx, evt, "shiftKey", JS_NewBool(ctx, (mods & 0x02) != 0));
-                JS_SetPropertyStr(ctx, evt, "altKey", JS_NewBool(ctx, (mods & 0x04) != 0));
-                JS_SetPropertyStr(ctx, evt, "metaKey", JS_NewBool(ctx, (mods & 0x08) != 0));
+                JS_SetPropertyStr(ctx, evt, "ctrlKey", JS_NewBool(ctx, (mods & kKeyModCtrl) != 0));
+                JS_SetPropertyStr(ctx, evt, "shiftKey", JS_NewBool(ctx, (mods & kKeyModShift) != 0));
+                JS_SetPropertyStr(ctx, evt, "altKey", JS_NewBool(ctx, (mods & kKeyModAlt) != 0));
+                JS_SetPropertyStr(ctx, evt, "metaKey", JS_NewBool(ctx, (mods & kKeyModMeta) != 0));
                 return callJsBool(ctx, h, evt, name);
             };
         }
@@ -483,11 +489,25 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     if (view.type() == ElementType::Keyboard) {
         if (auto h = dupHandler(ctx, props, "onKey")) {
             view.handlers.onKey = [ctx, h](const KeyArgs &a) {
+                // 统一键码契约：e.key / e.code 与 e.keyCode 数值并存；可打印虚拟键
+                // keyCode 保持 0（旧行为），e.key 取 value、e.code 由 charCode 反推
+                const Key key = keyFromUint32(a.keyCode);
+                std::string keyStr;
+                std::string codeStr;
+                if (key != Key::Unknown) {
+                    keyStr = keyName(key, a.modifiers);
+                    codeStr = keyCodeName(key);
+                } else {
+                    keyStr = a.value;
+                    codeStr = keyCodeName(keyFromChar(a.charCode));
+                }
                 JSValue evt = JS_NewObject(ctx);
                 JS_SetPropertyStr(ctx, evt, "value", JS_NewString(ctx, a.value.c_str()));
                 JS_SetPropertyStr(ctx, evt, "charCode", JS_NewUint32(ctx, a.charCode));
                 JS_SetPropertyStr(ctx, evt, "keyCode", JS_NewUint32(ctx, a.keyCode));
-                JS_SetPropertyStr(ctx, evt, "modifiers", JS_NewUint32(ctx, a.modifiers));    // bit1=Shift（0x2）等
+                JS_SetPropertyStr(ctx, evt, "key", JS_NewString(ctx, keyStr.c_str()));
+                JS_SetPropertyStr(ctx, evt, "code", JS_NewString(ctx, codeStr.c_str()));
+                JS_SetPropertyStr(ctx, evt, "modifiers", JS_NewUint32(ctx, a.modifiers));    // bit0=Ctrl / bit1=Shift（0x2）
                 JSValue ret = JS_Call(ctx, h->raw(), JS_UNDEFINED, 1, &evt);
                 JS_FreeValue(ctx, evt);
                 if (JS_IsException(ret)) {

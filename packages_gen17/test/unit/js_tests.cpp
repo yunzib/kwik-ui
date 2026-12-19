@@ -2613,10 +2613,11 @@ static void test_root_onkeydown_js_surface() {
     JSContext *c = g_ctx->getPtr();
 
     CHECK(eval_module("key_cb.mjs",
-                      "globalThis.__key = '';\n"
+                      "globalThis.__key = ''; globalThis.__keyText = '';\n"
                       "globalThis.__cb = function(e) {\n"
                       "  globalThis.__key = e.keyCode + ',' + e.modifiers + ',' +\n"
                       "                    (e.ctrlKey ? 1 : 0) + ',' + (e.shiftKey ? 1 : 0);\n"
+                      "  globalThis.__keyText = e.key + '|' + e.code;\n"
                       "  return true;\n"
                       "};\n"
                       "export default null;\n"));
@@ -2641,6 +2642,7 @@ static void test_root_onkeydown_js_surface() {
     JS_FreeValue(c, global);
     CHECK(v->onEvent(evt));
     CHECK(jsGlobalStr(c, "__key") == "83,3,1,1");
+    CHECK(jsGlobalStr(c, "__keyText") == "S|KeyS");    // Shift 折算大写 + 物理键位名
     teardown_callbacks();
 }
 
@@ -2657,7 +2659,8 @@ static void test_keyup_pointer_js_surface() {
                       "globalThis.__hm = '';\n"
                       "globalThis.__keyup = function(e) {\n"
                       "  globalThis.__keyupText = e.keyCode + ',' + e.modifiers + ',' +\n"
-                      "                           (e.ctrlKey ? 1 : 0) + ',' + (e.altKey ? 1 : 0);\n"
+                      "                           (e.ctrlKey ? 1 : 0) + ',' + (e.altKey ? 1 : 0) + ',' +\n"
+                      "                           e.key + '|' + e.code;\n"
                       "  return true;\n"
                       "};\n"
                       "globalThis.__ptr = function(tag) {\n"
@@ -2704,7 +2707,7 @@ static void test_keyup_pointer_js_surface() {
     up.modifiers = 0x4;
     up.presetTarget = v.get();
     CHECK(v->onEvent(up));
-    CHECK(jsGlobalStr(c, "__keyupText") == "65,4,0,1");
+    CHECK(jsGlobalStr(c, "__keyupText") == "65,4,0,1,a|KeyA");
 
     // PointerDown：局部/全局坐标 + id/button 透传
     DispatchEvent pd;
@@ -2735,6 +2738,62 @@ static void test_keyup_pointer_js_surface() {
     hm.presetTarget = v.get();
     CHECK(v->onEvent(hm));
     CHECK(jsGlobalStr(c, "__hm") == "7,8,7,8,0,0");
+
+    teardown_callbacks();
+}
+
+// ── 行为锁: kwikui.keys 常量对象与虚拟键盘 onKey 键名契约 ──
+// keys 与 C++ Key 枚举同源（count=100、冻结不可写）；Keyboard onKey 的
+// e.key/e.code：可打印键由 value/charCode 反推物理键位，功能键走语义键码。
+static void test_keys_module_and_virtual_keyboard_surface() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    CHECK(eval_module("keys_probe.mjs",
+                      "import { keys } from 'kwikui';\n"
+                      "globalThis.__keysProbe = [keys.Enter, keys.Escape, keys.KeyA, keys.Digit0,\n"
+                      "                          keys.ArrowUp, keys.F12, keys.NumpadAdd,\n"
+                      "                          Object.keys(keys).length].join(',');\n"
+                      "try { keys.Enter = 99; } catch (e) {}\n"
+                      "globalThis.__keysFrozen = Object.isFrozen(keys) ? 1 : 0;\n"
+                      "globalThis.__keysStable = keys.Enter === 13 ? 1 : 0;\n"
+                      "export default null;\n"));
+    CHECK(jsGlobalStr(c, "__keysProbe") == "13,27,65,48,38,123,107,100");
+    CHECK(globalInt(c, "__keysFrozen") == 1);
+    CHECK(globalInt(c, "__keysStable") == 1);
+
+    // 虚拟键盘 Keyboard onKey 载荷：{value,charCode,keyCode,key,code,modifiers}
+    CHECK(eval_module("vk_cb.mjs",
+                      "globalThis.__vk = '';\n"
+                      "globalThis.__vkon = function(e) {\n"
+                      "  globalThis.__vk = e.value + '|' + e.charCode + '|' + e.keyCode + '|' +\n"
+                      "                    e.key + '|' + e.code + '|' + e.modifiers;\n"
+                      "};\n"
+                      "export default null;\n"));
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "onKey", JS_GetPropertyStr(c, global, "__vkon"));
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "Keyboard"));
+    JS_SetPropertyStr(c, node, "props", props);    // 消费 props
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    JSValueRef ref(c, node);
+    auto v = ElementParser::parseNode(ref);
+    JS_FreeValue(c, global);
+    CHECK(v && v->type() == ElementType::Keyboard);
+    CHECK(v->handlers.onKey != nullptr);
+
+    // 小写可打印键：keyCode=0（虚拟键盘旧口径），key=value，code 由 charCode 推导
+    v->handlers.onKey(KeyArgs{"a", 'a', 0, 0});
+    CHECK(jsGlobalStr(c, "__vk") == "a|97|0|a|KeyA|0");
+    // Shift 大写
+    v->handlers.onKey(KeyArgs{"A", 'A', 0, 0x2});
+    CHECK(jsGlobalStr(c, "__vk") == "A|65|0|A|KeyA|2");
+    // 功能键：按键码命名（Enter/Backspace）
+    v->handlers.onKey(KeyArgs{"", 0, 13, 0});
+    CHECK(jsGlobalStr(c, "__vk") == "|0|13|Enter|Enter|0");
+    v->handlers.onKey(KeyArgs{"", 0, 8, 0});
+    CHECK(jsGlobalStr(c, "__vk") == "|0|8|Backspace|Backspace|0");
 
     teardown_callbacks();
 }
@@ -4109,6 +4168,7 @@ int main() {
     test_incremental_ref_raw_wire();
     test_root_onkeydown_js_surface();
     test_keyup_pointer_js_surface();
+    test_keys_module_and_virtual_keyboard_surface();
     test_clipboard_js_roundtrip();
     test_window_viewport_surface();
     test_frame_stats_extension();

@@ -23,6 +23,7 @@
 #include "kwik/render/text/text_render_pipeline.h"
 #include "kwik/element/typed_prop.h"
 #include "kwik/event/event.h"
+#include "kwik/core/keys.h"
 
 #include "kwik/std_umbrella.h"
 
@@ -396,22 +397,24 @@ void TreeMenu::onLayout() {
     }
 }
 
-bool TreeMenu::handleKeyAction(int key) {
+bool TreeMenu::handleKeyAction(std::uint32_t key) {
     const int n = static_cast<int>(visibleRows_.size());
     if (n == 0) return false;
     // ↑/↓：在可见行序中移动活动行（首尾夹紧不环绕）；无活动行时从首/末起步
-    if (key == 38 || key == 40) {
+    if (key == keyValue(Key::ArrowUp) || key == keyValue(Key::ArrowDown)) {
+        const bool down = key == keyValue(Key::ArrowDown);
         int idx = activeRowIndex();
-        if (idx < 0) idx = (key == 40) ? -1 : n;
-        int next = std::clamp(idx + ((key == 40) ? 1 : -1), 0, n - 1);
+        if (idx < 0) idx = down ? -1 : n;
+        int next = std::clamp(idx + (down ? 1 : -1), 0, n - 1);
         TreeNodeData *target = static_cast<TreeRowView *>(visibleRows_[next])->node();
         if (target != activeNode_) setActiveNode(target);
         else revealActiveRowNow();
         return true;
     }
     // Home/End：可见行首/末
-    if (key == 36 || key == 35) {
-        TreeNodeData *target = static_cast<TreeRowView *>(visibleRows_[key == 36 ? 0 : n - 1])->node();
+    if (key == keyValue(Key::Home) || key == keyValue(Key::End)) {
+        TreeNodeData *target =
+            static_cast<TreeRowView *>(visibleRows_[key == keyValue(Key::Home) ? 0 : n - 1])->node();
         if (target != activeNode_) setActiveNode(target);
         else revealActiveRowNow();
         return true;
@@ -421,7 +424,7 @@ bool TreeMenu::handleKeyAction(int key) {
     TreeNodeData *node = activeNode_;
     if (!node) return false;
 
-    if (key == 37) {    // ←：展开的非叶折叠；否则回到父节点
+    if (key == keyValue(Key::ArrowLeft)) {    // ←：展开的非叶折叠；否则回到父节点
         if (!node->children.empty() && node->expanded) {
             toggleExpand(node);    // 活动行保持自身；rebuildRows 挂起 reveal、onLayout 后定位
             return true;
@@ -429,7 +432,7 @@ bool TreeMenu::handleKeyAction(int key) {
         if (TreeNodeData *p = parentOf(node)) setActiveNode(p);
         return true;
     }
-    if (key == 39) {    // →：折叠的非叶展开；已展开则进入首个子节点
+    if (key == keyValue(Key::ArrowRight)) {    // →：折叠的非叶展开；已展开则进入首个子节点
         if (!node->children.empty() && !node->expanded) {
             toggleExpand(node);    // 活动行保持自身；展开子行由 onLayout 后 reveal
             return true;
@@ -440,12 +443,12 @@ bool TreeMenu::handleKeyAction(int key) {
         }
         return true;
     }
-    if (key == 13) {    // Enter：同指针点击行区（非叶展开折叠 + onTreeExpand + onTreeSelect）
+    if (key == keyValue(Key::Enter)) {    // Enter：同指针点击行区（非叶展开折叠 + onTreeExpand + onTreeSelect）
         toggleExpand(node);
         fireRowTap(*node);
         return true;
     }
-    if (key == 32) {    // Space：显示勾选框时切换级联勾选（同勾选框热区，不发 onTreeSelect）
+    if (key == keyValue(Key::Space)) {    // Space：显示勾选框时切换级联勾选（同勾选框热区，不发 onTreeSelect）
         if (!tp_.showCheckbox) return false;
         toggleCheck(node, !node->checked);
         return true;
@@ -483,7 +486,7 @@ bool TreeMenu::onEvent(const DispatchEvent &event) {
         return ScrollView::onEvent(event);
     }
     if (event.type == DispatchEvent::Type::KeyAction && isEnabled() && focused_) {
-        if (handleKeyAction(static_cast<int>(event.keyCode))) return true;
+        if (handleKeyAction(event.keyCode)) return true;
     }
     if (event.type == DispatchEvent::Type::HoverMove) {
         TreeRowView *row = nullptr;

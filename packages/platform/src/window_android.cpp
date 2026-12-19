@@ -13,6 +13,8 @@ module;
 #include <android_native_app_glue.h>
 #include <jni.h>
 
+#include "input_android.h"    // AKEYCODE → KwiK 语义键码翻译（键码契约）
+
 module kwik.platform.android_window;
 
 import kwik.core.log;
@@ -909,14 +911,16 @@ std::int32_t PlatformWindowAndroid::onInputEvent(void *event) {
             }
             return 1;
         }
+        // 键码契约：AKEYCODE → 语义键码（Key 数值）；修饰位按 metaState 折算
         RawEvent out;
         out.device = RawEvent::Device::Keyboard;
         out.action = AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_DOWN
                          ? RawEvent::Action::KeyDown
                          : RawEvent::Action::KeyUp;
-        out.keyCode = code;
-        Log::debug("[android] key {} code={}", static_cast<int>(out.action), out.keyCode);
-        rawCallback_(out);
+        out.keyCode = kwik_android::keyFromAndroid(static_cast<std::int32_t>(code));
+        out.modifiers = kwik_android::modifiersFromAndroidMeta(AKeyEvent_getMetaState(ev));
+        Log::debug("[android] key {} code={} mods={}", static_cast<int>(out.action), out.keyCode, out.modifiers);
+        if (out.keyCode != 0) rawCallback_(out);
         return 1;
     }
     return 0;

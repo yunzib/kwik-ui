@@ -26,6 +26,7 @@ target_sources(kwik_core
             ring_geom.cppm
             data_source.cppm
             series_math.cppm
+            keys.cppm
     PRIVATE
         src/log.cpp
         src/scheduler.cpp
@@ -33,6 +34,7 @@ target_sources(kwik_core
         src/color_parser.cpp
         src/theme.cpp
         src/wakeup.cpp
+        src/keys.cpp
 )
 
 target_compile_definitions(kwik_core PRIVATE KWIK_CORE_MODULE)

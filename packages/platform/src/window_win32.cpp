@@ -29,6 +29,7 @@ module kwik.platform.win32_window;
 
 import kwik.platform.window;    // WindowOptions / WindowDecoration / kBaselineScreen*
 import kwik.core.types;         // DragRegion / WindowHitZone / ComputeFramelessHitTest
+import kwik.core.keys;          // 语义键码（Win32 VK 直通 + 命名层；未知 VK 归 Unknown）
 import kwik.utils.string_utils;
 import kwik.core.log;
 import kwik.event;
@@ -796,11 +797,13 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
     case WM_KEYDOWN:
     case WM_KEYUP:
         e.type = (msg == WM_KEYDOWN) ? Event::Type::KeyDown : Event::Type::KeyUp;
-        e.keyCode = static_cast<std::uint32_t>(wParam);
+        // 键码契约：Win32 VK 直通语义键码（数值对齐，未知/IME 占位归 Unknown）
+        e.keyCode = keyValue(keyFromWinVK(static_cast<std::uint32_t>(wParam)));
         e.modifiers = 0;
-        if (GetKeyState(VK_CONTROL) & 0x8000) e.modifiers |= 1;
-        if (GetKeyState(VK_SHIFT) & 0x8000) e.modifiers |= 2;
-        if (GetKeyState(VK_MENU) & 0x8000) e.modifiers |= 4;
+        if (GetKeyState(VK_CONTROL) & 0x8000) e.modifiers |= kKeyModCtrl;
+        if (GetKeyState(VK_SHIFT) & 0x8000) e.modifiers |= kKeyModShift;
+        if (GetKeyState(VK_MENU) & 0x8000) e.modifiers |= kKeyModAlt;
+        if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) e.modifiers |= kKeyModMeta;
         break;
 
     // 窗口大小改变
@@ -1136,13 +1139,13 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
     case Event::Type::KeyDown:
         raw.device = RawEvent::Device::Keyboard;
         raw.action = RawEvent::Action::KeyDown;
-        raw.keyCode = e.keyCode;
+        raw.keyCode = keyValue(keyFromWinVK(e.keyCode));
         raw.modifiers = e.modifiers;
         break;
     case Event::Type::KeyUp:
         raw.device = RawEvent::Device::Keyboard;
         raw.action = RawEvent::Action::KeyUp;
-        raw.keyCode = e.keyCode;
+        raw.keyCode = keyValue(keyFromWinVK(e.keyCode));
         raw.modifiers = e.modifiers;
         break;
     case Event::Type::TextInput:

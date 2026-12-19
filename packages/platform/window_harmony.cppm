@@ -43,6 +43,9 @@ public:
     void onSurfaceDestroyed();
     /** 触摸（action：0=Down 1=Up 2=Move 3=Cancel；坐标物理 px） */
     void onTouch(int action, float x, float y, std::uint32_t pointerId, float pressure);
+    /** 硬件键盘（action：0=Down 1=Up；keyCode 为 OH_NativeXComponent_KeyCode 原值；
+     *  modifiers 为框架修饰位 bit0=Ctrl bit1=Shift bit2=Alt）→ 语义键码 + 文本合成 */
+    void onKey(int action, int keyCode, std::uint32_t modifiers);
     /** 系统返回（ArkTS onBackPress 转入）→ WindowBack */
     void onBack();
     /** 根级返回未消费时的关闭动作（壳注入：terminateSelf 退出应用） */

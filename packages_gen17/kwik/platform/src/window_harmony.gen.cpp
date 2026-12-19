@@ -11,6 +11,8 @@
 #include <unistd.h>
 #endif
 
+#include "input_harmony.h"    // OH_NativeXComponent_KeyCode → KwiK 语义键码翻译
+
 #if defined(__OHOS__)
 #include <inputmethod/inputmethod_attach_options_capi.h>
 #include <inputmethod/inputmethod_controller_capi.h>
@@ -24,6 +26,7 @@
 #include "kwik/platform/window_harmony.h"
 
 #include "kwik/core/log.h"
+#include "kwik/core/keys.h"
 #include "kwik/std_umbrella.h"
 
 #if defined(__OHOS__)
@@ -669,6 +672,33 @@ void PlatformWindowHarmony::onTouch(int action, float x, float y, std::uint32_t 
     ev.pressure = pressure;
     ev.button = 1;    // 触摸视为左键（与 Android 壳同口径）
     enqueue(ev);
+}
+
+void PlatformWindowHarmony::onKey(int action, int keyCode, std::uint32_t modifiers) {
+    if (action != 0 && action != 1) return;
+    if (keyCode == kwik_harmony::kKeyBack) {    // 系统返回键：UP 产 WindowBack，DOWN 吞掉
+        if (action == 1) onBack();
+        return;
+    }
+    const std::uint32_t semantic = kwik_harmony::keyFromHarmony(keyCode);
+    if (semantic == 0) return;    // 未知/媒体键：不泄漏平台原始码
+    RawEvent ev;
+    ev.device = RawEvent::Device::Keyboard;
+    ev.action = action == 0 ? RawEvent::Action::KeyDown : RawEvent::Action::KeyUp;
+    ev.keyCode = semantic;
+    ev.modifiers = modifiers;
+    enqueue(ev);
+    // 硬件键盘文本合成：可打印键（US 基准，Shift 折算；Ctrl/Alt 组合不产文本，快捷键语义）
+    if (action == 0 && (modifiers & (kKeyModCtrl | kKeyModAlt)) == 0) {
+        const char c = keyToAscii(static_cast<Key>(semantic), modifiers);
+        if (c != 0) {
+            RawEvent te;
+            te.device = RawEvent::Device::Keyboard;
+            te.action = RawEvent::Action::TextInput;
+            te.charCode = static_cast<std::uint32_t>(static_cast<unsigned char>(c));
+            enqueue(te);
+        }
+    }
 }
 
 void PlatformWindowHarmony::onBack() {

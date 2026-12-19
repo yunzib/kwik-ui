@@ -485,8 +485,10 @@ Input({
 ```
 
 - 点按可聚焦、光标与焦点态由框架自绘
-- **软键盘（IME）尚未接入**：当前不会弹出系统输入法，`onEnter` 需要物理键盘
-  或后续 IME 桥接；`onChange` / `onFocus` / `onBlur` 语义与 Android 一致
+- **软键盘（IME）尚未接入**：当前不会弹出系统输入法；物理键盘经 XComponent
+  KeyEvent 回调映射为语义键码（`PlatformWindowHarmony::onKey`，可打印键按 US
+  布局合成文本输入；键码契约见 [10. 键码契约](10.%20键码契约.md)），可触发
+  `onEnter` 等按键路径；`onChange` / `onFocus` / `onBlur` 语义与 Android 一致
 
 ### 4.7 字体
 

@@ -8,6 +8,7 @@
 #include "kwik/core/constraints.h"
 #include "kwik/event/event.h"
 #include "kwik/core/input_session.h"
+#include "kwik/core/keys.h"
 #include "kwik/core/log.h"
 #include "kwik/core/prop_meta.h"
 #include "kwik/core/color_parser.h"
@@ -933,7 +934,8 @@ bool View::onEvent(const DispatchEvent &event) {
     // 键盘事件: 使用 keyCode/charCode 而非坐标；Enter/Space 先走控件激活
     //（Button 点击 / 勾选翻转 / 选中切换），未响应再落普通处理器链
     if (event.type == DispatchEvent::Type::KeyAction) {
-        if ((event.keyCode == 13 || event.keyCode == 32) && keyboardActivate()) return true;
+        if ((event.keyCode == keyValue(Key::Enter) || event.keyCode == keyValue(Key::Space)) && keyboardActivate())
+            return true;
         return handlers.dispatch(dispatchEventTypeToCode(event.type), static_cast<float>(event.keyCode),
                                  static_cast<float>(event.modifiers));
     }

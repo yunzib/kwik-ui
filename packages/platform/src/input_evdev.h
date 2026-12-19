@@ -1,8 +1,6 @@
-// packages/platform/src/input_evdev.h — Linux evdev 键码共享表（Wayland/DRM 共用）
-//
-// evdev keycode（KEY_*）→ win32 虚拟键码（VK_*）+ US QWERTY 文本字符。
-// RawEvent 全库口径与 win32 WndProc 一致；不做 IME/布局切换，首版够用。
-// Wayland 的 wl_keyboard 与 DRM 的 evdev 读到的都是同一套 Linux 键码。
+    // ── evdev keycode（KEY_*）→ 语义键码（Key 数值，与 Win32 VK 对齐）+ US QWERTY 文本字符 ──
+    // 默认 US QWERTY 表产出文本字符。RawEvent 全库口径与 win32 WndProc 一致；不做 IME/布局切换，
+    // 首版够用。Wayland 的 wl_keyboard 与 DRM 的 evdev 读到的都是同一套 Linux 键码。
 #ifndef KWIK_PLATFORM_INPUT_EVDEV_H
 #define KWIK_PLATFORM_INPUT_EVDEV_H
 
@@ -12,7 +10,7 @@ namespace kwik_evdev {
 
 struct KeyDef {
     std::uint32_t evdev;
-    std::uint32_t vk;
+    std::uint32_t key;    // 语义键码（Key 数值，与 Win32 VK 对齐）
     char base;       // 无修饰字符（0 = 不产生文本）
     char shifted;    // Shift 字符
 };
@@ -43,6 +41,49 @@ inline const KeyDef *findKey(std::uint32_t evdev) {
         if (k.evdev == evdev) return &k;
     }
     return nullptr;
+}
+
+// ── evdev/xkb 翻译槽 ───────────────────────────────────────────────────────
+// 默认：内置 US QWERTY 表（evdev → 语义键码 + ASCII 文本，Shift 折算；
+// Ctrl/Alt 组合不产文本——快捷键语义）。
+// xkb 布局接入点：Wayland 收到 wl_keyboard.keymap 或宿主解析出 xkb keymap 后，
+// 可实现 Translator 并经 setTranslator 安装，按实际布局返回语义键码与文本码点；
+// 槽为空即回退 US 表，不引入 libxkbcommon 硬依赖。
+//
+// 入参 modifiers 为框架修饰位（bit0=Ctrl / bit1=Shift / bit2=Alt / bit3=Meta）。
+struct Translation {
+    std::uint32_t keyCode = 0;     // 语义键码（Key 数值；0=未知）
+    std::uint32_t charCode = 0;    // 文本 Unicode 码点（0=不产生文本）
+};
+
+using Translator = Translation (*)(std::uint32_t evdev, std::uint32_t modifiers, bool capsLock);
+
+inline Translator &translatorSlot() {
+    static Translator fn = nullptr;
+    return fn;
+}
+
+inline void setTranslator(Translator fn) { translatorSlot() = fn; }
+
+inline Translation translate(std::uint32_t evdev, std::uint32_t modifiers, bool capsLock) {
+    if (auto fn = translatorSlot()) return fn(evdev, modifiers, capsLock);
+    Translation out;
+    const KeyDef *def = findKey(evdev);
+    if (!def) return out;
+    out.keyCode = def->key;
+    const bool ctrl = (modifiers & 0x01) != 0;
+    const bool shift = (modifiers & 0x02) != 0;
+    const bool alt = (modifiers & 0x04) != 0;
+    if (def->base != 0 && !ctrl && !alt) {
+        char c = def->base;
+        if (c >= 'a' && c <= 'z') {
+            c = (shift != capsLock) ? static_cast<char>(c - 32) : c;    // Caps 与 Shift 互抵
+        } else {
+            c = shift ? def->shifted : def->base;
+        }
+        out.charCode = static_cast<std::uint32_t>(static_cast<unsigned char>(c));
+    }
+    return out;
 }
 
 }    // namespace kwik_evdev

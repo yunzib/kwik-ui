@@ -93,7 +93,7 @@ private:
     TreeNodeData *parentOf(TreeNodeData *n);        // 查找父节点（根返回 nullptr）
     void normalizeActiveRow();                      // 活动节点不可见时回落到最近可见祖先/首行
     void revealActiveRowNow();                      // 立即 ensureVisible（frame 已布局时）
-    bool handleKeyAction(int key);                  // 方向键/Home/End/Enter/Space 处理（返回是否消费）
+    bool handleKeyAction(std::uint32_t key);        // 方向键/Home/End/Enter/Space 处理（返回是否消费）
 
     // ── 事件面 + 受控键 + 同构重喂助手（通报不改 onChange/fireChange 语义）──
     static std::string nodeKeyOf(const TreeNodeData &n);           // key 缺省回退 title（onChange/getProp 同口径）

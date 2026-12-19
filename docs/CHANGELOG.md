@@ -1,5 +1,34 @@
 # 更新日志
 
+# 0.6.25 — 2026-12-19
+
+### 新增（语义键码契约 / 平台翻译 / JS 键名）
+- **语义键码模块 `kwik.core.keys`**：新增 `Key` 枚举（数值与 Win32 VK 对齐：Backspace/Tab/Enter、
+  修饰键、导航键、小键盘、F1–F12、数字/字母、标点共 100 键）与修饰位常量
+  `kKeyModCtrl/Shift/Alt/Meta`；提供 `keyValue`、`isKnownKey`、`keyFromUint32`、
+  `keyFromWinVK`、`keyFromChar`、`keyName`（DOM 风格逻辑键名，US 布局 Shift 折算）、
+  `keyCodeName`（DOM 风格物理键位名）、`keyToAscii`、`keyConstants`（JS `keys` 对象导出源）。
+- **平台翻译**：Win32 键盘事件经 `keyFromWinVK` 规范化并补 Meta 修饰位；Wayland/DRM 的
+  evdev 键盘共用 `input_evdev.h` 新翻译槽（`Translation`/`Translator`/`setTranslator`，
+  输出语义键码 + 文本码点，默认 US 表，保留 xkb keymap 可选接入点）；Android 新增
+  `input_android.h`（`AKEYCODE_*` + `metaState` → 语义键码/修饰位），`window_android.cpp`
+  按新口径产出键盘事件并丢弃未知键；鸿蒙新增 `input_harmony.h`（XComponent KeyCode →
+  语义键码）与 `PlatformWindowHarmony::onKey`（可打印键按 US 表合成 `TextInput`），
+  壳示例注册 `OH_NativeXComponent_RegisterKeyEventCallback` 并下传 action/code/modifier。
+- **JS 契约**：`kwikui` 模块新增冻结常量对象 `keys`（如 `keys.Enter === 13`、
+  `keys.Escape === 27`），由 `keyConstants()` 与 C++ 枚举同源生成；`onKeyDown`/`onKeyUp`
+  事件对象新增 DOM 风格 `key`、`code` 字符串（保留 `keyCode`/`modifiers`/布尔修饰键
+  兼容字段）；`Keyboard` 的 `onKey` 事件同样补 `key`/`code`（功能键按键码命名，可打印键
+  由 `value`/`charCode` 按 US 布局反推物理键位）。
+- **组件键码收口**：事件路由 Esc/Tab、`View` 键盘激活、Input/TextArea/TextView/Text、
+  Tabs/Slider/Dropdown/DateTimePicker/Layer/TreeMenu/Keyboard 统一改用 `Key` /
+  `keyValue` / `kKeyMod*` 常量替代散落魔法数字；`RawEvent`/`DispatchEvent`/`KeyArgs`
+  键码注释统一为语义键码口径。
+- **文档与测试**：新增 `docs/10. 键码契约.md`（枚举表、C++ API、四平台翻译、JS 契约与
+  边界），更新组件总览、快速上手、Keyboard 组件文档及 Android/鸿蒙指南；新增 C++ 键码
+  映射/evdev 翻译槽/鸿蒙与 Android 映射行为锁及 JS `keys` 对象、`e.key`/`e.code`、
+  虚拟键盘 `onKey` 行为锁。
+
 # 0.6.24 — 2026-12-19
 
 ### 新增（焦点栈 / 弹层归还 / 树键盘导航）

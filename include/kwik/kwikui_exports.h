@@ -36,7 +36,7 @@ constexpr const char* exports[] = {
     "setTimeout", "clearTimeout", "setInterval", "clearInterval",
     "requestAnimationFrame", "cancelAnimationFrame",
     /* ── 特殊导出（非工厂函数）── */
-    "State", "channel",
+    "State", "channel", "keys",
     /* ── 外部扩展 ── */
     "Video", "G3D"
 };

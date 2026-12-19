@@ -74,7 +74,8 @@ struct TreeArgs {
  *
  * value:   可打印字符的 UTF-8 串（已含 shift 大写）；功能键为 ""
  * charCode: 可打印键 Unicode 码点；功能键为 0
- * keyCode:  功能键虚拟键码（Backspace=0x08 / Enter=0x0D / Delete=0x2E 等）；可打印键为 0
+ * keyCode:  功能键语义键码（kwik.core.keys：Backspace=0x08 / Enter=0x0D / Delete=0x2E 等）；可打印键为 0
+ *           适配层据此展开 DOM 风格 e.key / e.code（可打印键由 value/charCode 反推）
  */
 struct KeyArgs {
     std::string value;

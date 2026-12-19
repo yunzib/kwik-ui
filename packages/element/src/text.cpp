@@ -20,6 +20,7 @@ import kwik.element.typed_prop;
 import kwik.core.log;
 import kwik.core.color_parser;
 import kwik.event;    // DispatchEvent / TargetLiveness
+import kwik.core.keys;
 
 import std;
 
@@ -434,15 +435,15 @@ bool Text::onEvent(const DispatchEvent &event) {
         return View::onEvent(event);
     case DispatchEvent::Type::KeyAction: {
         // 仅聚焦时到达（键盘只投焦点）——Ctrl+C 复制选区 / Ctrl+A 全选本段
-        bool ctrl = (event.modifiers & 0x01) != 0;    // bit0=Ctrl（Input 同款填法）
+        bool ctrl = (event.modifiers & kKeyModCtrl) != 0;    // bit0=Ctrl（Input 同款填法）
         auto *svc = selectionOf(*this);
         if (!ctrl || !svc || !svc->activeOn(this)) return View::onEvent(event);
         const SelectionModel *m = svc->modelFor(this);
-        if (event.keyCode == 0x43 && m && !m->empty()) {    // 'C' — 空选区不消费
+        if (event.keyCode == keyValue(Key::KeyC) && m && !m->empty()) {    // 'C' — 空选区不消费
             if (auto *clip = clipOf(*this)) {
                 if (clip->setText(selectedBytes(m->range().first, m->range().second))) return true;
             }
-        } else if (event.keyCode == 0x41) {    // 'A' — 全选本段（截断文本选可见部分）
+        } else if (event.keyCode == keyValue(Key::KeyA)) {    // 'A' — 全选本段（截断文本选可见部分）
             svc->begin(this, 0);
             svc->extend(this, clampToUtf8Boundary(displayedText_, displayedText_.size()));
             svc->end();

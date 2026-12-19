@@ -2,11 +2,19 @@
 // 覆盖：Rect 运算 / PropMeta 表完整性与行为锁（原双源登记 bug 的回归防线）/ DisplayList 基本操作
 // 运行：ctest -R core_tests 或直接执行 kwik_unit_tests
 
+// 平台键码翻译头（纯头，桌面可验证；置于 import std 之前避免标准头/模块 std 重定义）
+#include "input_evdev.h"    // Linux evdev → 语义键码翻译槽
+#include "input_harmony.h"  // 鸿蒙 XComponent KeyCode → 语义键码
+#if defined(__ANDROID__)
+#include "input_android.h"    // Android AKEYCODE 映射（仅 Android 工具链有 NDK 头）
+#endif
+
 #include "kwik/core/types.h"
 #include "kwik/core/prop_meta.h"
 #include "kwik/core/props.h"
 #include "kwik/core/constraints.h"
 #include "kwik/core/input_session.h"
+#include "kwik/core/keys.h"
 #include "kwik/core/path.h"
 #include "kwik/element/animation/animation_engine.h"
 #include "kwik/render/command.h"
@@ -5936,6 +5944,165 @@ static void test_input_session_snapshot() {
     CHECK(n == 3);
 }
 
+// ── 行为锁: 语义键码契约（kwik.core.keys）──
+// 数值与 Win32 VK 对齐；名称表（e.key/e.code）、US 字符折算、键常量导出源
+// 以及 evdev/鸿蒙/Android 平台翻译都锁在同一契约上。
+static void test_key_contract_and_platform_translators() {
+    // 数值对齐 + 基础查询
+    CHECK(keyValue(Key::Unknown) == 0);
+    CHECK(keyValue(Key::Backspace) == 0x08 && keyValue(Key::Tab) == 0x09);
+    CHECK(keyValue(Key::Enter) == 0x0D && keyValue(Key::Escape) == 0x1B);
+    CHECK(keyValue(Key::Space) == 0x20 && keyValue(Key::ArrowLeft) == 0x25);
+    CHECK(keyValue(Key::Digit0) == 0x30 && keyValue(Key::KeyA) == 0x41 && keyValue(Key::KeyZ) == 0x5A);
+    CHECK(keyValue(Key::MetaLeft) == 0x5B && keyValue(Key::MetaRight) == 0x5C);
+    CHECK(keyValue(Key::Numpad0) == 0x60 && keyValue(Key::NumpadDivide) == 0x6F);
+    CHECK(keyValue(Key::F1) == 0x70 && keyValue(Key::F12) == 0x7B);
+    CHECK(keyValue(Key::Quote) == 0xDE);
+    CHECK(kKeyModCtrl == 0x01 && kKeyModShift == 0x02 && kKeyModAlt == 0x04 && kKeyModMeta == 0x08);
+    CHECK(isKnownKey(0x0D) && isKnownKey(0x41) && isKnownKey(0x7B) && isKnownKey(0xDE));
+    CHECK(!isKnownKey(0x00) && !isKnownKey(0x07) && !isKnownKey(0x5D) && !isKnownKey(0x100));
+    CHECK(keyFromUint32(0x41) == Key::KeyA);
+    CHECK(keyFromUint32(0x07) == Key::Unknown);
+    CHECK(keyFromWinVK(0x0D) == Key::Enter);
+    CHECK(keyFromWinVK(0x41) == Key::KeyA);
+    CHECK(keyFromWinVK(0xA0) == Key::Shift && keyFromWinVK(0xA1) == Key::Shift);
+    CHECK(keyFromWinVK(0xA2) == Key::Control && keyFromWinVK(0xA5) == Key::Alt);
+    CHECK(keyFromWinVK(0xE5) == Key::Unknown);    // VK_PROCESSKEY（IME 占位）不泄漏
+
+    // 字符 → 键（虚拟键盘 e.code 推导）
+    CHECK(keyFromChar('a') == Key::KeyA && keyFromChar('A') == Key::KeyA);
+    CHECK(keyFromChar('0') == Key::Digit0 && keyFromChar(')') == Key::Digit0);
+    CHECK(keyFromChar('!') == Key::Digit1 && keyFromChar('?') == Key::Slash);
+    CHECK(keyFromChar(' ') == Key::Space && keyFromChar('_') == Key::Minus);
+    CHECK(keyFromChar(0x4E2D) == Key::Unknown);    // 非 US 键位不回猜
+
+    // e.key（逻辑键名，含 US Shift 折算）与 e.code（物理键位名）
+    CHECK(keyName(Key::Enter) == "Enter");
+    CHECK(keyName(Key::Escape) == "Escape");
+    CHECK(keyName(Key::ArrowLeft) == "ArrowLeft");
+    CHECK(keyName(Key::KeyA) == "a");
+    CHECK(keyName(Key::KeyA, kKeyModShift) == "A");
+    CHECK(keyName(Key::Digit1) == "1");
+    CHECK(keyName(Key::Digit1, kKeyModShift) == "!");
+    CHECK(keyName(Key::Digit0, kKeyModShift) == ")");
+    CHECK(keyName(Key::Minus, kKeyModShift) == "_");
+    CHECK(keyName(Key::Space) == " ");
+    CHECK(keyName(Key::MetaLeft) == "Meta" && keyName(Key::MetaRight) == "Meta");
+    CHECK(keyName(Key::F12) == "F12");
+    CHECK(keyName(Key::Unknown) == "Unidentified");
+    CHECK(keyCodeName(Key::KeyA) == "KeyA");
+    CHECK(keyCodeName(Key::Digit0) == "Digit0");
+    CHECK(keyCodeName(Key::Numpad7) == "Numpad7");
+    CHECK(keyCodeName(Key::NumpadAdd) == "NumpadAdd");
+    CHECK(keyCodeName(Key::Enter) == "Enter");
+    CHECK(keyCodeName(Key::MetaLeft) == "MetaLeft" && keyCodeName(Key::MetaRight) == "MetaRight");
+    CHECK(keyCodeName(Key::Semicolon) == "Semicolon");
+    CHECK(keyCodeName(Key::Unknown).empty());
+
+    // keyToAscii：可打印键 US 折算；不可打印 0
+    CHECK(keyToAscii(Key::KeyA) == 'a' && keyToAscii(Key::KeyA, kKeyModShift) == 'A');
+    CHECK(keyToAscii(Key::Digit0) == '0' && keyToAscii(Key::Digit0, kKeyModShift) == ')');
+    CHECK(keyToAscii(Key::Quote) == '\'' && keyToAscii(Key::Quote, kKeyModShift) == '"');
+    CHECK(keyToAscii(Key::Numpad9) == '9' && keyToAscii(Key::NumpadMultiply) == '*');
+    CHECK(keyToAscii(Key::Enter) == 0 && keyToAscii(Key::Escape) == 0 && keyToAscii(Key::Unknown) == 0);
+
+    // keyConstants：JS keys 对象单一导出源（与枚举逐项同值）
+    const auto constants = keyConstants();
+    CHECK(constants.size() == 100);
+    bool sawEnter = false, sawSpace = false, sawKeyZ = false, sawF12 = false, sawNumpadDivide = false;
+    bool allKnown = true;
+    for (const auto &[name, value] : constants) {
+        if (!isKnownKey(value) || name.empty()) allKnown = false;
+        if (name == "Enter" && value == 13) sawEnter = true;
+        if (name == "Space" && value == 32) sawSpace = true;
+        if (name == "KeyZ" && value == 90) sawKeyZ = true;
+        if (name == "F12" && value == 123) sawF12 = true;
+        if (name == "NumpadDivide" && value == 111) sawNumpadDivide = true;
+    }
+    CHECK(allKnown && sawEnter && sawSpace && sawKeyZ && sawF12 && sawNumpadDivide);
+
+    // Linux evdev 默认 US 表：键码语义化 + 字符合一（Caps 与 Shift 互抵；Ctrl/Alt 不产文本）
+    {
+        const auto a = kwik_evdev::translate(30, 0, false);    // KEY_A
+        CHECK(a.keyCode == keyValue(Key::KeyA) && a.charCode == 'a');
+        const auto aShift = kwik_evdev::translate(30, kKeyModShift, false);
+        CHECK(aShift.keyCode == keyValue(Key::KeyA) && aShift.charCode == 'A');
+        const auto aCaps = kwik_evdev::translate(30, 0, true);
+        CHECK(aCaps.charCode == 'A');
+        const auto aCapsShift = kwik_evdev::translate(30, kKeyModShift, true);
+        CHECK(aCapsShift.charCode == 'a');
+        const auto aCtrl = kwik_evdev::translate(30, kKeyModCtrl, false);
+        CHECK(aCtrl.keyCode == keyValue(Key::KeyA) && aCtrl.charCode == 0);
+        const auto aAlt = kwik_evdev::translate(30, kKeyModAlt, false);
+        CHECK(aAlt.charCode == 0);
+        const auto oneShift = kwik_evdev::translate(2, kKeyModShift, false);    // KEY_1
+        CHECK(oneShift.keyCode == keyValue(Key::Digit1) && oneShift.charCode == '!');
+        const auto enter = kwik_evdev::translate(28, 0, false);    // KEY_ENTER
+        CHECK(enter.keyCode == keyValue(Key::Enter) && enter.charCode == 0);
+        const auto lshift = kwik_evdev::translate(42, 0, false);    // KEY_LEFTSHIFT
+        CHECK(lshift.keyCode == keyValue(Key::Shift) && lshift.charCode == 0);
+        const auto unknown = kwik_evdev::translate(9999, 0, false);
+        CHECK(unknown.keyCode == 0 && unknown.charCode == 0);
+
+        // xkb 翻译槽：安装后覆盖默认表；清空回退内置 US 表
+        kwik_evdev::setTranslator([](std::uint32_t evdev, std::uint32_t, bool) {
+            kwik_evdev::Translation t;
+            if (evdev == 30) {
+                t.keyCode = keyValue(Key::KeyB);    // 模拟 xkb 重映射 A→B
+                t.charCode = 'b';
+            }
+            return t;
+        });
+        const auto custom = kwik_evdev::translate(30, 0, false);
+        CHECK(custom.keyCode == keyValue(Key::KeyB) && custom.charCode == 'b');
+        kwik_evdev::setTranslator(nullptr);
+        const auto restored = kwik_evdev::translate(30, 0, false);
+        CHECK(restored.keyCode == keyValue(Key::KeyA) && restored.charCode == 'a');
+    }
+
+    // 鸿蒙 XComponent KeyCode 翻译（数值表与 OH 头 ABI 对齐）
+    CHECK(kwik_harmony::keyFromHarmony(2000) == keyValue(Key::Digit0));
+    CHECK(kwik_harmony::keyFromHarmony(2009) == keyValue(Key::Digit9));
+    CHECK(kwik_harmony::keyFromHarmony(2017) == keyValue(Key::KeyA));
+    CHECK(kwik_harmony::keyFromHarmony(2042) == keyValue(Key::KeyZ));
+    CHECK(kwik_harmony::keyFromHarmony(2012) == keyValue(Key::ArrowUp));
+    CHECK(kwik_harmony::keyFromHarmony(2015) == keyValue(Key::ArrowRight));
+    CHECK(kwik_harmony::keyFromHarmony(2049) == keyValue(Key::Tab));
+    CHECK(kwik_harmony::keyFromHarmony(2050) == keyValue(Key::Space));
+    CHECK(kwik_harmony::keyFromHarmony(2054) == keyValue(Key::Enter));
+    CHECK(kwik_harmony::keyFromHarmony(2055) == keyValue(Key::Backspace));
+    CHECK(kwik_harmony::keyFromHarmony(2070) == keyValue(Key::Escape));
+    CHECK(kwik_harmony::keyFromHarmony(2071) == keyValue(Key::Delete));
+    CHECK(kwik_harmony::keyFromHarmony(2081) == keyValue(Key::Home));
+    CHECK(kwik_harmony::keyFromHarmony(2082) == keyValue(Key::End));
+    CHECK(kwik_harmony::keyFromHarmony(2083) == keyValue(Key::Insert));
+    CHECK(kwik_harmony::keyFromHarmony(2090) == keyValue(Key::F1));
+    CHECK(kwik_harmony::keyFromHarmony(2101) == keyValue(Key::F12));
+    CHECK(kwik_harmony::keyFromHarmony(2103) == keyValue(Key::Numpad0));
+    CHECK(kwik_harmony::keyFromHarmony(2112) == keyValue(Key::Numpad9));
+    CHECK(kwik_harmony::keyFromHarmony(2113) == keyValue(Key::NumpadDivide));
+    CHECK(kwik_harmony::keyFromHarmony(2117) == keyValue(Key::NumpadDecimal));
+    CHECK(kwik_harmony::keyFromHarmony(kwik_harmony::kKeyBack) == 0);    // BACK 走 WindowBack 特判
+    CHECK(kwik_harmony::keyFromHarmony(9999) == 0);
+
+#if defined(__ANDROID__)
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_0) == keyValue(Key::Digit0));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_9) == keyValue(Key::Digit9));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_A) == keyValue(Key::KeyA));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_Z) == keyValue(Key::KeyZ));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_ENTER) == keyValue(Key::Enter));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_DEL) == keyValue(Key::Backspace));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_FORWARD_DEL) == keyValue(Key::Delete));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_F1) == keyValue(Key::F1));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_F12) == keyValue(Key::F12));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_NUMPAD_DIVIDE) == keyValue(Key::NumpadDivide));
+    CHECK(kwik_android::keyFromAndroid(AKEYCODE_BACK) == 0);    // BACK 走 WindowBack 特判
+    const std::uint32_t amods = kwik_android::modifiersFromAndroidMeta(
+        AMETA_CTRL_ON | AMETA_SHIFT_ON | AMETA_ALT_ON | AMETA_META_ON);
+    CHECK(amods == (kKeyModCtrl | kKeyModShift | kKeyModAlt | kKeyModMeta));
+#endif
+}
+
 int main() {
     test_t07a_event_focus();
     test_disabled_state();
@@ -5985,6 +6152,7 @@ int main() {
     test_textview_runs_wire();
     test_textview_apply_props_relayout();
     test_key_passthrough_unhandled();
+    test_key_contract_and_platform_translators();
     test_right_button_dispatch();
     test_l1_isfinite_rejection();
     test_c3_visible_relayout();

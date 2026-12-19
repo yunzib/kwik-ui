@@ -6,6 +6,7 @@
 #include "kwik/render/text/text_types.h"
 #include "kwik/render/text/text_render_pipeline.h"
 #include "kwik/event/event.h"
+#include "kwik/core/keys.h"
 #include "kwik/core/types.h"
 #include "kwik/core/log.h"
 
@@ -264,12 +265,12 @@ bool Tabs::onEvent(const DispatchEvent &event) {
         // 键盘切页（标签条聚焦时）：←/↑ 上一页、→/↓ 下一页、Home/End 首末
         const int n = static_cast<int>(tp_.items.size());
         if (n > 0) {
-            const int key = static_cast<int>(event.keyCode);
+            const std::uint32_t key = event.keyCode;
             int target = tp_.selectedIndex;
-            if (key == 37 || key == 38) target -= 1;
-            else if (key == 39 || key == 40) target += 1;
-            else if (key == 36) target = 0;
-            else if (key == 35) target = n - 1;
+            if (key == keyValue(Key::ArrowLeft) || key == keyValue(Key::ArrowUp)) target -= 1;
+            else if (key == keyValue(Key::ArrowRight) || key == keyValue(Key::ArrowDown)) target += 1;
+            else if (key == keyValue(Key::Home)) target = 0;
+            else if (key == keyValue(Key::End)) target = n - 1;
             else return View::onEvent(event);
             target = std::clamp(target, 0, n - 1);
             if (target != tp_.selectedIndex) setSelectedIndex(target);

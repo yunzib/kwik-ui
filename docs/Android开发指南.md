@@ -377,6 +377,7 @@ Input({
 
 - `onChange` 载荷：Input 为字符串；Switch/Checkbox 为 `{checked}`；Slider 为数值
 - 键盘 Enter 走 `onEnter`（`e.value`）；焦点事件 `onFocus` / `onBlur`（`e.mode`）
+- 硬件键盘键值与 `metaState` 经 `input_android.h` 翻译为语义键码/修饰位（键码契约见 [10. 键码契约](10.%20键码契约.md)）；`BACK` 保留系统返回语义
 - 每次 State 重建后 Input 按 `value` 回填——草稿保存在普通变量、发送时清空
 
 ### 4.7 字体

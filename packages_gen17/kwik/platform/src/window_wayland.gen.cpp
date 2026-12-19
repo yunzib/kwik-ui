@@ -116,14 +116,10 @@ struct WaylandImpl {
 };
 
 // ============================================================================
-// 键码映射：evdev keycode → win32 虚拟键码 + US 布局文本
+// 键码映射：evdev keycode → 语义键码 + US 布局文本
 // （RawEvent 全库口径见 win32 WndProc；不做 IME/布局切换，首版够用）
-// 表体在 input_evdev.h——DRM 后端共用同一份
+// 表体与 xkb 翻译槽在 input_evdev.h——DRM 后端共用同一份
 // ============================================================================
-namespace {
-using kwik_evdev::findKey;
-using kwik_evdev::KeyDef;
-}    // namespace
 
 // ============================================================================
 // libdecor-0 核心：无边框 frame + 自绘标题栏交互
@@ -422,10 +418,11 @@ static const wl_pointer_listener kPointerListener = {pointerEnter,      pointerL
                                                      pointerAxisSource, pointerAxisStop,   pointerAxisDiscrete};
 
 // ============================================================================
-// wl_keyboard — evdev 键码 → 虚拟键码/US 文本；修饰位由 modifiers 事件维护
+// wl_keyboard — evdev 键码 → 语义键码/文本（经 input_evdev 翻译槽；修饰位由 modifiers 事件维护）
 // ============================================================================
 static void keyboardKeymap(void *, wl_keyboard *, std::uint32_t, std::int32_t fd, std::uint32_t) {
-    // 首版用 evdev 键码表，不需要 keymap 内容；fd 必须关闭否则泄漏
+    // 首版用内置 US 键表（kwik_evdev::translate），不解析 keymap；fd 必须关闭否则泄漏。
+    // xkb 布局接入点：解析 keymap 后经 kwik_evdev::setTranslator 安装翻译器即可覆盖默认表。
     if (fd >= 0) close(fd);
 }
 static void keyboardEnter(void *data, wl_keyboard *, std::uint32_t, wl_surface *, wl_array *) {
@@ -446,28 +443,22 @@ static void keyboardKey(void *data, wl_keyboard *, std::uint32_t, std::uint32_t,
                         std::uint32_t state) {
     auto *d = static_cast<WaylandImpl *>(data);
     const bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
-    const KeyDef *def = findKey(key);
+    const std::uint32_t mods = d->modBits();
+    const auto tr = kwik_evdev::translate(key, mods, d->capsLock);
 
     RawEvent e;
     e.device = RawEvent::Device::Keyboard;
     e.action = pressed ? RawEvent::Action::KeyDown : RawEvent::Action::KeyUp;
-    e.keyCode = def ? def->vk : 0;
-    e.modifiers = d->modBits();
+    e.keyCode = tr.keyCode;
+    e.modifiers = mods;
     if (e.keyCode != 0) d->send(e);
 
-    // 文本输入：仅 US 布局可打印键；Ctrl/Alt 组合不产文本（快捷键语义）
-    if (pressed && def && def->base != 0 && !d->ctrlHeld() && !d->altHeld()) {
-        char c = def->base;
-        if (def->base >= 'a' && def->base <= 'z') {
-            const bool upper = d->shiftHeld() != d->capsLock;    // Caps 与 Shift 互抵
-            c = upper ? static_cast<char>(def->base - 32) : def->base;
-        } else {
-            c = d->shiftHeld() ? def->shifted : def->base;
-        }
+    // 文本输入由翻译槽产出（默认 US 表；Ctrl/Alt 组合与 Caps/Shift 折算在槽内处理）
+    if (pressed && tr.charCode != 0) {
         RawEvent t;
         t.device = RawEvent::Device::Keyboard;
         t.action = RawEvent::Action::TextInput;
-        t.charCode = static_cast<std::uint32_t>(static_cast<unsigned char>(c));
+        t.charCode = tr.charCode;
         d->send(t);
     }
 }

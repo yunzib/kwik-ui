@@ -35,6 +35,7 @@
 #include "kwik/render/command.h"
 #include "kwik/element/typed_prop.h"
 #include "kwik/event/event.h"
+#include "kwik/core/keys.h"
 
 #include "kwik/std_umbrella.h"
 
@@ -157,7 +158,7 @@ protected:
         }
 
         case DispatchEvent::Type::KeyAction:
-            if (event.keyCode == 27) {    // ESC 关闭菜单
+            if (event.keyCode == keyValue(Key::Escape)) {    // ESC 关闭菜单
                 owner_.setOpen(false);
                 return true;
             }

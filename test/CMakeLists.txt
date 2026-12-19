@@ -87,6 +87,8 @@ if(KWIK_BUILD_EXAMPLES)
     # kwik_bridge/kwik_engine：State 嵌套 Proxy 行为锁需要 QuickJSContext
     # 与 register_kwikui_module；仍不创建窗口/GPU。
     target_link_libraries(kwik_unit_tests PRIVATE kwik_element kwik_core kwik_event kwik_bridge kwik_engine)
+    # 平台键码翻译头（input_evdev.h / input_harmony.h / input_android.h）行为锁直驱
+    target_include_directories(kwik_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/packages/platform/src)
     add_test(NAME core_tests COMMAND kwik_unit_tests)
 
     # chart_hit_probe — Chart 命中几何探针（无窗口/GPU）：renderer hitTest 的

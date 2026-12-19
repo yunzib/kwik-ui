@@ -310,26 +310,21 @@ void PlatformWindowDRM::Impl::HandleKeyEvent(const input_event &ev) {
     default: break;
     }
 
-    const kwik_evdev::KeyDef *def = kwik_evdev::findKey(ev.code);
+    const std::uint32_t mods = Mods();
+    const auto tr = kwik_evdev::translate(static_cast<std::uint32_t>(ev.code), mods, kCaps);
     RawEvent e;
     e.device = RawEvent::Device::Keyboard;
     e.action = ev.value != 0 ? RawEvent::Action::KeyDown : RawEvent::Action::KeyUp;
-    e.keyCode = def ? def->vk : 0;
-    e.modifiers = Mods();
+    e.keyCode = tr.keyCode;
+    e.modifiers = mods;
     if (e.keyCode != 0) Send(e);
 
-    // 文本输入：仅 US 布局可打印键；Ctrl/Alt 组合不产文本（快捷键语义）
-    if (ev.value == 1 && def && def->base != 0 && !kCtrl && !kAlt) {
-        char c = def->base;
-        if (c >= 'a' && c <= 'z') {
-            c = (kShift != kCaps) ? static_cast<char>(c - 32) : c;    // Caps 与 Shift 互抵
-        } else {
-            c = kShift ? def->shifted : def->base;
-        }
+    // 文本输入由翻译槽产出（默认 US 表；Ctrl/Alt 组合与 Caps/Shift 折算在槽内处理）
+    if (ev.value == 1 && tr.charCode != 0) {
         RawEvent t;
         t.device = RawEvent::Device::Keyboard;
         t.action = RawEvent::Action::TextInput;
-        t.charCode = static_cast<std::uint32_t>(static_cast<unsigned char>(c));
+        t.charCode = tr.charCode;
         Send(t);
     }
 }

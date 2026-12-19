@@ -37,6 +37,7 @@ import kwik.render.text.types;
 import kwik.render.text.pipeline;
 import kwik.element.typed_prop;
 import kwik.event;
+import kwik.core.keys;
 
 import std;
 
@@ -288,7 +289,7 @@ protected:
         }
 
         case DispatchEvent::Type::KeyAction:
-            if (event.keyCode == 27) {
+            if (event.keyCode == keyValue(Key::Escape)) {
                 owner_.cancel();
                 return true;
             }    // ESC → 取消

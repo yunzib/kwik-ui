@@ -22,6 +22,7 @@
 #include "kwik/core/log.h"
 #include "kwik/element/typed_prop.h"
 #include "kwik/event/event.h"
+#include "kwik/core/keys.h"
 #include "kwik/core/log.h"
 #include "kwik/core/timer.h"
 
@@ -483,28 +484,28 @@ bool Input::onEvent(const DispatchEvent &event) {
     case DispatchEvent::Type::KeyAction: {
         if (!focused_) return false;
         std::uint32_t vk = event.keyCode;
-        bool ctrl = (event.modifiers & 0x01) != 0;    // bit0=Ctrl（TextView 同款填法）
-        bool shift = (event.modifiers & 0x02) != 0;   // bit1=Shift → 扩展选区
+        bool ctrl = (event.modifiers & kKeyModCtrl) != 0;    // bit0=Ctrl（TextView 同款填法）
+        bool shift = (event.modifiers & kKeyModShift) != 0;   // bit1=Shift → 扩展选区
         switch (vk) {
-        case 0x08:    // VK_BACK
+        case keyValue(Key::Backspace):    // VK_BACK
             if (!input_.readOnly) {
                 pushUndo();
                 deleteBeforeCursor();
                 fireChange();
             }
             break;
-        case 0x2E:    // VK_DELETE
+        case keyValue(Key::Delete):    // VK_DELETE
             if (!input_.readOnly) {
                 pushUndo();
                 deleteAfterCursor();
                 fireChange();
             }
             break;
-        case 0x25: moveCursorLeft(shift); break;     // VK_LEFT（Shift 扩展）
-        case 0x27: moveCursorRight(shift); break;    // VK_RIGHT（Shift 扩展）
-        case 0x24: cursorToHome(shift); break;       // VK_HOME → 行首（Shift 扩展）
-        case 0x23: cursorToEnd(shift); break;        // VK_END → 行尾（Shift 扩展）
-        case 0x41:    // 'A' — Ctrl 组合全选（密码模式无选区）
+        case keyValue(Key::ArrowLeft): moveCursorLeft(shift); break;     // VK_LEFT（Shift 扩展）
+        case keyValue(Key::ArrowRight): moveCursorRight(shift); break;    // VK_RIGHT（Shift 扩展）
+        case keyValue(Key::Home): cursorToHome(shift); break;       // VK_HOME → 行首（Shift 扩展）
+        case keyValue(Key::End): cursorToEnd(shift); break;        // VK_END → 行尾（Shift 扩展）
+        case keyValue(Key::KeyA):    // 'A' — Ctrl 组合全选（密码模式无选区）
             if (ctrl && !input_.isPassword && !text_.empty()) {
                 selectionStart_ = 0;
                 cursorPos_ = text_.size();
@@ -516,7 +517,7 @@ bool Input::onEvent(const DispatchEvent &event) {
                 markDirty();
             }
             break;
-        case 0x43:    // 'C' — Ctrl 组合复制：有选区复制选区，无选区复制全值（旧语义）
+        case keyValue(Key::KeyC):    // 'C' — Ctrl 组合复制：有选区复制选区，无选区复制全值（旧语义）
             if (ctrl) {
                 if (auto *clip = clipOf(*this); clip) {
                     if (selectionStart_ != cursorPos_) {
@@ -529,7 +530,7 @@ bool Input::onEvent(const DispatchEvent &event) {
                 }
             }
             break;
-        case 0x58:    // 'X' — Ctrl 组合剪选区（严格语义：无选区/只读/密码不操作）
+        case keyValue(Key::KeyX):    // 'X' — Ctrl 组合剪选区（严格语义：无选区/只读/密码不操作）
             if (ctrl && !input_.readOnly && !input_.isPassword && selectionStart_ != cursorPos_) {
                 std::size_t s = std::min(selectionStart_, cursorPos_);
                 std::size_t e = std::max(selectionStart_, cursorPos_);
@@ -541,7 +542,7 @@ bool Input::onEvent(const DispatchEvent &event) {
                 fireChange();
             }
             break;
-        case 0x56:    // 'V' — Ctrl 组合光标处粘贴（readOnly/未接线/剪贴板空跳过）
+        case keyValue(Key::KeyV):    // 'V' — Ctrl 组合光标处粘贴（readOnly/未接线/剪贴板空跳过）
             if (ctrl) {
                 if (auto *clip = clipOf(*this); clip && !input_.readOnly) {
                     std::string clipText;
@@ -552,13 +553,13 @@ bool Input::onEvent(const DispatchEvent &event) {
                 }
             }
             break;
-        case 0x5A:    // Ctrl+Z：撤销
+        case keyValue(Key::KeyZ):    // Ctrl+Z：撤销
             if (ctrl && !input_.readOnly) undo();
             break;
-        case 0x59:    // Ctrl+Y：重做
+        case keyValue(Key::KeyY):    // Ctrl+Y：重做
             if (ctrl && !input_.readOnly) redo();
             break;
-        case 0x09: return false;    // Tab 交宿主处理（焦点遍历体系后续另行建立）：不吞，不重置光标
+        case keyValue(Key::Tab): return false;    // Tab 交宿主处理（焦点遍历体系后续另行建立）：不吞，不重置光标
         default: return false;      // 未命中的键位（F 键/其余 Ctrl 组合/ESC）不吞，沿祖先链传播
         }
         cursorVisible_ = true;

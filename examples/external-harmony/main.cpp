@@ -9,6 +9,7 @@
 //   ANativeActivity_finish           ↔ 未消费返回 → ArkTS terminateSelf
 // 构建：见本目录 CMakeLists.txt 头注释（hmos.toolchain.cmake + cxx17 快照）。
 #include <ace/xcomponent/native_interface_xcomponent.h>
+#include <ace/xcomponent/native_xcomponent_key_event.h>
 #include <napi/native_api.h>
 
 #include <cstddef>
@@ -176,6 +177,21 @@ void DispatchTouchEventCB(OH_NativeXComponent *component, void *window) {
     g_window->onTouch(action, event.x, event.y, static_cast<std::uint32_t>(event.id), event.force);
 }
 
+// 硬件键盘：XComponent KeyEvent → PlatformWindowHarmony::onKey（语义键码翻译在框架内）
+void DispatchKeyEventCB(OH_NativeXComponent *component, void * /*window*/) {
+    if (!g_window) return;
+    OH_NativeXComponent_KeyEvent *event = nullptr;
+    if (OH_NativeXComponent_GetKeyEvent(component, &event) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS || !event) return;
+    OH_NativeXComponent_KeyAction action = OH_NATIVEXCOMPONENT_KEY_ACTION_UNKNOWN;
+    OH_NativeXComponent_KeyCode code = KEY_UNKNOWN;
+    if (OH_NativeXComponent_GetKeyEventAction(event, &action) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) return;
+    if (OH_NativeXComponent_GetKeyEventCode(event, &code) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) return;
+    std::uint64_t mods = 0;
+    if (OH_NativeXComponent_GetKeyEventModifierKeyStates(event, &mods) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) mods = 0;
+    // OH 修饰位：bit0=Ctrl bit1=Shift bit2=Alt bit3=Fn（不映射 Meta；仅低三位入框架）
+    g_window->onKey(static_cast<int>(action), static_cast<int>(code), static_cast<std::uint32_t>(mods & 0x7u));
+}
+
 OH_NativeXComponent_Callback g_xcCallback{};
 
 // XComponent 以 libraryname 加载本模块时，exports 携带 __NATIVE_XCOMPONENT_OBJ__；
@@ -200,7 +216,9 @@ void registerXComponent(napi_env env, napi_value exports) {
     g_xcCallback.OnSurfaceDestroyed = OnSurfaceDestroyedCB;
     g_xcCallback.DispatchTouchEvent = DispatchTouchEventCB;
     int32_t ret = OH_NativeXComponent_RegisterCallback(component, &g_xcCallback);
-    Log::info("[harmony] XComponent 回调注册 ret={}", ret);
+    // 硬件键盘事件（XComponent 独立回调注册；失败不阻断壳启动）
+    int32_t keyRet = OH_NativeXComponent_RegisterKeyEventCallback(component, DispatchKeyEventCB);
+    Log::info("[harmony] XComponent 回调注册 ret={} keyRet={}", ret, keyRet);
 }
 
 napi_value Init(napi_env env, napi_value exports) {

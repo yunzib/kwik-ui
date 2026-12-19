@@ -25,22 +25,12 @@
 #include "kwik/render/text/text_render_pipeline.h"
 #include "kwik/core/log.h"
 #include "kwik/event/event.h"
+#include "kwik/core/keys.h"
 
 #include "kwik/std_umbrella.h"
 
-// ── 功能键码常量（与平台无关，Input/TextArea 已硬编码消费）──────────────
+// 功能键码走 kwik.core.keys 语义键码契约（不再本地定义 VK_* 常量）
 namespace {
-constexpr std::uint32_t VK_BACK = 0x08;     // Backspace
-constexpr std::uint32_t VK_ENTER = 0x0D;    // Enter
-constexpr std::uint32_t VK_LEFT = 0x25;     // ←
-constexpr std::uint32_t VK_RIGHT = 0x27;    // →
-constexpr std::uint32_t VK_HOME = 0x24;     // Home
-constexpr std::uint32_t VK_END = 0x23;      // End
-constexpr std::uint32_t VK_UP = 0x26;       // ↑（TextArea 用）
-constexpr std::uint32_t VK_DOWN = 0x28;     // ↓（TextArea 用）
-constexpr std::uint32_t VK_DELETE = 0x2E;   // Delete（Input/TextArea 删后向）
-// 修饰键位（与 RawEvent.modifiers 同口径：bit0=Ctrl / bit1=Shift）
-constexpr std::uint32_t MOD_SHIFT = 0x2;
 // 长按连发节拍（键表能力批次）：首迟 350ms 起发，此后每 60ms 一发
 constexpr std::uint64_t kRepeatFirstDelayMs = 350;
 constexpr std::uint64_t kRepeatPeriodMs = 60;
@@ -183,23 +173,23 @@ std::vector<Keyboard::KeyRow> Keyboard::layoutRows() const {
         // 行4: 123(→number) + space(weight 5) + enter(weight 2)
         KeyRow tool;
         tool.heightScale = 0.6f;
-        tool.keys.push_back({0, VK_LEFT, "←", 1.0f, false, false});
-        tool.keys.push_back({0, VK_RIGHT, "→", 1.0f, false, false});
-        tool.keys.push_back({0, VK_UP, "↑", 1.0f, false, false});
-        tool.keys.push_back({0, VK_DOWN, "↓", 1.0f, false, false});
-        tool.keys.push_back({0, VK_HOME, "Home", 1.0f, false, false});
-        tool.keys.push_back({0, VK_END, "End", 1.0f, false, false});
-        tool.keys.push_back({0, VK_DELETE, "Del", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::ArrowLeft), "←", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::ArrowRight), "→", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::ArrowUp), "↑", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::ArrowDown), "↓", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::Home), "Home", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::End), "End", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::Delete), "Del", 1.0f, false, false});
 
         KeyRow r1, r2, r3, r4;
         for (char c : std::string("qwertyuiop")) r1.keys.push_back({(std::uint32_t)c, 0, std::string(1, c), 1.0f, false, false});
         for (char c : std::string("asdfghjkl")) r2.keys.push_back({(std::uint32_t)c, 0, std::string(1, c), 1.0f, false, false});
         r3.keys.push_back({0, 0, "shift", 1.5f, true, false});    // shift sticky
         for (char c : std::string("zxcvbnm")) r3.keys.push_back({(std::uint32_t)c, 0, std::string(1, c), 1.0f, false, false});
-        r3.keys.push_back({0, VK_BACK, "Backspace", 1.5f, false, false});
+        r3.keys.push_back({0, keyValue(Key::Backspace), "Backspace", 1.5f, false, false});
         r4.keys.push_back({0, 0, "123", 1.5f, false, true});    // → number
         r4.keys.push_back({' ', 0, "space", 5.0f, false, false});
-        r4.keys.push_back({0, VK_ENTER, "Enter", 2.0f, false, false});
+        r4.keys.push_back({0, keyValue(Key::Enter), "Enter", 2.0f, false, false});
         return {tool, r1, r2, r3, r4};
     }
     case KeyboardLayout::Number: {
@@ -216,8 +206,8 @@ std::vector<Keyboard::KeyRow> Keyboard::layoutRows() const {
         r4.keys.push_back({'-', 0, "-", 1.0f, false, false});
         r4.keys.push_back({'.', 0, ".", 1.0f, false, false});
         r4.keys.push_back({'0', 0, "0", 1.0f, false, false});
-        r4.keys.push_back({0, VK_BACK, "⌫", 1.0f, false, false});
-        r4.keys.push_back({0, VK_ENTER, "Enter", 1.25f, false, false});   // 提交键显强
+        r4.keys.push_back({0, keyValue(Key::Backspace), "⌫", 1.0f, false, false});
+        r4.keys.push_back({0, keyValue(Key::Enter), "Enter", 1.25f, false, false});   // 提交键显强
         return {r1, r2, r3, r4};
     }
     case KeyboardLayout::Symbol: {
@@ -228,13 +218,13 @@ std::vector<Keyboard::KeyRow> Keyboard::layoutRows() const {
         // 行4: abc(→text) + space(weight 2) + enter(weight 2)
         KeyRow tool;
         tool.heightScale = 0.6f;
-        tool.keys.push_back({0, VK_LEFT, "←", 1.0f, false, false});
-        tool.keys.push_back({0, VK_RIGHT, "→", 1.0f, false, false});
-        tool.keys.push_back({0, VK_UP, "↑", 1.0f, false, false});
-        tool.keys.push_back({0, VK_DOWN, "↓", 1.0f, false, false});
-        tool.keys.push_back({0, VK_HOME, "Home", 1.0f, false, false});
-        tool.keys.push_back({0, VK_END, "End", 1.0f, false, false});
-        tool.keys.push_back({0, VK_DELETE, "Del", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::ArrowLeft), "←", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::ArrowRight), "→", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::ArrowUp), "↑", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::ArrowDown), "↓", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::Home), "Home", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::End), "End", 1.0f, false, false});
+        tool.keys.push_back({0, keyValue(Key::Delete), "Del", 1.0f, false, false});
 
         KeyRow r1, r2, r3, r4;
         for (char c : std::string("!@#$%^&*()")) r1.keys.push_back({(std::uint32_t)c, 0, std::string(1, c), 1.0f, false, false});
@@ -242,7 +232,7 @@ std::vector<Keyboard::KeyRow> Keyboard::layoutRows() const {
         for (char c : std::string("\",.<>/?\\|")) r3.keys.push_back({(std::uint32_t)c, 0, std::string(1, c), 1.0f, false, false});
         r4.keys.push_back({0, 0, "abc", 1.5f, false, true});    // → text
         r4.keys.push_back({' ', 0, "space", 2.0f, false, false});
-        r4.keys.push_back({0, VK_ENTER, "Enter", 2.0f, false, false});
+        r4.keys.push_back({0, keyValue(Key::Enter), "Enter", 2.0f, false, false});
         return {tool, r1, r2, r3, r4};
     }
     }
@@ -330,7 +320,7 @@ void Keyboard::injectKey(const KeyDef &key) {
     if (!router) return;
     RawEvent raw{};
     raw.device = RawEvent::Device::Keyboard;
-    raw.modifiers = shiftSticky_ ? MOD_SHIFT : 0;    // 修饰键位随注入（bit1=Shift，shift 大写同源）
+    raw.modifiers = shiftSticky_ ? kKeyModShift : 0;    // 修饰键位随注入（bit1=Shift，shift 大写同源）
     if (key.charCode != 0) {
         std::uint32_t cp = key.charCode;
         if (shiftSticky_ && cp < 0x80) cp = (std::uint32_t)std::toupper((unsigned char)cp);
@@ -339,7 +329,7 @@ void Keyboard::injectKey(const KeyDef &key) {
     } else if (key.keyCode != 0) {
         // Enter 特例: KeyAction 无 VK_RETURN 消费方, 统一改发 TextInput '\n'
         // (Input→blur 提交, TextArea→插入换行), 与物理键盘归一化后行为一致
-        if (key.keyCode == VK_ENTER) {
+        if (key.keyCode == keyValue(Key::Enter)) {
             raw.action = RawEvent::Action::TextInput;
             raw.charCode = '\n';
         } else {
@@ -467,7 +457,7 @@ bool Keyboard::onEvent(const DispatchEvent &event) {
         if (pressActive_) { endPress(); return true; }
         return false;    // 无按下沿的零散 Up/Cancel（间隙穿透序列）照旧放行
     case DispatchEvent::Type::KeyAction:
-        if (event.keyCode == 27) {
+        if (event.keyCode == keyValue(Key::Escape)) {
             // ESC 关键盘（无聚焦控件时经 hitTest(0,0) 到达本层）
             kp_.visible = false;
             deactivate();
@@ -642,7 +632,7 @@ KeyArgs Keyboard::makeKeyArgs(const KeyDef &key) const {
     KeyArgs a;
     a.charCode = key.charCode;
     a.keyCode = key.keyCode;
-    a.modifiers = shiftSticky_ ? MOD_SHIFT : 0;    // 修饰键位（bit1=Shift）——onKey 载荷与注入同源
+    a.modifiers = shiftSticky_ ? kKeyModShift : 0;    // 修饰键位（bit1=Shift）——onKey 载荷与注入同源
     if (key.charCode != 0) {
         std::uint32_t cp = key.charCode;
         if (shiftSticky_ && cp < 0x80) cp = (std::uint32_t)std::toupper((unsigned char)cp);

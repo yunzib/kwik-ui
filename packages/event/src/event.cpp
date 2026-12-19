@@ -9,6 +9,7 @@ module;
 module kwik.event;
 
 import kwik.core.types;
+import kwik.core.keys;
 
 import std;
 
@@ -754,7 +755,7 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
             bool isKey = (it->type == DispatchEvent::Type::KeyAction || it->type == DispatchEvent::Type::KeyUp
                           || it->type == DispatchEvent::Type::CharInput);
             if (!isKey) { ++it; continue; }
-            bool isEsc = (it->type == DispatchEvent::Type::KeyAction && it->keyCode == 27);
+            bool isEsc = (it->type == DispatchEvent::Type::KeyAction && it->keyCode == keyValue(Key::Escape));
             if (isEsc) {
                 if (EventTarget *esc = rootTarget_->findEscapeConsumer()) {
                     it->presetTarget = esc;    // 浮层优先：即使焦点在别处也派发至消费者
@@ -767,11 +768,11 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
             // 瞬态弹层（Dropdown 菜单 / DateTimePicker 面板）Tab 先走 ESC 同路
             // 关闭并归还焦点，再按当前作用域焦序前/后移；模态 LayerView 由
             // LayerStack::collectFocusables 收窄为层内焦序（焦点陷阱）
-            if (it->type == DispatchEvent::Type::KeyAction && it->keyCode == 9 && rootTarget_) {
+            if (it->type == DispatchEvent::Type::KeyAction && it->keyCode == keyValue(Key::Tab) && rootTarget_) {
                 if (EventTarget *dismiss = rootTarget_->findTabDismissConsumer()) {
                     DispatchEvent closeEvt;
                     closeEvt.type = DispatchEvent::Type::KeyAction;
-                    closeEvt.keyCode = 27;
+                    closeEvt.keyCode = keyValue(Key::Escape);
                     closeEvt.presetTarget = dismiss;
                     closeEvt.timestamp = ts;
                     dispatcher_.dispatch(rootTarget_, closeEvt);
@@ -832,7 +833,7 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
             if (EventTarget *esc = rootTarget_->findEscapeConsumer()) {
                 DispatchEvent escKey;
                 escKey.type = DispatchEvent::Type::KeyAction;
-                escKey.keyCode = 27;
+                escKey.keyCode = keyValue(Key::Escape);
                 escKey.presetTarget = esc;
                 escKey.timestamp = ts;
                 events.push_back(escKey);

@@ -9,6 +9,7 @@ module kwik.element.layer_view;
 import kwik.element.view;
 import kwik.element.layer_stack;
 import kwik.event;
+import kwik.core.keys;
 import kwik.core.types;
 import kwik.render.graphics;
 import kwik.core.log;
@@ -244,7 +245,7 @@ EventTarget *LayerView::hitTest(Point p) {
 // ── onEvent：ESC 关 / mask 点击关 / 内容消耗 ──
 bool LayerView::onEvent(const DispatchEvent &event) {
     if (!lp_.active) return false;
-    if (event.type == DispatchEvent::Type::KeyAction && event.keyCode == 27) {
+    if (event.type == DispatchEvent::Type::KeyAction && event.keyCode == keyValue(Key::Escape)) {
         if (lp_.modal) {
             close();
             return true;

@@ -83,7 +83,7 @@ struct RawEvent {
     std::uint8_t button = 0;       // 鼠标按钮: 0 无, 1 左, 2 右, 3 中 (与平台 MouseButton 枚举同序)
 
     // ── 键盘字段 ──
-    std::uint32_t keyCode = 0;      // 虚拟键码 (平台无关, 由适配器映射)
+    std::uint32_t keyCode = 0;      // 语义键码（Key 数值，与 Win32 VK 对齐；平台层翻译后填入）
     std::uint32_t charCode = 0;     // Unicode 码点 (TextInput)
     std::uint32_t modifiers = 0;    // 修饰键: bit0=Ctrl, bit1=Shift, bit2=Alt, bit3=Meta
 
@@ -169,7 +169,7 @@ struct DispatchEvent {
 
     // ── 事件负载 ──
     // 键盘
-    std::uint32_t keyCode = 0;      // KeyAction 的虚拟键码
+    std::uint32_t keyCode = 0;      // KeyAction/KeyUp 的语义键码（Key 数值）
     std::uint32_t charCode = 0;     // CharInput 的 Unicode 码点
     std::uint32_t modifiers = 0;    // 修饰键位掩码
 

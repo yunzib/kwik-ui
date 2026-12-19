@@ -32,7 +32,7 @@ struct Event {
     int y = 0;                  // Y坐标（客户区）
     int width = 0;              // 窗口宽度
     int height = 0;             // 窗口高度
-    std::uint32_t keyCode = 0;       // 虚拟键码 (VK_*), KeyDown/KeyUp 使用
+    std::uint32_t keyCode = 0;       // 语义键码（Key 数值），KeyDown/KeyUp 使用
     std::uint32_t modifiers = 0;     // Ctrl(1), Shift(2), Alt(4), Meta(8)
     std::uint32_t charCode = 0;      // Unicode 码点, TextInput 使用
     int touchId = 0;            // 触摸点ID
