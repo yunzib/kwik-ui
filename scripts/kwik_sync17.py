@@ -19,6 +19,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Windows 控制台默认 GBK：子进程输出 UTF-8 替换字符（\ufffd）时 print 会抛
+# UnicodeEncodeError（同步已完成的文件不回滚，但调用方误判失败）——统一降级
+for _s in (sys.stdout, sys.stderr):
+    if hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
+
 
 def run(cmd):
     # encoding 显式 utf-8：子进程输出中文（Windows 默认 GBK 解码会炸读线程）

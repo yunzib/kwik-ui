@@ -44,6 +44,7 @@ public:
     /** @brief 构造（实现在 dropdown.cpp）：value 声明了初始值且未显式给
      * selectedIndex 时按 items 匹配选中 */
     explicit Dropdown(ViewProps vp, DropdownProps dp);
+    ~Dropdown() override;
 
     /** @brief reconcile 属性覆盖（options/value 等整体重解析，渲染期活读取；
      * 实现在 dropdown.cpp）；items 缩短时夹紧选中索引——onDraw 按索引直取
@@ -67,6 +68,8 @@ public:
         return open_;
     }
     void setOpen(bool open);
+    /** @brief 键盘激活（聚焦态 Enter/Space）：打开菜单（关闭由 ESC/Tab 契约负责） */
+    bool keyboardActivate() override;
     void selectItem(int index);
     /** @brief 提交选中：更新选中态 + 回写绑定 + 触发 onChange + 关闭菜单（MenuView 调用） */
     void commitSelection(int index);
@@ -83,6 +86,8 @@ protected:
     void onLayout() override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /** 展开态自绘蓝色聚焦边框（onDraw），基类统一焦点环不叠加 */
+    bool drawsOwnFocusIndicator() const override { return open_; }
 
 private:
     DropdownProps dp_;
@@ -109,5 +114,9 @@ private:
     // ── 辅助 ──
     float menuHeight() const;
     void fireChange();
+    // 弹层焦点归还栈（open 压入当前焦点并把触发器设为焦点锚点；close/析构弹出归还）
+    bool focusPushed_ = false;
+    void beginFocusFrame();
+    void releaseFocusFrame();
 };
 #endif // KWIK_ELEMENT_DROPDOWN_H

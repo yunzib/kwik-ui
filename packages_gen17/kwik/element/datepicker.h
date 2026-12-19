@@ -41,12 +41,15 @@ public:
         : View(std::move(vp)), dp_(std::move(dp)), lastParsedValue_(dp_.value) {
         parseValue();
     }
+    ~DateTimePicker() override;
 
     ElementType type() const override { return ElementType::DateTimePicker; }
 
     const DateTimePickerProps &pickerProps() const { return dp_; }
     bool isOpen() const { return open_; }
     void setOpen(bool open);
+    /** @brief 键盘激活（聚焦态 Enter/Space）：打开面板（ESC/Tab 经统一契约关闭） */
+    bool keyboardActivate() override;
 
     /** @brief 日历区几何（相对浮层左上；面板内布局的绘制/命中单一事实源）
      *
@@ -116,6 +119,8 @@ protected:
     void onLayout() override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /** 展开态自绘蓝色聚焦边框（onDraw），基类统一焦点环不叠加 */
+    bool drawsOwnFocusIndicator() const override { return open_; }
 
 private:
     DateTimePickerProps dp_;
@@ -145,5 +150,9 @@ private:
     void parseValue();                  // dp_.value → sel*/view*
     std::string formatValue() const;    // sel* → dp_.value 形式字符串
     void fireChange();
+    // 弹层焦点归还栈（打开压帧并锚定触发器；关闭/析构弹栈归还）
+    bool focusPushed_ = false;
+    void beginFocusFrame();
+    void releaseFocusFrame();
 };
 #endif // KWIK_ELEMENT_DATEPICKER_H

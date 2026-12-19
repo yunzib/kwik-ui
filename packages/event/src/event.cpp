@@ -563,6 +563,26 @@ void FocusManager::applyBlur() {
     if (focusHook_) focusHook_(nullptr);
 }
 
+void FocusManager::pushFocus() {
+    // 压入 current 快照（focused() 已做 L4 活性检查；无焦点压入空帧占位，
+    // 保证"每次打开弹层压一帧、关闭弹一帧"的作用域严格配对）
+    focusStack_.push_back(focused());
+}
+
+bool FocusManager::popFocus() {
+    if (focusStack_.empty()) return false;
+    EventTarget *saved = focusStack_.back();
+    focusStack_.pop_back();
+    // 归还目标存活且启用才恢复；目标已销毁（LazyList 行回收/树重建）或
+    // disabled 时清空当前焦点，不把悬空/不可交互指针回填状态源
+    if (saved && TargetLiveness::instance().isAlive(saved) && saved->isEnabled()) {
+        applyFocus(saved);
+        return true;
+    }
+    applyBlur();
+    return false;
+}
+
 void FocusManager::cycleFocus(EventTarget *root, bool backward) {
     std::vector<EventTarget *> order;
     if (root) root->collectFocusables(order);    // 焦序契约在 EventTarget（View 覆写顺 z 序递归子级）
@@ -743,8 +763,19 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
                 }
             }
             // Tab 遍历：于聚焦控件预设之前拦截——Tab 不应落进输入框，而是
-            // 在表单焦序上循环前/后移（Shift+Tab 后移）；遍历事件随即消磁
+            // 在表单焦序上循环前/后移（Shift+Tab 后移）；遍历事件随即消磁。
+            // 瞬态弹层（Dropdown 菜单 / DateTimePicker 面板）Tab 先走 ESC 同路
+            // 关闭并归还焦点，再按当前作用域焦序前/后移；模态 LayerView 由
+            // LayerStack::collectFocusables 收窄为层内焦序（焦点陷阱）
             if (it->type == DispatchEvent::Type::KeyAction && it->keyCode == 9 && rootTarget_) {
+                if (EventTarget *dismiss = rootTarget_->findTabDismissConsumer()) {
+                    DispatchEvent closeEvt;
+                    closeEvt.type = DispatchEvent::Type::KeyAction;
+                    closeEvt.keyCode = 27;
+                    closeEvt.presetTarget = dismiss;
+                    closeEvt.timestamp = ts;
+                    dispatcher_.dispatch(rootTarget_, closeEvt);
+                }
                 focusManager_.cycleFocus(rootTarget_, (it->modifiers & 0b10) != 0);    // bit1=Shift
                 it = events.erase(it);
                 continue;
@@ -900,6 +931,7 @@ void EventRouter::reset() {
     gestureRecognizer_.reset();
     keyboardHandler_.reset();    // 清代理对重组寄存器（树重建后不残留悬空半代理）
     focusManager_.reset();
+    focusManager_.clearFocusStack();    // 整树 reset 清空弹层归还栈（resetForTreeRebuild 保留）
 }
 
 // ============================================================================

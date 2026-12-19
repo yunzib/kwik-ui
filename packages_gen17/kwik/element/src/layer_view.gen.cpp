@@ -24,6 +24,8 @@
 // LayerView — 统一浮层实现（替代 Dialog/Tip）
 // ══════════════════════════════════════════════════════════════
 LayerView::~LayerView() {
+    // 弹层在树重建/条件移除中被析构前归还模态焦点（服务已解绑时安全跳过）
+    endModalFocus();
     // 析构后 draw 永不执行，deactivate 的延迟注销（等下一帧 draw 发布空清单）
     // 无法收尾——必须硬注销，防 LayerStack 残留悬空 borrowed 指针（对照
     // MenuView/CalendarView/Keyboard 析构硬注销）。publishedList_ 为
@@ -32,6 +34,35 @@ LayerView::~LayerView() {
     if (registered_) {
         if (auto *ls = layersOf(this)) ls->unregisterLayerView(this);
     }
+}
+
+// 未激活层不进入 Tab 焦序（deactivate 延迟注销期间仍留在 LayerStack::layers_）
+void LayerView::collectFocusables(std::vector<EventTarget *> &out) {
+    if (!lp_.active) return;
+    View::collectFocusables(out);
+}
+
+void LayerView::beginModalFocus() {
+    if (!lp_.modal || focusPushed_) return;
+    FocusManager *fm = focusManagerOf(this);
+    if (!fm) return;    // 未接线（离树/测试直构）时不建栈帧，避免孤儿弹栈
+    fm->pushFocus();    // 保存打开前焦点（null 也压空帧，保持嵌套作用域配对）
+    focusPushed_ = true;
+    // 模态打开：焦点移入层内首个可聚焦控件；层内无可聚焦项则清空焦点
+    // （避免焦点环留在遮罩背后，同时关闭时仍由 popFocus 归还前置焦点）
+    std::vector<EventTarget *> order;
+    collectFocusables(order);
+    if (!order.empty()) {
+        if (order.front() != fm->focused()) fm->applyFocus(order.front());
+    } else {
+        fm->applyBlur();
+    }
+}
+
+void LayerView::endModalFocus() {
+    if (!focusPushed_) return;
+    focusPushed_ = false;
+    if (FocusManager *fm = focusManagerOf(this)) fm->popFocus();
 }
 
 // findTarget：经 layersOf(this)->base()->findById，不需 RootView 完整类型
@@ -255,11 +286,17 @@ void LayerView::draw(Graphics &g) {
 
 // ── activate / deactivate（经 layersOf 上行本树层树，不依赖 RootView）──
 void LayerView::activate() {
-    if (registered_) return;
     auto *ls = layersOf(this);
-    ls->registerLayerView(this);
-    registered_ = true;
-    drawnElsewhere_ = true;
+    if (!registered_) {
+        ls->registerLayerView(this);
+        registered_ = true;
+        drawnElsewhere_ = true;
+    } else {
+        // deactivate 的注销延迟到下一帧 draw（发布空清单后）；同帧内先关后开
+        // （State 抖动/多字段 setProp）时仍留在 LayerStack，恢复借根标记即可，
+        // 不能提前 return 跳过布局刷新与焦点栈同步
+        drawnElsewhere_ = true;
+    }
     if (auto *base = ls->base()) {
         Constraints c = {0, base->frame.width, 0, base->frame.height};
         measure(c);
@@ -273,9 +310,11 @@ void LayerView::activate() {
         base->markAllDirty();
     }
     markAllDirty();    // 弹层子树脏（含 children）
+    beginModalFocus();    // 模态焦点陷阱：压栈归还帧 + 焦点移入层内/清空
 }
 
 void LayerView::deactivate() {
+    endModalFocus();    // 关闭路径统一归还焦点（active=false/ESC/mask 关闭/销毁）
     if (!registered_) return;
     // 注销推迟到下一帧 LayerView::draw（inactive 分支）：先经 publishEmptyList
     // 发布空清单 + 并入伤害区，再真正注销。立即注销会让 drawAll 不再遍历本层 →
@@ -334,7 +373,16 @@ bool LayerView::setPropertyTyped(const char *name, const TypedProp &value) {
 	    strcmp(name, "transparent") == 0) {
 		auto b = typedToBool(value);
 		if (!b) { return false; }
-		if (strcmp(name, "modal") == 0) { lp_.modal = *b; markDirty(); }
+		if (strcmp(name, "modal") == 0) {
+			bool wasModal = lp_.modal;
+			lp_.modal = *b;
+			// 激活期间模态属性翻转：同步焦点陷阱/归还栈（关模态=弹栈归前置焦点）
+			if (lp_.active && wasModal != lp_.modal) {
+				if (lp_.modal) beginModalFocus();
+				else endModalFocus();
+			}
+			markDirty();
+		}
 		else if (strcmp(name, "maskClosable") == 0) { lp_.maskClosable = *b; }   // 原实现无重绘
 		else { lp_.transparent = *b; markDirty(); }
 		return true;
@@ -377,6 +425,7 @@ void LayerView::applyLayerProps(const LayerProps &lp) {
     bool activeFresh = (lp.active != lastParsedActive_);
     lastParsedActive_ = lp.active;
     bool wasActive = lp_.active;    // 命令式运行值（setProp/close 写入；须在覆盖前捕获）
+    bool wasModal = lp_.modal;
     lp_ = lp;
     if (activeFresh && lp_.active != wasActive) {
         // 声明式 active 实际变更 → 状态迁移（activate/deactivate 内处理
@@ -385,6 +434,11 @@ void LayerView::applyLayerProps(const LayerProps &lp) {
         return;
     }
     lp_.active = wasActive;    // 未声明新值：恢复运行值（门关路径）
+    if (lp_.active && lp_.modal != wasModal) {
+        // 激活态 reconcile 改 modal：与 setPropertyTyped 同口径同步焦点栈
+        if (lp_.modal) beginModalFocus();
+        else endModalFocus();
+    }
     if (lp_.active) { markAllDirty(); requestLayout(); }    // 字段级变化：重绘重排
 }
 

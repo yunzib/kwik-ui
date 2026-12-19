@@ -62,6 +62,10 @@ protected:
     bool onEvent(const DispatchEvent &event) override;
     /** H6：ESC 显式查询——仅激活的模态浮层消费 ESC（非模态放行给聚焦控件） */
     bool acceptsEscape() const override { return lp_.active && lp_.modal; }
+    /** H7：激活的模态浮层是焦点陷阱（Tab 焦序只在层内循环） */
+    bool trapsFocus() const override { return lp_.active && lp_.modal; }
+    /** H7：未激活层不贡献焦序（deactivate 延迟注销窗口期内也必须跳过） */
+    void collectFocusables(std::vector<EventTarget *> &out) override;
 
 private:
     LayerProps lp_;
@@ -70,6 +74,7 @@ private:
     // rebuild 未声明新 active（无关 State 写/首帧字面量重放）→ 保留命令式运行值
     bool lastParsedActive_ = false;
     bool registered_ = false;
+    bool focusPushed_ = false;     // 本层是否已向 FocusManager 压入模态归还帧（防重复压/弹）
     Rect contentBounds_;           // 容器模式：内容区边界（全局坐标）
 
     View *findTarget();            // anchor 目标查找：经 LayerStack::instance().base()->findById
@@ -77,6 +82,8 @@ private:
     void deactivate();
     void close();                  // 关闭：active=false + 注销 + onClose
     void fireClose();
+    void beginModalFocus();        // 模态激活：压入焦点归还帧 + 焦点移入层内首个可聚焦项（无则失焦）
+    void endModalFocus();          // 模态关闭/失效：弹出焦返回帧（目标销毁由 popFocus 活性闸兜底）
 
     // 容器模式定位算法（复用 Dialog/Tip）
     bool isContainerMode() const { return lp_.width > 0 || lp_.height > 0 || !lp_.anchor.empty(); }

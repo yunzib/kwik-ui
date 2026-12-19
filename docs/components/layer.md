@@ -66,6 +66,12 @@ docsite: layer（四节：模态浮层 / 锚定 tooltip / 视口通知 / 自由�
 | 非模态（容器） | 穿透到背景 | 仅具体子控件命中，容器空区穿透 | 无响应 |
 | transparent | 全穿透 | 全穿透 | 无响应 |
 
+**模态焦点语义（Dialog）**：激活的模态 Layer 是焦点陷阱——打开时向 FocusManager
+压入当前焦点并把焦点移入层内首个可聚焦控件（层内无可聚焦项则清空焦点，避免焦点环
+留在遮罩背后）；Tab/Shift+Tab 只在层内可聚焦节点间循环，不落到遮罩背后的 base；
+ESC / maskClosable / `active=false` / 节点销毁统一弹栈归还打开前焦点（归还目标已销毁
+或禁用时清空当前焦点）。非模态/transparent Layer 不压栈、不设陷阱，不抢焦点。
+
 ## 触发方式
 
 active 完全由 JS 事件控制，Layer 本身不检测悬停/点击：

@@ -55,7 +55,11 @@ docsite: datetimepicker（五节：三形态与 pending 模型 / 日历导航 / 
 - 点 **[确认]** → pending 提交为正式值 + 回写 ref 绑定 + 触发 onChange + 关闭
 - 点 **[今天]** → 视图跳转到今日月份，**不改 pending**（纯导航）
 - 点浮层外 / ESC / 点触发区 → **cancel**：丢弃 pending + 关闭（不回写、不 onChange）
-- 关闭入口统一为：点浮层外、ESC、再次点触发区（选中不自动关，便于 datetime 连续调整）
+- 关闭入口统一为：点浮层外、ESC、再次点触发区、Tab/Shift+Tab（按 cancel 语义关闭）（选中不自动关，便于 datetime 连续调整）
+- **键盘与焦点**：触发器可聚焦（进入 Tab 焦序）；聚焦时 Enter/Space 打开面板；打开时
+  向 FocusManager 压入当前焦点并锚定触发器，关闭路径（确认/取消/ESC/Tab/外部点击/节点
+  销毁）统一弹栈归还；触发器已销毁/禁用时清空焦点。弹层开启态与触发器共用展开态
+  聚焦边框（不叠基类焦点环）
 
 ## 交互与渲染
 

@@ -49,7 +49,9 @@ import kwik.element.scroll_physics; // ScrollPhysics（fling/回弹/橡皮筋行
 import kwik.element.spinbox;        // SpinBox（数字约束 clamp/运行时同步行为锁）
 import kwik.element.datepicker;     // DateTimePicker（日历几何共源行为锁）
 import kwik.element.expansion;      // Expansion（头行带悬停状态转换行为锁）
-import kwik.element.tree_menu;      // TreeMenu（事件通报/受控键/同构重喂行为锁）
+import kwik.element.tree_menu;      // TreeMenu（事件通报/受控键/同构重喂/键盘导航行为锁）
+import kwik.element.layer_view;     // LayerView（模态焦点陷阱/归还行为锁）
+import kwik.element.layer_stack;    // LayerStack（焦序收集/Tab 瞬态关闭查询行为锁）
 import kwik.event;
 import kwik.render.graphics;
 import kwik.render.video_stream;    // VideoStream / FrameLayout（V1 推流帧池行为锁）
@@ -4131,6 +4133,484 @@ static void test_focus_programmatic_and_tab() {
 }
 
 // ============================================================================
+// H7 焦点栈：FocusManager push/pop + 目标销毁 liveness
+//   - 嵌套压栈/弹栈 LIFO，归还 = applyFocus 完整事件面（FocusLost/Gained + 钩子）
+//   - 归还目标已销毁/禁用 → 清空当前焦点不归还死指针；空帧占位保持作用域配对
+//   - clearFocusStack / EventRouter::reset 清整树栈
+// ============================================================================
+static void test_focus_stack_push_pop() {
+    struct Probe final : View {
+        int gains = 0, losses = 0;
+        bool acceptsFocus() const override { return true; }
+        bool onEvent(const DispatchEvent &event) override {
+            if (event.type == DispatchEvent::Type::FocusGained) ++gains;
+            if (event.type == DispatchEvent::Type::FocusLost) ++losses;
+            return View::onEvent(event);
+        }
+    };
+    auto a = std::make_unique<Probe>();
+    auto b = std::make_unique<Probe>();
+    auto c = std::make_unique<Probe>();
+    Probe *pa = a.get(), *pb = b.get(), *pc = c.get();
+
+    FocusManager fm;
+    int hooks = 0;
+    EventTarget *hookLast = nullptr;
+    fm.setFocusChangeHook([&](EventTarget *t) {
+        ++hooks;
+        hookLast = t;
+    });
+    CHECK(fm.focusStackDepth() == 0);
+    fm.applyFocus(pa);
+    CHECK(pa->gains == 1 && hooks == 1 && hookLast == pa && fm.focused() == pa);
+
+    fm.pushFocus();    // [pa]
+    CHECK(fm.focusStackDepth() == 1);
+    fm.applyFocus(pb);
+    CHECK(pa->losses == 1 && pb->gains == 1 && fm.focused() == pb);
+    fm.pushFocus();    // [pa, pb]
+    fm.applyFocus(pc);
+    CHECK(fm.focusStackDepth() == 2 && fm.focused() == pc);
+
+    // LIFO 弹栈：pc → pb → pa，事件与钩子同链
+    CHECK(fm.popFocus());
+    CHECK(fm.focused() == pb && pc->losses == 1 && pb->gains == 2);
+    CHECK(hookLast == pb && fm.focusStackDepth() == 1);
+    CHECK(fm.popFocus());
+    CHECK(fm.focused() == pa && pb->losses == 2 && pa->gains == 2);    // pb→pc 失焦 1 + pb→pa 失焦 1
+    CHECK(hookLast == pa && fm.focusStackDepth() == 0);
+    CHECK(!fm.popFocus());                           // 空栈安全 false
+
+    // 目标销毁 liveness：压栈目标已析构 → pop 清当前焦点，绝不恢复悬空指针
+    {
+        FocusManager fm2;
+        auto dead = std::make_unique<Probe>();
+        Probe *pd = dead.get();
+        auto cur = std::make_unique<Probe>();
+        Probe *pcur = cur.get();
+        fm2.applyFocus(pd);
+        fm2.pushFocus();    // [pd]
+        fm2.applyFocus(pcur);
+        dead.reset();
+        CHECK(fm2.popFocus() == false);
+        CHECK(fm2.focused() == nullptr);
+        CHECK(pcur->losses == 1);
+        CHECK(fm2.focusStackDepth() == 0);
+    }
+    // 目标 disabled：同样视为失效（不聚焦不可交互节点）
+    {
+        FocusManager fm3;
+        auto e1 = std::make_unique<Probe>();
+        auto e2 = std::make_unique<Probe>();
+        Probe *pe1 = e1.get(), *pe2 = e2.get();
+        fm3.applyFocus(pe1);
+        fm3.pushFocus();
+        fm3.applyFocus(pe2);
+        e1->props.disabled = true;
+        CHECK(fm3.popFocus() == false);
+        CHECK(fm3.focused() == nullptr && pe2->losses == 1);
+    }
+    // 空帧占位：无焦点时打开弹层压 null 帧，层内获得焦点后关闭 → 清空焦点
+    {
+        FocusManager fm4;
+        auto f1 = std::make_unique<Probe>();
+        auto f2 = std::make_unique<Probe>();
+        Probe *pf1 = f1.get(), *pf2 = f2.get();
+        fm4.pushFocus();    // [null]
+        fm4.applyFocus(pf1);
+        CHECK(fm4.popFocus() == false);
+        CHECK(fm4.focused() == nullptr && pf1->losses == 1);
+        fm4.applyFocus(pf2);
+        fm4.pushFocus();
+        fm4.pushFocus();
+        CHECK(fm4.focusStackDepth() == 2);
+        fm4.clearFocusStack();
+        CHECK(fm4.focusStackDepth() == 0 && fm4.focused() == pf2);    // 清栈不动当前焦点
+    }
+    // EventRouter::reset 清整树归还栈；resetForTreeRebuild 保留（弹层跨界归还）
+    {
+        EventRouter router;
+        View root;
+        router.setRootTarget(&root);
+        router.focusManager().pushFocus();
+        router.focusManager().pushFocus();
+        CHECK(router.focusManager().focusStackDepth() == 2);
+        router.reset();
+        CHECK(router.focusManager().focusStackDepth() == 0);
+    }
+}
+
+// ============================================================================
+// H7 弹层归还 + Esc/Tab 契约统一
+//   - Dropdown / DateTimePicker：打开压栈并锚定触发器；ESC/选中/外部/Tab 关闭同路弹栈归还
+//   - Tab 在瞬态弹层上先关闭（合成 ESC 同路）再继续焦序前/后移
+//   - LayerView modal：焦点陷阱（Tab 只在本层焦序循环），打开聚焦层内首个可聚焦项/
+//     无则清空；ESC / active=false 关闭归还打开前焦点
+//   - 焦序根为 LayerStack（真实运行时根）：base + 活跃图层收集
+// ============================================================================
+static void test_overlay_focus_and_tab_contract() {
+    auto mouseTap = [](EventRouter &router, float x, float y, int &ts) {
+        RawEvent e;
+        e.device = RawEvent::Device::Mouse;
+        e.action = RawEvent::Action::Down;
+        e.x = x;
+        e.y = y;
+        e.button = 1;
+        e.timestamp = ++ts;
+        router.feedRawEvent(e);
+        e.action = RawEvent::Action::Up;
+        e.timestamp = ++ts;
+        router.feedRawEvent(e);
+    };
+    auto keyDown = [](EventRouter &router, std::uint32_t code, std::uint32_t mods, int &ts) {
+        RawEvent e;
+        e.device = RawEvent::Device::Keyboard;
+        e.action = RawEvent::Action::KeyDown;
+        e.keyCode = code;
+        e.modifiers = mods;
+        e.timestamp = ++ts;
+        router.feedRawEvent(e);
+    };
+    auto makeBtn = [](const char *id) {
+        ViewProps vp;
+        vp.width = 100.0f;
+        vp.height = 30.0f;
+        vp.id = id;
+        return std::make_unique<Button>(vp, TextContent{});
+    };
+
+    // ── ① Dropdown：点击打开压栈，Tab 先关闭归还触发器再前移；ESC 归还 ──
+    {
+        View page;
+        page.props.width = 800.0f;
+        page.props.height = 600.0f;
+        LayerStack stack;
+        EventRouter router;
+        page.setTreeService(View::kSvcLayerStack, &stack);
+        page.setTreeService(View::kSvcEventRouter, &router);
+        stack.setBase(&page);
+        router.setRootTarget(&stack);
+
+        auto b1 = makeBtn("b1");
+        auto dd = std::make_unique<Dropdown>(ViewProps{},
+                                             [] {
+                                                 DropdownProps p;
+                                                 p.items = {"Alpha", "Beta"};
+                                                 return p;
+                                             }());
+        dd->props.width = 200.0f;
+        dd->props.height = 30.0f;
+        dd->props.id = "dd";
+        auto b2 = makeBtn("b2");
+        Button *pb1 = b1.get(), *pb2 = b2.get();
+        Dropdown *pdd = dd.get();
+        page.addChild(std::move(b1));
+        page.addChild(std::move(dd));
+        page.addChild(std::move(b2));
+        page.layout(Rect{0, 0, 800, 600});
+
+        router.focusManager().applyFocus(pb1);
+        CHECK(router.focusManager().focused() == pb1);
+        int ts = 10;
+        mouseTap(router, pdd->frame.x + pdd->frame.width * 0.5f, pdd->frame.y + pdd->frame.height * 0.5f, ts);
+        CHECK(pdd->isOpen());
+        CHECK(router.focusManager().focused() == pdd);
+        CHECK(router.focusManager().focusStackDepth() == 1);
+
+        keyDown(router, 9, 0, ts);    // Tab：先关菜单归还触发器，再前移到 b2
+        CHECK(!pdd->isOpen());
+        CHECK(router.focusManager().focused() == pb2);
+        CHECK(router.focusManager().focusStackDepth() == 0);
+
+        // 键盘 Enter 打开（keyboardActivate）+ ESC 关闭归还触发器
+        router.focusManager().applyFocus(pdd);
+        keyDown(router, 13, 0, ts);
+        CHECK(pdd->isOpen() && router.focusManager().focusStackDepth() == 1);
+        keyDown(router, 27, 0, ts);
+        CHECK(!pdd->isOpen());
+        CHECK(router.focusManager().focused() == pdd);
+        CHECK(router.focusManager().focusStackDepth() == 0);
+
+        // Shift+Tab：关闭后后移回 b1
+        keyDown(router, 13, 0, ts);
+        CHECK(pdd->isOpen());
+        keyDown(router, 9, 0b10, ts);
+        CHECK(!pdd->isOpen());
+        CHECK(router.focusManager().focused() == pb1);
+        CHECK(router.focusManager().focusStackDepth() == 0);
+    }
+
+    // ── ② DateTimePicker：Tab 走 cancel 语义关闭面板 + 归还触发器 + 前移；ESC 归还 ──
+    {
+        View page;
+        page.props.width = 800.0f;
+        page.props.height = 600.0f;
+        LayerStack stack;
+        EventRouter router;
+        page.setTreeService(View::kSvcLayerStack, &stack);
+        page.setTreeService(View::kSvcEventRouter, &router);
+        stack.setBase(&page);
+        router.setRootTarget(&stack);
+
+        auto b1 = makeBtn("b1");
+        DateTimePickerProps dp;
+        dp.mode = "date";
+        auto dt = std::make_unique<DateTimePicker>(ViewProps{}, dp);
+        dt->props.width = 220.0f;
+        dt->props.height = 30.0f;
+        dt->props.id = "dt";
+        auto b2 = makeBtn("b2");
+        Button *pb1 = b1.get(), *pb2 = b2.get();
+        DateTimePicker *pdt = dt.get();
+        page.addChild(std::move(b1));
+        page.addChild(std::move(dt));
+        page.addChild(std::move(b2));
+        page.layout(Rect{0, 0, 800, 600});
+
+        router.focusManager().applyFocus(pb1);
+        int ts = 100;
+        mouseTap(router, pdt->frame.x + 20.0f, pdt->frame.y + 15.0f, ts);
+        CHECK(pdt->isOpen());
+        CHECK(router.focusManager().focused() == pdt);
+        CHECK(router.focusManager().focusStackDepth() == 1);
+
+        keyDown(router, 9, 0, ts);    // Tab：cancel 关闭 + 归还触发器 + 前移到 b2
+        CHECK(!pdt->isOpen());
+        CHECK(router.focusManager().focused() == pb2);
+        CHECK(router.focusManager().focusStackDepth() == 0);
+
+        // ESC：关闭并归还触发器
+        router.focusManager().applyFocus(pdt);
+        keyDown(router, 13, 0, ts);
+        CHECK(pdt->isOpen() && router.focusManager().focusStackDepth() == 1);
+        keyDown(router, 27, 0, ts);
+        CHECK(!pdt->isOpen());
+        CHECK(router.focusManager().focused() == pdt);
+        CHECK(router.focusManager().focusStackDepth() == 0);
+    }
+
+    // ── ③ LayerView modal：焦点陷阱（Tab 层内循环）+ ESC/active=false 归还 ──
+    {
+        View page;
+        page.props.width = 800.0f;
+        page.props.height = 600.0f;
+        LayerStack stack;
+        EventRouter router;
+        page.setTreeService(View::kSvcLayerStack, &stack);
+        page.setTreeService(View::kSvcEventRouter, &router);
+        stack.setBase(&page);
+        router.setRootTarget(&stack);
+
+        auto b1 = makeBtn("base1");
+        auto b2 = makeBtn("base2");
+        LayerProps lp;
+        lp.active = false;
+        lp.modal = true;
+        lp.width = 300.0f;
+        lp.height = 200.0f;
+        auto layer = std::make_unique<LayerView>(ViewProps{}, lp);
+        layer->props.id = "dlg";
+        auto d1 = makeBtn("dlg1");
+        auto d2 = makeBtn("dlg2");
+        Button *pd1 = d1.get(), *pd2 = d2.get();
+        layer->addChild(std::move(d1));
+        layer->addChild(std::move(d2));
+        LayerView *plv = layer.get();
+        Button *pb1 = b1.get(), *pb2 = b2.get();
+        page.addChild(std::move(b1));
+        page.addChild(std::move(layer));
+        page.addChild(std::move(b2));
+        page.layout(Rect{0, 0, 800, 600});
+
+        router.focusManager().applyFocus(pb1);
+        plv->setPropertyTyped("active", TypedProp{true});
+        CHECK(static_cast<EventTarget *>(plv)->trapsFocus());
+        CHECK(router.focusManager().focusStackDepth() == 1);
+        CHECK(router.focusManager().focused() == pd1);    // 模态打开聚焦层内首个可聚焦项
+
+        int ts = 200;
+        // Tab 只在本层焦序循环（焦点陷阱），不落到 base1/base2
+        keyDown(router, 9, 0, ts);
+        CHECK(router.focusManager().focused() == pd2);
+        keyDown(router, 9, 0, ts);
+        CHECK(router.focusManager().focused() == pd1);
+        keyDown(router, 9, 0b10, ts);
+        CHECK(router.focusManager().focused() == pd2);
+        CHECK(router.focusManager().focused() != pb1 && router.focusManager().focused() != pb2);
+
+        // ESC 关闭模态：归还打开前焦点 base1
+        keyDown(router, 27, 0, ts);
+        CHECK(!static_cast<EventTarget *>(plv)->trapsFocus());
+        CHECK(router.focusManager().focused() == pb1);
+        CHECK(router.focusManager().focusStackDepth() == 0);
+
+        // active=false（声明式/命令式关）同路归还：打开前焦点 base2
+        router.focusManager().applyFocus(pb2);
+        plv->setPropertyTyped("active", TypedProp{true});
+        CHECK(router.focusManager().focused() == pd1 && router.focusManager().focusStackDepth() == 1);
+        plv->setPropertyTyped("active", TypedProp{false});
+        CHECK(router.focusManager().focused() == pb2);
+        CHECK(router.focusManager().focusStackDepth() == 0);
+
+        // 模态层无可聚焦子控件：打开清空焦点（焦点环不留在遮罩背后），关闭归还
+        LayerProps lp2;
+        lp2.active = false;
+        lp2.modal = true;
+        lp2.width = 200.0f;
+        lp2.height = 100.0f;
+        auto emptyLayer = std::make_unique<LayerView>(ViewProps{}, lp2);
+        LayerView *pel = emptyLayer.get();
+        page.addChild(std::move(emptyLayer));
+        router.focusManager().applyFocus(pb1);
+        pel->setPropertyTyped("active", TypedProp{true});
+        CHECK(router.focusManager().focused() == nullptr);
+        CHECK(router.focusManager().focusStackDepth() == 1);
+        pel->setPropertyTyped("active", TypedProp{false});
+        CHECK(router.focusManager().focused() == pb1);
+        CHECK(router.focusManager().focusStackDepth() == 0);
+    }
+}
+
+// ============================================================================
+// H7 TreeMenu 键盘导航：上下/左右/Home/End/Enter/Space + 焦点行 reveal
+//   - 聚焦首行；→ 展开/进首子；← 折叠/回父；↑↓ 行间移动（首尾夹紧）
+//   - Home/End 首末行 + 超出视口时自动滚动 reveal（scrollY 变化）
+//   - Enter 同点击行区（非叶展开折叠 + onTreeExpand + onTreeSelect；叶仅选择）
+//   - Space 显示勾选框时切换级联勾选；失焦清高亮并保留活动行记忆
+// ============================================================================
+static void test_treemenu_keyboard_navigation() {
+    auto leaf = [](const char *key, const char *title) {
+        TreeNodeData n;
+        n.key = key;
+        n.title = title;
+        return n;
+    };
+    TreeNodeData a;
+    a.key = "a";
+    a.title = "A";
+    a.expanded = false;
+    a.children = {leaf("a1", "A1"), leaf("a2", "A2")};
+    TreeNodeData b;
+    b.key = "b";
+    b.title = "B";
+    b.expanded = true;
+    b.children = {leaf("b1", "B1")};
+    TreeNodeData c;
+    c.key = "c";
+    c.title = "C";
+    TreeMenuProps tp;
+    tp.nodes = {a, b, c};
+    tp.rowHeight = 28.0f;
+    tp.showCheckbox = true;
+
+    View page;
+    page.props.width = 300.0f;
+    page.props.height = 60.0f;
+    EventRouter router;
+    page.setTreeService(View::kSvcEventRouter, &router);
+    ViewProps tvp;
+    tvp.width = 300.0f;
+    tvp.height = 60.0f;
+    auto tmu = std::make_unique<TreeMenu>(tvp, ScrollViewProps{}, tp);
+    TreeMenu *tree = tmu.get();
+    page.addChild(std::move(tmu));
+    page.layout(Rect{0, 0, 300, 60});
+    router.setRootTarget(&page);
+
+    int expandN = 0, selectN = 0, changeN = 0;
+    std::string lastExpandKey, lastSelectKey, lastChangeValue;
+    bool lastExpanded = false;
+    tree->handlers.onTreeExpand = [&](const TreeArgs &args) {
+        ++expandN;
+        lastExpandKey = args.key;
+        lastExpanded = args.expanded;
+    };
+    tree->handlers.onTreeSelect = [&](const TreeArgs &args) {
+        ++selectN;
+        lastSelectKey = args.key;
+    };
+    tree->handlers.onChange = [&](const ChangeArgs &args) {
+        ++changeN;
+        if (auto *s = std::get_if<std::string>(&args.value)) lastChangeValue = *s;
+    };
+    auto press = [&](std::uint32_t code) {
+        RawEvent e;
+        e.device = RawEvent::Device::Keyboard;
+        e.action = RawEvent::Action::KeyDown;
+        e.keyCode = code;
+        router.feedRawEvent(e);
+    };
+    auto activeKey = [&]() -> std::string {
+        const TreeNodeData *n = tree->activeNode();
+        return n ? n->key : std::string();
+    };
+    auto scrollY = [&]() { return std::stof(tree->getProperty("scrollY")); };
+
+    // 聚焦：首焦 = 首个可见行 a，行焦点态生效
+    router.focusManager().applyFocus(tree);
+    CHECK(tree->hasActiveFocus());
+    CHECK(activeKey() == "a");
+
+    // → 展开 a（活动行保持 a）；布局帧到后 reveal 生效
+    press(39);
+    CHECK(expandN == 1 && lastExpandKey == "a" && lastExpanded == true);
+    CHECK(tree->getProperty("expanded").find("a:1") != std::string::npos);
+    CHECK(activeKey() == "a" && selectN == 0);
+    tree->layout(tree->frame);    // 模拟主循环布局帧（新行落位）
+
+    // → 进入首个子节点 a1；↓ 到 a2；← 回父 a；← 折叠 a
+    press(39);
+    CHECK(activeKey() == "a1");
+    press(40);
+    CHECK(activeKey() == "a2");
+    press(37);
+    CHECK(activeKey() == "a");
+    press(37);
+    CHECK(expandN == 2 && lastExpandKey == "a" && lastExpanded == false);
+    CHECK(activeKey() == "a" && selectN == 0);
+    tree->layout(tree->frame);    // 折叠后行落位
+
+    // Enter：非叶展开 + 行选择通报（同点击行区）
+    press(13);
+    CHECK(expandN == 3 && lastExpandKey == "a" && lastExpanded == true);
+    CHECK(selectN == 1 && lastSelectKey == "a");
+    CHECK(activeKey() == "a");
+    tree->layout(tree->frame);
+
+    // End：末行 c + 自动滚动 reveal；Home：回首行 a + 滚回顶部
+    press(35);
+    CHECK(activeKey() == "c");
+    CHECK(scrollY() > 0.5f);
+    press(36);
+    CHECK(activeKey() == "a");
+    CHECK(scrollY() < 0.01f);
+
+    // ↓↓ 到 a2；→ 在叶节点无操作（仍消费）；Space 勾选 a2（级联/半选推导，不发 select）
+    press(40);
+    press(40);
+    CHECK(activeKey() == "a2");
+    press(39);
+    CHECK(activeKey() == "a2");
+    press(32);
+    CHECK(changeN == 1 && lastChangeValue == "a2");
+    CHECK(selectN == 1);
+
+    // Enter 在叶节点：仅行选择通报（不再触发展开）
+    press(13);
+    CHECK(selectN == 2 && lastSelectKey == "a2");
+    CHECK(expandN == 3);
+
+    // 失焦清焦点态（活动行记忆保留），重新聚焦恢复
+    auto other = std::make_unique<Button>(ViewProps{}, TextContent{});
+    router.focusManager().applyFocus(other.get());
+    CHECK(!tree->hasActiveFocus());
+    CHECK(activeKey() == "a2");
+    router.focusManager().applyFocus(tree);
+    CHECK(tree->hasActiveFocus());
+    CHECK(activeKey() == "a2");
+}
+
+// ============================================================================
 // 键盘焦点闭环：表单控件焦序 / Enter·Space 激活 / 统一焦点环
 //   - Button/Checkbox/RadioButton/Switch/Tabs/Slider 进 Tab 焦序（DFS 先序）
 //   - Enter(13)/Space(32) → keyboardActivate：按钮 onClick / 勾选翻转 onChange
@@ -5529,6 +6009,9 @@ int main() {
     test_treemenu_e2e_events();
     test_treemenu_controlled_keys();
     test_focus_programmatic_and_tab();
+    test_focus_stack_push_pop();
+    test_overlay_focus_and_tab_contract();
+    test_treemenu_keyboard_navigation();
     test_keyboard_focus_loop();
     test_enter_observation();
     test_horizontal_scroll_dispatch();

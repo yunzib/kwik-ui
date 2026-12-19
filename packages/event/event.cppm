@@ -313,6 +313,29 @@ public:
     virtual EventTarget *findEscapeConsumer() { return acceptsEscape() ? this : nullptr; }
 
     /**
+     * @brief 是否构成焦点陷阱（激活的模态浮层：Tab 焦序只在层内循环）
+     *
+     * 默认 false；LayerView 激活且 modal 时返回 true，LayerStack 据此把
+     * collectFocusables 收窄到最顶层陷阱层。
+     */
+    virtual bool trapsFocus() const { return false; }
+
+    /**
+     * @brief 瞬态弹层是否应在 Tab 导航前先关闭（Dropdown 菜单 / DatePicker 面板）
+     *
+     * Esc 与 Tab 共用同一关闭路径：先关闭归还焦点，再继续焦序前/后移。
+     */
+    virtual bool dismissOnTab() const { return false; }
+
+    /**
+     * @brief Tab 导航前的瞬态浮层查询：返回最顶层需关闭的瞬态弹层
+     *
+     * 契约同 findEscapeConsumer：View/LayerStack 覆写为顶层优先递归；
+     * 顶层模态陷阱（LayerView modal）不返回，Tab 改为层内循环。
+     */
+    virtual EventTarget *findTabDismissConsumer() { return dismissOnTab() ? this : nullptr; }
+
+    /**
      * @brief 焦序收集（Tab 遍历）：本节点可聚焦则附加到 out
      *
      * 默认仅自查（无子级概念的实现）；View 覆写为顺 z 序先序递归子级。
@@ -693,9 +716,32 @@ public:
     void blur();
 
     /**
-     * @brief 清空状态 (树重建后调用)
+     * @brief 清空当前焦点（树重建后调用；焦点栈保留给弹层关闭归还）
      */
     void reset() { focused_ = nullptr; }
+
+    /**
+     * @brief 焦点栈压栈：保存当前焦点快照，供弹层关闭时归还
+     *
+     * 每次压栈对应一次弹栈（即使当前无焦点也压入空帧，保持嵌套弹层的
+     * 作用域配对）；弹层打开时调用，关闭路径负责 popFocus。
+     */
+    void pushFocus();
+
+    /**
+     * @brief 焦点栈弹栈：归还最近压入的焦点
+     *
+     * 目标存活且启用 → applyFocus（直派 FocusGained/FocusLost + 焦点钩子）；
+     * 目标已销毁/禁用或空帧 → applyBlur 清空当前焦点，绝不归还死指针。
+     * @return true=归还到有效目标；false=栈空或目标失效（已清空焦点）
+     */
+    bool popFocus();
+
+    /** @brief 当前焦点栈深度（诊断/回归断言） */
+    std::size_t focusStackDepth() const { return focusStack_.size(); }
+
+    /** @brief 清空焦点栈（根切换 / 整树 reset 时调用，不触发焦点事件） */
+    void clearFocusStack() { focusStack_.clear(); }
 
     /** @brief 焦点变化钩子挂点（实例级；快照发布/OSK 失焦收键盘由装配方决定） */
     void setFocusChangeHook(FocusChangeHook hook) { focusHook_ = std::move(hook); }
@@ -751,6 +797,7 @@ public:
 private:
     EventTarget *focused_ = nullptr;
     EventTarget *root_ = nullptr;
+    std::vector<EventTarget *> focusStack_;    // 弹层归还栈（LIFO；可含 null 空帧占位作用域）
     FocusChangeHook focusHook_;    // 焦点变化钩子（实例级；process/applyFocus/applyBlur 三路同链触发）
     static FocusManager *lastConstructed_;    // current() 定位锚（最后构造者胜出）
 };
@@ -836,6 +883,8 @@ public:
         offsetY_ = offsetY;
     }
     void setRootTarget(EventTarget *root) {
+        // 根切换（初始化/重建到新根）时旧根上的焦点栈失效；同根软刷新保留栈
+        if (root != rootTarget_) focusManager_.clearFocusStack();
         rootTarget_ = root;
         gestureRecognizer_.reset();
         focusManager_.setRootTarget(root);

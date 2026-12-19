@@ -1020,7 +1020,11 @@ bool View::acceptsFocus() const {
     case ElementType::RadioButton:
     case ElementType::Switch:
     case ElementType::Tabs:
-    case ElementType::Slider: return true;
+    case ElementType::Slider:
+    case ElementType::Dropdown:          // 触发器可聚焦：弹层归还锚点 + Tab 可达
+    case ElementType::DateTimePicker:    // 同上
+    case ElementType::TreeMenu:          // 树键盘导航入口（层内行焦序由组件自持）
+        return true;
     default: return false;
     }
 }

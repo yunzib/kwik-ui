@@ -37,6 +37,7 @@ public:
     TreeRowView(TreeMenu &owner, TreeNodeData *node, int depth) : owner_(owner), node_(node), depth_(depth) {}
 
     bool matches(TreeNodeData *n) const { return node_ == n; }
+    TreeNodeData *node() const { return node_; }
     void markUnused() {
         used_ = false;
         hovered_ = false;
@@ -73,6 +74,8 @@ protected:
     bool onEvent(const DispatchEvent &event) override {
         switch (event.type) {
         case DispatchEvent::Type::Tap: {
+            // 点击行同步键盘活动行（焦点高亮/后续方向键锚点）
+            owner_.setActiveNode(node_);
             // 局部 x = 屏幕 x - 行 x（direction=vertical，scrollX 恒 0，无需加滚动偏移）
             float lx = event.globalX - frame.x;
             float indentW = float(depth_) * owner_.treeProps().indent;
@@ -113,9 +116,15 @@ protected:
         const TreeMenuProps &tp = owner_.treeProps();
         float rowH = tp.rowHeight;
         float indentW = float(depth_) * tp.indent;
+        const bool focusedRow = owner_.isNodeFocused(node_);
 
-        // ① 悬停高亮（整行）
-        if (hovered_ && tp.hoverBackground.isVisible()) g.drawRoundedRect(frame, 0.0f, tp.hoverBackground);
+        // ① 焦点行/悬停高亮（整行）：焦点行优先（checkboxColor 低透明底，底部统一描 2px 焦点环）
+        if (focusedRow) {
+            Color focusBg{tp.checkboxColor.r, tp.checkboxColor.g, tp.checkboxColor.b, 44};
+            g.drawRoundedRect(frame, 4.0f, focusBg);
+        } else if (hovered_ && tp.hoverBackground.isVisible()) {
+            g.drawRoundedRect(frame, 0.0f, tp.hoverBackground);
+        }
 
         auto &pipe = TextRenderPipeline::instance();
         FontId fid = pipe.activeFont();
@@ -190,6 +199,12 @@ protected:
             g.restore();
         }
 
+        // ⑥ 焦点行 2px #4285F4 描边（与统一焦点环同色；由 TreeMenu 自绘，基类不叠外框）
+        if (focusedRow) {
+            Rect ring{frame.x + 1.0f, frame.y + 1.0f, frame.width - 2.0f, frame.height - 2.0f};
+            g.drawRoundedRectStroke(ring, 3.0f, Color{66, 133, 244, 255}, 2.0f);
+        }
+
         g.restore();
     }
 
@@ -224,6 +239,7 @@ void TreeMenu::rebuildRows() {
     for (auto &c : children)
         if (auto *r = dynamic_cast<TreeRowView *>(c.get())) r->markUnused();
 
+    visibleRows_.clear();    // 可见行序随 DFS 重建（行对象复用，身份不变）
     int idx = 0;
     std::function<void(TreeNodeData &, int)> dfs = [&](TreeNodeData &n, int depth) {
         TreeRowView *row = nullptr;
@@ -240,6 +256,7 @@ void TreeMenu::rebuildRows() {
             addChild(std::move(nu));    // ← 用 addChild 设置 parent_，滚轮父链才能找到 TreeMenu
         }
         row->applyRow(idx++, depth);
+        visibleRows_.push_back(row);
         if (n.expanded)
             for (auto &c : n.children) dfs(c, depth + 1);
     };
@@ -248,6 +265,9 @@ void TreeMenu::rebuildRows() {
     for (auto &c : children)
         if (auto *r = dynamic_cast<TreeRowView *>(c.get())) r->applyHidden();
 
+    // 展开/折叠或重排后活动行可能被隐藏：聚焦中回落到最近可见祖先/首行，
+    // 并挂起 reveal（新行 frame 与 contentSize 要等 onLayout 后才更新）
+    if (focused_) normalizeActiveRow();
     requestLayout();
     markAllMeasureDirty();    // 行 needsMeasure_=true → View::layout childChanged 成立 → onLayout 重排行
     markAllDirty();
@@ -267,6 +287,9 @@ void TreeMenu::applyTreeMenuProps(const TreeMenuProps &tp) {
     if (shapeKept) {
         for (std::size_t i = 0; i < nodes_.size(); ++i) syncTreeData(nodes_[i], tp.nodes[i]);
     } else {
+        // 运行时树整体替换：先清活动节点/可见行（旧节点指针随 nodes_ 覆盖失效）
+        activeNode_ = nullptr;
+        visibleRows_.clear();
         nodes_ = tp.nodes;    // 运行时树整体替换（旧行先于本句被 children.clear() 销毁，无悬垂）
     }
 
@@ -283,19 +306,185 @@ void TreeMenu::applyTreeMenuProps(const TreeMenuProps &tp) {
     if (shapeKept) {
         rebuildRows();       // 行按 matches 复用——身份不变；展开态变化联动可见行增减
     } else {
+        activeNode_ = nullptr;
+        visibleRows_.clear();
         children.clear();    // 数据替换 → 旧行销毁（此路径 eventRouter 已 reset，安全）
         rebuildRows();
     }
 }
 
 // ════════════════════════════════════════════════════════
-// onEvent — 悬停行集中仲裁（HoverMove 从行冒泡上来）
+// 键盘导航（H7）—— 可见行序/活动节点/焦点行 reveal
+// ════════════════════════════════════════════════════════
+int TreeMenu::rowIndexOf(const TreeNodeData *n) const {
+    if (!n) return -1;
+    for (std::size_t i = 0; i < visibleRows_.size(); ++i) {
+        auto *row = static_cast<TreeRowView *>(visibleRows_[i]);
+        if (row->node() == n) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int TreeMenu::activeRowIndex() const {
+    return rowIndexOf(activeNode_);
+}
+
+TreeNodeData *TreeMenu::parentOf(TreeNodeData *n) {
+    if (!n) return nullptr;
+    std::function<TreeNodeData *(TreeNodeData &)> find = [&](TreeNodeData &cur) -> TreeNodeData * {
+        for (auto &c : cur.children) {
+            if (&c == n) return &cur;
+            if (TreeNodeData *p = find(c)) return p;
+        }
+        return nullptr;
+    };
+    for (auto &root : nodes_) {
+        if (TreeNodeData *p = find(root)) return p;
+    }
+    return nullptr;
+}
+
+void TreeMenu::normalizeActiveRow() {
+    if (visibleRows_.empty()) {
+        activeNode_ = nullptr;
+        revealPending_ = false;
+        return;
+    }
+    if (rowIndexOf(activeNode_) >= 0) {
+        if (focused_) revealPending_ = true;
+        return;
+    }
+    // 活动节点不可见（祖先折叠/初次聚焦）：沿父链回落最近可见祖先，否则首行
+    TreeNodeData *n = activeNode_;
+    while (n) {
+        TreeNodeData *p = parentOf(n);
+        if (!p) break;
+        n = p;
+        if (rowIndexOf(n) >= 0) {
+            activeNode_ = n;
+            if (focused_) revealPending_ = true;
+            return;
+        }
+    }
+    activeNode_ = static_cast<TreeRowView *>(visibleRows_.front())->node();
+    if (focused_) revealPending_ = true;
+}
+
+void TreeMenu::revealActiveRowNow() {
+    if (!focused_) return;
+    int idx = activeRowIndex();
+    if (idx < 0) return;
+    auto *row = static_cast<TreeRowView *>(visibleRows_[idx]);
+    ensureVisible(row->frame);    // ScrollView 视口带最小位移 + 打断 fling/回弹 + clamp
+}
+
+void TreeMenu::setActiveNode(TreeNodeData *n) {
+    if (activeNode_ == n) {
+        if (focused_) revealActiveRowNow();
+        return;
+    }
+    activeNode_ = n;
+    markAllDirty();    // 焦点行高亮切换（旧行/新行一并重录）
+    if (focused_) revealActiveRowNow();
+}
+
+void TreeMenu::onLayout() {
+    ScrollView::onLayout();    // 行 frame / contentSize_ 更新 + 滚动 clamp
+    if (revealPending_) {
+        revealPending_ = false;
+        if (focused_) revealActiveRowNow();    // 扩展/折叠后新行已落位，再确保活动行入视口
+    }
+}
+
+bool TreeMenu::handleKeyAction(int key) {
+    const int n = static_cast<int>(visibleRows_.size());
+    if (n == 0) return false;
+    // ↑/↓：在可见行序中移动活动行（首尾夹紧不环绕）；无活动行时从首/末起步
+    if (key == 38 || key == 40) {
+        int idx = activeRowIndex();
+        if (idx < 0) idx = (key == 40) ? -1 : n;
+        int next = std::clamp(idx + ((key == 40) ? 1 : -1), 0, n - 1);
+        TreeNodeData *target = static_cast<TreeRowView *>(visibleRows_[next])->node();
+        if (target != activeNode_) setActiveNode(target);
+        else revealActiveRowNow();
+        return true;
+    }
+    // Home/End：可见行首/末
+    if (key == 36 || key == 35) {
+        TreeNodeData *target = static_cast<TreeRowView *>(visibleRows_[key == 36 ? 0 : n - 1])->node();
+        if (target != activeNode_) setActiveNode(target);
+        else revealActiveRowNow();
+        return true;
+    }
+    int idx = activeRowIndex();
+    if (idx < 0) return false;
+    TreeNodeData *node = activeNode_;
+    if (!node) return false;
+
+    if (key == 37) {    // ←：展开的非叶折叠；否则回到父节点
+        if (!node->children.empty() && node->expanded) {
+            toggleExpand(node);    // 活动行保持自身；rebuildRows 挂起 reveal、onLayout 后定位
+            return true;
+        }
+        if (TreeNodeData *p = parentOf(node)) setActiveNode(p);
+        return true;
+    }
+    if (key == 39) {    // →：折叠的非叶展开；已展开则进入首个子节点
+        if (!node->children.empty() && !node->expanded) {
+            toggleExpand(node);    // 活动行保持自身；展开子行由 onLayout 后 reveal
+            return true;
+        }
+        if (!node->children.empty() && node->expanded && idx + 1 < n) {
+            TreeNodeData *child = static_cast<TreeRowView *>(visibleRows_[idx + 1])->node();
+            if (child && parentOf(child) == node) setActiveNode(child);
+        }
+        return true;
+    }
+    if (key == 13) {    // Enter：同指针点击行区（非叶展开折叠 + onTreeExpand + onTreeSelect）
+        toggleExpand(node);
+        fireRowTap(*node);
+        return true;
+    }
+    if (key == 32) {    // Space：显示勾选框时切换级联勾选（同勾选框热区，不发 onTreeSelect）
+        if (!tp_.showCheckbox) return false;
+        toggleCheck(node, !node->checked);
+        return true;
+    }
+    return false;
+}
+
+// ════════════════════════════════════════════════════════
+// onEvent — 焦点态 + 键盘导航 + 悬停行集中仲裁（HoverMove 从行冒泡上来）
 // 行级 hovered_ 保证同时至多一行，此处仅检测悬停行是否变化：
 // 变化 → 自身 markDirty() → ③态整区底图擦除 + 全量重录，
 // 清除滚轮 ③态帧烘焙进缓存画布的旧灰底残留（修复多行灰底）。
 // 其余事件（滚动条拖拽等）委托 ScrollView::onEvent，行为不变。
 // ════════════════════════════════════════════════════════
 bool TreeMenu::onEvent(const DispatchEvent &event) {
+    if (event.type == DispatchEvent::Type::FocusGained) {
+        focused_ = true;
+        normalizeActiveRow();    // 记忆活动行仍可见则保留；否则回落可见祖先/首行
+        markAllDirty();
+        int idx = activeRowIndex();
+        bool laidOut = idx >= 0 && static_cast<TreeRowView *>(visibleRows_[idx])->frame.height > 0.0f;
+        if (laidOut) {
+            revealPending_ = false;
+            revealActiveRowNow();
+        } else {
+            revealPending_ = activeNode_ != nullptr;
+            requestLayout();
+        }
+        return ScrollView::onEvent(event);    // 基类置 keyboardFocused_ + JS onFocus 槽
+    }
+    if (event.type == DispatchEvent::Type::FocusLost) {
+        focused_ = false;
+        revealPending_ = false;
+        markAllDirty();    // 清焦点行高亮
+        return ScrollView::onEvent(event);
+    }
+    if (event.type == DispatchEvent::Type::KeyAction && isEnabled() && focused_) {
+        if (handleKeyAction(static_cast<int>(event.keyCode))) return true;
+    }
     if (event.type == DispatchEvent::Type::HoverMove) {
         TreeRowView *row = nullptr;
         for (auto &c : children) {    // 行级 HoverMove 先于冒泡置位，扫描唯一悬停行
@@ -508,7 +697,7 @@ std::string TreeMenu::getProperty(const char *name) const {
         for (auto &root : nodes_) dfs(root);
         return joined;
     }
-    return View::getProperty(name);
+    return ScrollView::getProperty(name);    // 继承滚动属性（scrollX/scrollY/direction）
 }
 
 /// @brief 按 key（或 title）集合覆盖勾选：命中的级联置 true，其余清空，再推导半选态
@@ -552,5 +741,5 @@ bool TreeMenu::setPropertyTyped(const char *name, const TypedProp &value) {
             return true;                                 // 键失配 = 已按语义就近处理（不落入通用回退链）
         }
     }
-    return View::setPropertyTyped(name, value);
+    return ScrollView::setPropertyTyped(name, value);    // 继承滚动属性写入（scrollX/scrollY/direction）
 }

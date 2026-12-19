@@ -66,6 +66,8 @@ public:
 
     /** H6：ESC 显式查询——菜单注册为图层（展开态）才消费 ESC */
     bool acceptsEscape() const override { return registered_; }
+    /** H7：Tab 导航前先关闭菜单（ESC 同路），归还触发器焦点后继续焦序 */
+    bool dismissOnTab() const override { return registered_; }
 
     /** @brief 展开菜单：定位到触发区正下方并注册进 LayerStack */
     void open() {
@@ -254,6 +256,25 @@ Dropdown::Dropdown(ViewProps vp, DropdownProps dp) : View(std::move(vp)), dp_(st
     lastParsedIndex_ = dp_.selectedIndex;
 }
 
+Dropdown::~Dropdown() {
+    releaseFocusFrame();    // 打开态节点被条件移除/reconcile 销毁：归还弹层焦点栈
+}
+
+void Dropdown::beginFocusFrame() {
+    if (focusPushed_) return;
+    if (FocusManager *fm = focusManagerOf(this)) {
+        fm->pushFocus();    // 保存打开前焦点（可空帧占位，关闭时配对弹栈）
+        focusPushed_ = true;
+        if (fm->focused() != this) fm->applyFocus(this);    // 触发器即弹层焦点锚点
+    }
+}
+
+void Dropdown::releaseFocusFrame() {
+    if (!focusPushed_) return;
+    focusPushed_ = false;
+    if (FocusManager *fm = focusManagerOf(this)) fm->popFocus();
+}
+
 void Dropdown::applyDropdownProps(DropdownProps dp) {
     if (dp.selectedIndex >= static_cast<int>(dp.items.size()))
         dp.selectedIndex = dp.items.empty() ? -1 : static_cast<int>(dp.items.size()) - 1;
@@ -380,9 +401,17 @@ void Dropdown::setOpen(bool open) {
         // menuLayer_ 静态类型为 View*（模块接口不暴露 MenuView），本 TU 内保证
         // 其动态类型恒为 MenuView → static_cast 下转型安全。
         static_cast<MenuView *>(menuLayer_)->open();
+        beginFocusFrame();    // 打开：压焦点栈并聚焦触发器（关闭路径归还）
     } else {
         if (menuLayer_) static_cast<MenuView *>(menuLayer_)->close();
+        releaseFocusFrame();    // 关闭：弹出归还帧（ESC/Tab/选中/点外部同路）
     }
+}
+
+bool Dropdown::keyboardActivate() {
+    if (open_) return true;    // 已展开：Enter/Space 不重复打开（菜单选择走指针/后续键位）
+    setOpen(true);
+    return true;
 }
 
 void Dropdown::selectItem(int index) {

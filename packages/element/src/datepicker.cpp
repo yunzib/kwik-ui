@@ -142,6 +142,8 @@ public:
 
     /** H6：ESC 显式查询——面板注册为图层（展开态）才消费 ESC */
     bool acceptsEscape() const override { return registered_; }
+    /** H7：Tab 导航前先关闭面板（cancel 语义同 ESC），归还触发器焦点后继续焦序 */
+    bool dismissOnTab() const override { return registered_; }
 
     /** @brief 展开：定位到触发区正下方并注册进 LayerStack */
     void open() {
@@ -764,6 +766,25 @@ void DateTimePicker::navigateMonth(int delta) {
     viewYear_ = y;
 }
 
+DateTimePicker::~DateTimePicker() {
+    releaseFocusFrame();    // 打开态节点被条件移除/reconcile 销毁：归还弹层焦点栈
+}
+
+void DateTimePicker::beginFocusFrame() {
+    if (focusPushed_) return;
+    if (FocusManager *fm = focusManagerOf(this)) {
+        fm->pushFocus();    // 保存打开前焦点（空帧占位保持作用域配对）
+        focusPushed_ = true;
+        if (fm->focused() != this) fm->applyFocus(this);    // 触发器即面板焦点锚点
+    }
+}
+
+void DateTimePicker::releaseFocusFrame() {
+    if (!focusPushed_) return;
+    focusPushed_ = false;
+    if (FocusManager *fm = focusManagerOf(this)) fm->popFocus();
+}
+
 void DateTimePicker::setOpen(bool open) {
     if (open_ == open) return;
     open_ = open;
@@ -790,9 +811,17 @@ void DateTimePicker::setOpen(bool open) {
             addChild(std::move(p));    // parent 链供脏冒泡到 base 根
         }
         static_cast<CalendarView *>(panelLayer_)->open();
+        beginFocusFrame();    // 打开：压焦点栈并聚焦触发器
     } else {
         if (panelLayer_) static_cast<CalendarView *>(panelLayer_)->close();
+        releaseFocusFrame();    // 关闭：ESC/确认/取消/外部点/Tab 同路弹栈归还
     }
+}
+
+bool DateTimePicker::keyboardActivate() {
+    if (open_) return true;    // 已展开不重复切换（面板内操作走指针/后续键位）
+    setOpen(true);
+    return true;
 }
 
 void DateTimePicker::pickDate(int year, int month, int day) {

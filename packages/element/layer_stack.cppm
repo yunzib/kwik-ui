@@ -80,6 +80,32 @@ public:
         return nullptr;
     }
 
+    /** H7 Tab 导航前瞬态浮层查询：顶→底；遇模态焦点陷阱层即停（Tab 不关闭
+     *  模态层，仅在其内部循环），返回最顶层 dismissOnTab 消费者（Dropdown
+     *  菜单 / DateTimePicker 面板） */
+    EventTarget *findTabDismissConsumer() override {
+        for (auto it = layers_.rbegin(); it != layers_.rend(); ++it) {
+            if ((*it)->trapsFocus()) return nullptr;    // 顶层模态弹层：Tab 不关闭
+            if (auto *t = (*it)->findTabDismissConsumer()) return t;
+        }
+        return nullptr;
+    }
+
+    /** H7 Tab 焦序：顶层存在模态焦点陷阱（LayerView modal）时只收集该层
+     *  可聚焦节点（焦点锁在弹层内）；否则 base 顺 z 序 + 各活跃图层底→顶。
+     *  base 子树中的 borrowed 图层节点被 View::collectFocusables 跳过，
+     *  此入口统一经 layers_ 接管，避免重复入序。 */
+    void collectFocusables(std::vector<EventTarget *> &out) override {
+        for (auto it = layers_.rbegin(); it != layers_.rend(); ++it) {
+            if ((*it)->trapsFocus()) {
+                (*it)->collectFocusables(out);
+                return;
+            }
+        }
+        if (base_) base_->collectFocusables(out);
+        for (auto *layer : layers_) layer->collectFocusables(out);
+    }
+
 private:
     View *base_ = nullptr;                // base 视图树根（非拥有；实为 RootView*，按 View 接口使用）
     std::vector<View *> layers_;          // 有序图层（底→顶，borrowed 非拥有）
@@ -89,4 +115,11 @@ private:
  *  组件在树内（parent 链有效）时使用；根未接线返回 nullptr（防御） */
 export inline LayerStack *layersOf(const View *v) {
     return static_cast<LayerStack *>(v->treeService(View::kSvcLayerStack));
+}
+
+/** @brief 取组件所在树的焦点管理器（经 kSvcEventRouter 槽；根未接线返回 nullptr）
+ *  弹层组件打开时 pushFocus / 关闭时 popFocus 的共用通路 */
+export inline FocusManager *focusManagerOf(const View *v) {
+    auto *router = static_cast<EventRouter *>(v->treeService(View::kSvcEventRouter));
+    return router ? &router->focusManager() : nullptr;
 }

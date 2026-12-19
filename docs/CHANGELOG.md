@@ -1,5 +1,16 @@
 # 更新日志
 
+# 0.6.24 — 2026-12-19
+
+### 新增（焦点栈 / 弹层归还 / 树键盘导航）
+- **FocusManager 焦点栈**：新增 `pushFocus` / `popFocus` / `focusStackDepth` / `clearFocusStack`。弹层打开时压入当前焦点快照（无焦点压空帧保持作用域配对），关闭时 LIFO 弹栈并通过 `applyFocus` 归还（完整 FocusLost/FocusGained 与焦点变化钩子）；归还目标已销毁或 disabled 时清空当前焦点而不回填悬空指针；根切换与整树 `reset` 清栈，树重建软复位保留栈。
+- **弹层归还**：Dropdown / DateTimePicker 打开时压栈并锚定触发器，ESC / Tab / 选中 / 外部点击 / 关闭属性 / 节点销毁统一弹栈归还；触发器进入 Tab 焦序并支持聚焦态 Enter/Space 打开（`keyboardActivate`）。激活的模态 LayerView（Dialog 语义）作为焦点陷阱：打开时压栈并聚焦层内首个可聚焦控件（无可聚焦项则清空焦点），Tab/Shift+Tab 只在层内循环；ESC / maskClosable / `active=false` / 模态属性翻转 / 节点销毁统一弹栈归还；修复延迟注销窗口内重新激活跳过布局与焦点同步的问题。
+- **Esc/Tab 契约统一**：LayerStack 作为事件根实现 `collectFocusables`（顶层模态陷阱只收集层内焦序，否则 base + 活跃图层）与 `findTabDismissConsumer`（顶→底寻找瞬态弹层，遇模态陷阱即停）；Tab 命中 Dropdown 菜单 / DateTimePicker 面板时先按 ESC 同路关闭并归还焦点，再继续焦序前/后移。
+- **TreeMenu 键盘导航**：TreeMenu 进入 Tab 焦序；聚焦后高亮活动行（行内 2px `#4285F4` 描边，基类不再叠整树外框）并自动 reveal（超视口滚动定位；扩展/折叠新增行在布局帧后定位）；`↑/↓` 行间移动、`←` 折叠/回父、`→` 展开/进首子、`Home/End` 首末行、`Enter` 同点击行区（非叶开合 + `onTreeExpand`/`onTreeSelect`）、`Space` 切换级联勾选；点击行同步活动行；失焦保留活动行记忆；`getProp/setProp` 补全继承 ScrollView 的 `scrollX/scrollY/direction`。
+
+### 修复
+- `scripts/kwik_sync17.py` 在 Windows GBK 控制台输出含替换字符时同步完成后打印崩溃：输出流统一 UTF-8 降级替换。
+
 # 0.6.23 — 2026-12-19
 
 ### 工程与交付（交付基座）

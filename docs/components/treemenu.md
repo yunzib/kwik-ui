@@ -50,6 +50,15 @@ docsite: treemenu（三节：级联多选树 / 事件面通报 onTreeExpand·onT
 - 勾选框热区：Tap = 级联勾选并通报 onChange（父→全子树，子→反推父全选/半选）
 - 行其余区域 / 展开箭头：Tap = 展开/折叠（叶节点无效果）+ onTreeExpand/onTreeSelect 通报
 - 行悬停高亮；滚动 / 滚动条 / 滚轮沿用 ScrollView
+- **键盘导航**：TreeMenu 可聚焦（进入 Tab 焦序）；聚焦后高亮活动行（checkboxColor
+  低透明底 + 行内 2px `#4285F4` 描边）并自动滚动 reveal。键位：
+  - `↑` / `↓`：上一/下一可见行（首尾夹紧）
+  - `→`：折叠的非叶展开；已展开则进入首个子节点（叶节点无操作）
+  - `←`：展开的非叶折叠；否则回到父节点（根节点无操作）
+  - `Home` / `End`：首个/末个可见行
+  - `Enter`：同指针点击行区——非叶展开/折叠（`onTreeExpand`）+ 行选择（`onTreeSelect`）
+  - `Space`：显示勾选框时切换当前节点级联勾选（同勾选框热区，`onChange`，不发 `onTreeSelect`）
+  - 点击行同步活动行；失焦清焦点高亮但保留活动行记忆，重新聚焦时校验可见性
 - 节点 `icon` 为 Unicode 字形（如 ▣/▪/★），需内置字体覆盖；emoji 可能缺字
 - 注意：TreeMenu 不接受 JS children（数据走 `nodes`）
 
@@ -72,6 +81,8 @@ docsite: treemenu（三节：级联多选树 / 事件面通报 onTreeExpand·onT
 - `getProp("checked")` → 逗号连接的勾选 key 列表；`setProp("checked","a,b")` 覆盖勾选集合
 - `getProp("expanded")` → 非叶节点全量 map `"a:1,b:0"`（与受控键格式同形，读/写对偶）；
   `setProp("expanded","a:1,b:0")` 逐键覆盖（未列出/未命中键保持运行时态）
+- 继承 ScrollView 属性读写：`scrollX` / `scrollY` / `direction`（`direction` 构造期
+  强制 `vertical`）
 
 ## 示例
 

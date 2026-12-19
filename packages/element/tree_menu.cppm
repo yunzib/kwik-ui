@@ -55,18 +55,45 @@ public:
     /// @brief 单行点击通报（行区命中；勾选框热区不发——勾选走 onChange 通报族）
     void fireRowTap(const TreeNodeData &n);
 
+    // ── 键盘导航（H7：上下/左右/Home/End/Enter/Space + 焦点行 reveal）──
+    /// @brief 当前键盘活动节点（无则 nullptr；树失焦后保留记忆，重新聚焦校验可见性）
+    const TreeNodeData *activeNode() const { return activeNode_; }
+    /// @brief 树当前是否持有键盘焦点（行焦点高亮判据）
+    bool hasActiveFocus() const { return focused_; }
+    /// @brief 设置活动节点（点击行/方向键共用入口：刷新行高亮并按需 reveal）
+    void setActiveNode(TreeNodeData *n);
+    /// @brief 节点是否为当前焦点行（TreeRowView 绘制焦点高亮查询）
+    bool isNodeFocused(const TreeNodeData *n) const { return focused_ && activeNode_ == n; }
+
 protected:
     /// @brief 悬停行集中仲裁（HoverMove 冒泡至此；悬停行变化 → ③态整区重绘，清缓存灰底残留）
+    /// + 焦点事件/键盘导航（H7）
     bool onEvent(const DispatchEvent &event) override;
+    /// @brief 布局后处理挂起的活动行 reveal（扩展/折叠新增行 frame 更新后再滚动定位）
+    void onLayout() override;
+    /// 焦点环由焦点行自绘（TreeRowView 行内 2px #4285F4 描边），基类不再画整树外框
+    bool drawsOwnFocusIndicator() const override { return true; }
 
 private:
     View *hoveredRow_ = nullptr;    // 当前悬停行（③态触发用）
+    std::vector<View *> visibleRows_;    // 可见行（DFS 顺序，元素均为 TreeRowView*；重建时更新）
+    bool focused_ = false;               // 键盘焦点态（FocusGained/Lost 维护）
+    TreeNodeData *activeNode_ = nullptr; // 活动节点（行焦点高亮与方向键锚点；指针归 nodes_ 所有）
+    bool revealPending_ = false;         // 等下一次 onLayout 后 reveal 活动行
 
     void rebuildRows();                                            // DFS 扁平化可见节点 → 重建行子节点
     void fireChange();                                             // 收集勾选 key 触发 onChange
     bool applyCheckedSet(const std::vector<std::string> &want);    // 覆盖勾选集合（含级联推导）
     static void setCheckedRecursive(TreeNodeData &n, bool val);    // 子树级联设置
     static bool recomputeCascade(TreeNodeData &n);                 // 自底向上重算半选态
+
+    // ── 键盘导航助手（H7）──
+    int rowIndexOf(const TreeNodeData *n) const;    // 节点在 visibleRows_ 的序号（-1=不可见/空）
+    int activeRowIndex() const;                     // 活动行序号（-1=无活动行）
+    TreeNodeData *parentOf(TreeNodeData *n);        // 查找父节点（根返回 nullptr）
+    void normalizeActiveRow();                      // 活动节点不可见时回落到最近可见祖先/首行
+    void revealActiveRowNow();                      // 立即 ensureVisible（frame 已布局时）
+    bool handleKeyAction(int key);                  // 方向键/Home/End/Enter/Space 处理（返回是否消费）
 
     // ── 事件面 + 受控键 + 同构重喂助手（通报不改 onChange/fireChange 语义）──
     static std::string nodeKeyOf(const TreeNodeData &n);           // key 缺省回退 title（onChange/getProp 同口径）
