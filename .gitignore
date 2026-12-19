@@ -45,4 +45,5 @@ examples/external-harmony/hap/oh_modules/
 examples/external-harmony/hap/entry/oh_modules/
 rk3566.env
 .rk_*.sh
+test_screenshot
 

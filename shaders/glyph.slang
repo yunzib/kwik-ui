@@ -41,6 +41,12 @@ VertOutput vertexMain(float2 inPosition : ATTR0) {
     float2 local = pc.pos + inPosition * pc.size;
     float2 world = float2(pc.m00 * local.x + pc.m01 * local.y + pc.m02,
                           pc.m10 * local.x + pc.m11 * local.y + pc.m12);
+    // 物理像素对齐：字形按整像素栅格化（无 subpixel 偏移），若 quad 左上角落在
+    // 小数像素（如布局 y=164.5 导致 top=165.5），NEAREST 采样坐标会落到纹素边界，
+    // 舍入平局导致笔画错位/撕裂。将字形原点吸附到整数物理像素，保留 quad 尺寸。
+    float2 glyphOrigin = float2(pc.m00 * pc.pos.x + pc.m01 * pc.pos.y + pc.m02,
+                                pc.m10 * pc.pos.x + pc.m11 * pc.pos.y + pc.m12);
+    world += floor(glyphOrigin + 0.5) - glyphOrigin;
     float2 ndc = world / pc.viewportSize * 2.0 - 1.0;   // 与 rect/image 同口径：world 直映射
     o.position = float4(ndc, 0.0, 1.0);
     o.fragUV = float2(lerp(pc.uvRect.x, pc.uvRect.z, inPosition.x),
