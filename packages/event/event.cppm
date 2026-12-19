@@ -208,6 +208,10 @@ export struct DispatchEvent {
     int resizeHeight = 0;
     std::uint8_t windowState = 0;    // 0=普通 1=最大化 2=最小化（WindowStateChanged 载荷）
 
+    // 焦点可见性（FocusGained）：true=键盘/程序化聚焦（显示统一焦点环）；
+    // false=指针点击聚焦（focus-visible 口径：不显示焦点环）
+    bool focusVisible = true;
+
     // ── 传播控制 (JS 侧可修改) ──
     mutable bool propagationStopped = false;
     mutable bool defaultPrevented = false;

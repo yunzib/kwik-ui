@@ -783,6 +783,9 @@ protected:
     /** @brief 是否自绘键盘焦点指示（编辑器族 true：已有聚焦边框，基类不叠加） */
     virtual bool drawsOwnFocusIndicator() const { return false; }
 
+    /** @brief 统一焦点环圆角半径（默认跟随 props.borderRadius；胶囊型控件覆写） */
+    virtual float focusRingRadius() const;
+
 private:
     /** @brief onDraw 开头的清单编码（三明治 + 虚 onDraw 全捕获 + 内联发布），见 view.cpp */
     void encodeList(Graphics &graphics);

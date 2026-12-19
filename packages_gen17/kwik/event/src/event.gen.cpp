@@ -766,6 +766,7 @@ void FocusManager::process(std::vector<DispatchEvent> &events) {
                 DispatchEvent focusEvt;
                 focusEvt.type = DispatchEvent::Type::FocusGained;
                 focusEvt.presetTarget = focusTarget;
+                focusEvt.focusVisible = false;    // 指针点击聚焦不显焦点环（focus-visible）
                 pending.push_back(focusEvt);
             } else {
                 focused_ = nullptr;

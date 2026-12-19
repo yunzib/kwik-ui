@@ -4755,6 +4755,64 @@ static void test_keyboard_focus_loop() {
     CHECK(hasRing());
     fm.applyBlur();
     CHECK(!hasRing());
+
+    // ⑦ focus-visible：指针点击聚焦不显焦点环；键盘/程序化聚焦显示胶囊环
+    Switch visSwitch(ViewProps{}, SwitchProps{});
+    visSwitch.props.width = 48.0f;
+    visSwitch.props.height = 24.0f;
+    visSwitch.layout(Rect{0, 0, 48, 24});
+    auto ringRadiusOf = [&]() -> float {
+        visSwitch.markAllDirty();
+        g.beginFrame();
+        visSwitch.draw(g);
+        g.endFrame();
+        auto pub = visSwitch.publishedList();
+        if (!pub) return -1.0f;
+        for (const auto &cmd : pub->commands()) {
+            if (auto *sr = std::get_if<StrokeRoundedRectCmd>(&cmd)) {
+                if (sr->color.r == 66 && sr->color.g == 133 && sr->color.b == 244 && sr->strokeWidth == 2.0f)
+                    return sr->radius;
+            }
+        }
+        return -1.0f;
+    };
+    EventTarget *visTarget = &visSwitch;
+    DispatchEvent ptrFocus;
+    ptrFocus.type = DispatchEvent::Type::FocusGained;
+    ptrFocus.focusVisible = false;
+    visTarget->onEvent(ptrFocus);
+    CHECK(ringRadiusOf() < 0.0f);    // 指针聚焦：无焦点环
+
+    FocusManager fmv;
+    fmv.applyFocus(&visSwitch);      // 程序化/Tab 聚焦：显示
+    float ringR = ringRadiusOf();
+    CHECK(ringR > 10.0f);            // 胶囊圆角（默认矩形里=0；48×24 内缩环半径=11）
+
+    DispatchEvent ptrDown;
+    ptrDown.type = DispatchEvent::Type::PointerDown;
+    ptrDown.globalX = 10.0f;
+    ptrDown.globalY = 10.0f;
+    visTarget->onEvent(ptrDown);     // 已聚焦后指针按下也清环
+    CHECK(ringRadiusOf() < 0.0f);
+
+    // ⑧ FocusManager 指针命中路径：FocusGained 标记 focusVisible=false
+    View fpRoot;
+    fpRoot.addChild(std::make_unique<Switch>(ViewProps{}, SwitchProps{}));
+    fpRoot.layout(Rect{0, 0, 200, 60});
+    FocusManager fpm;
+    fpm.setRootTarget(&fpRoot);
+    std::vector<DispatchEvent> fevs(1);
+    fevs[0].type = DispatchEvent::Type::PointerDown;
+    fevs[0].globalX = 10.0f;
+    fevs[0].globalY = 10.0f;
+    fpm.process(fevs);
+    DispatchEvent *focusEvt = nullptr;
+    for (auto &e : fevs)
+        if (e.type == DispatchEvent::Type::FocusGained) focusEvt = &e;
+    CHECK(focusEvt != nullptr);
+    CHECK(fevs.size() == 2);
+    CHECK(focusEvt && !focusEvt->focusVisible);
+    CHECK(fpm.focused() == fpRoot.children[0].get());
 }
 
 // ============================================================================

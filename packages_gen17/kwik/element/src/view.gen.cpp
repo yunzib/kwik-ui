@@ -566,7 +566,12 @@ void View::drawFocusIndicator(Graphics &graphics) {
     if (frame.width < 4.0f || frame.height < 4.0f) return;
     const Color kRing{66, 133, 244, 255};
     Rect ring{frame.x + 1.0f, frame.y + 1.0f, frame.width - 2.0f, frame.height - 2.0f};
-    graphics.drawRoundedRectStroke(ring, std::max(0.0f, props.borderRadius - 1.0f), kRing, 2.0f);
+    graphics.drawRoundedRectStroke(ring, focusRingRadius(), kRing, 2.0f);
+}
+
+// 默认跟随控件自身圆角；胶囊型控件（Switch）覆写为贴轨道的胶囊半径
+float View::focusRingRadius() const {
+    return std::max(0.0f, props.borderRadius - 1.0f);
 }
 
 // ============================================================================
@@ -975,9 +980,11 @@ bool View::onEvent(const DispatchEvent &event) {
     // 本节点 publishedTraits()（FocusManager 会话快照同源；非编辑器回退
     // Text）——观察面批次，onFocus/onBlur 从无参升级为受控载荷
     if (event.type == DispatchEvent::Type::FocusGained) {
-        if (!keyboardFocused_) {
-            keyboardFocused_ = true;
-            markDirty();    // 焦点环出现：本节点重编
+        // focus-visible：只有键盘/程序化聚焦显示统一焦点环；指针点击聚焦
+        // 仅更新焦点状态与 onFocus 槽，不画环（避免点 Switch 出矩形框）
+        if (keyboardFocused_ != event.focusVisible) {
+            keyboardFocused_ = event.focusVisible;
+            markDirty();    // 焦点环出现/消失：本节点重编
         }
         if (handlers.onFocus) { handlers.onFocus(focusArgsOf(*this)); return true; }
         return false;
@@ -1006,6 +1013,13 @@ bool View::onEvent(const DispatchEvent &event) {
         wa.deltaMode = static_cast<std::uint8_t>(event.deltaMode);
         wa.inertia = event.scrollInertia;
         return handlers.onWheel(wa);
+    }
+
+    // 指针按下：即使目标已处于键盘焦点（无 FocusGained 重发），也按
+    // focus-visible 口径清掉焦点环，避免先键盘聚焦再鼠标点击残留边框
+    if (event.type == DispatchEvent::Type::PointerDown && keyboardFocused_) {
+        keyboardFocused_ = false;
+        markDirty();
     }
 
     // 指针/手势事件: 事件 global 是滚动视口域、frame 是未滚动域——各滚动

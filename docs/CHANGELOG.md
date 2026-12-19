@@ -1,5 +1,16 @@
 # 更新日志
 
+# 0.6.29 — 2026-12-19
+
+### 修复
+- **鼠标点击 Switch 出现矩形焦点框**：统一焦点环改为 focus-visible 语义——
+  `DispatchEvent::focusVisible` 区分聚焦来源（`FocusManager::process` 指针命中派生
+  的 `FocusGained` 标记 false，键盘 Tab/程序化 `applyFocus` 保持 true）；`View` 仅
+  在 `focusVisible` 时绘制焦点环，且已聚焦控件被指针按下时立即清环。
+- **Switch 键盘焦点环形状**：新增 `View::focusRingRadius()` 虚钩子，Switch 覆写为
+  胶囊半径（原来沿用 `borderRadius=0` 会画成矩形框）；键盘聚焦显示胶囊环，鼠标点击
+  不再出现任何焦点框。更新焦点环文档并补指针聚焦/胶囊环行为锁。
+
 # 0.6.28 — 2026-12-19
 
 ### 修复

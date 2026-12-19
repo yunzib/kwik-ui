@@ -148,6 +148,11 @@ bool Switch::onEvent(const DispatchEvent &event) {
 /// 键盘激活（Enter/Space）：与点击同语义
 bool Switch::keyboardActivate() { return toggle(); }
 
+/// 统一焦点环贴胶囊轨道外缘（默认 borderRadius=0 会画成矩形框）
+float Switch::focusRingRadius() const {
+    return std::max(0.0f, std::min(frame.width - 2.0f, frame.height - 2.0f) * 0.5f);
+}
+
 // ============================================================================
 // getProperty — getProp("switchId", "checked") 支持
 // ============================================================================

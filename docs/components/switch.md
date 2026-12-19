@@ -30,7 +30,8 @@ Switch 自身不渲染文字标签：需要标签文字时，由外部
 
 ## 状态管理与回调
 
-- 点击切换 checked；Tap 被消费不冒泡；不响应拖拽/键盘
+- 点击切换 checked；Tap 被消费不冒泡；不响应拖拽；Tab 聚焦后 Enter/Space 也可翻转
+  （键盘聚焦显示胶囊焦点环，鼠标点击不显示焦点框）
 - **ref 双向绑定**：`checked: ref(state, key)`——点击即时写回 State（增量更新）
 - 状态变更回调 `onChange`，事件形状 `e={checked: bool}`（与绑定可单独/并用）
 - **命令式读写**：`getProp(id, 'checked')` → 原生布尔 `true/false`（bool

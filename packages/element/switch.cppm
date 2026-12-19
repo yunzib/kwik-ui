@@ -78,6 +78,8 @@ protected:
     bool onEvent(const DispatchEvent &event) override;
     /// 键盘激活（Enter/Space）：翻转开关 + 绑定回写 + onChange
     bool keyboardActivate() override;
+    /// 焦点环贴胶囊轨道（Switch 默认 borderRadius=0，基类会画成矩形框）
+    float focusRingRadius() const override;
 
 private:
     bool toggle();    ///< 开关翻转（Tap 与键盘激活共用）
