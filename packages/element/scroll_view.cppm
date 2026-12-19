@@ -69,7 +69,8 @@ public:
     bool scrollable() const override { return true; }
 
     /// @brief 滚轮/触摸滚动入口（返回是否完整消费——到边界由祖先链继续）
-    bool applyScroll(float dx, float dy) override;
+    /// mode: Pixel=逻辑像素直滚 / Line=行格×scrollStep / Page=视口页
+    bool applyScroll(float dx, float dy, ScrollDeltaMode mode = ScrollDeltaMode::Line) override;
 
     /// @brief 拖拽交递入口：内层越界剩余量交给本容器（只吃界内可走段）
     Point dragScrollBy(float dx, float dy) override;
@@ -175,7 +176,8 @@ private:
     /// @brief 约束滚动偏移不过界
     void clampScroll();
     /// @brief 滚动位置通报（onScroll 每次变化、onReachEnd 进入阈值一次）
-    void notifyScroll();
+    /// @param inertia 本帧变化是否来自惯性 fling/回弹物理
+    void notifyScroll(bool inertia = false);
     /// @brief 是否已进入末尾阈值（无溢出内容恒 false）
     bool atScrollEnd() const;
     /// @brief 依据 contentSize_/viewport 计算滑块矩形（最小 24px）
@@ -183,7 +185,8 @@ private:
     /// @brief 设置偏移 + clamp + markDirty（统一入口）
     void setScroll(float x, float y);
     /// @brief 设置偏移（不夹紧）+ markDirty——拖拽橡皮筋/物理回弹写回通路
-    void setScrollRaw(float x, float y);
+    /// @param inertia 物理动画帧标记（onScroll.inertia 同源）
+    void setScrollRaw(float x, float y, bool inertia = false);
     /// @brief 内容拖拽释放收尾：越界→spring 回弹；速度达阈值→fling 惯性（逐轴）
     void endContentDrag();
 };

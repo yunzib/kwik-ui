@@ -77,8 +77,8 @@ public:
      *
      * PointerDown 落锚不消费（Tap/onClick/聚焦链不受影响）；PanMove
      * 扩展并消费（presetTarget 直投，消费即止 → 祖先拖动滚动抑制）；
-     * 连续 Tap 双击选词（事件层 DoubleTap 为预留类型无生成点，组件内
-     * 间隔/位移自检）；KeyAction Ctrl+C/A；FocusLost 清选区。
+     * 连续 Tap 双击选词（事件层已产 DoubleTap/JS onDoubleTap；组件内
+     * 保留间隔/位移自检同步吞第二击并选词）；KeyAction Ctrl+C/A；FocusLost 清选区。
      */
     bool onEvent(const DispatchEvent &event) override;
 

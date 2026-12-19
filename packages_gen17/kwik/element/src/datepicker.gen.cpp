@@ -267,18 +267,22 @@ protected:
         case DispatchEvent::Type::Scroll: {
             if (mode == PickerMode::Date) return false;    // 日历区不响应滚轮
             auto wg = wheelGeom();
-            float factor = -dp.wheelItemHeight;    // 一格一步，方向对齐 ListLayout
+            // deltaMode 归一：Line=一格一步（wheelItemHeight）/ Pixel=像素直滚 /
+            // Page=滚轮区一页高（wg.regionH）；方向对齐 ListLayout
+            float delta = event.scrollY * -dp.wheelItemHeight;
+            if (event.deltaMode == ScrollDeltaMode::Pixel) delta = -event.scrollY;
+            else if (event.deltaMode == ScrollDeltaMode::Page) delta = -event.scrollY * wg.regionH;
             Rect hr{frame.x + wg.startX, frame.y + wg.top, wg.colW, wg.regionH};
             Rect mr{frame.x + wg.startX + wg.colW + kWheelSepW, frame.y + wg.top, wg.colW, wg.regionH};
             if (hr.contains({event.globalX, event.globalY})) {
-                hourScroll_ = clampScroll(hourScroll_ + event.scrollY * factor, 24);
+                hourScroll_ = clampScroll(hourScroll_ + delta, 24);
                 owner_.pickTime(centerFromScroll(hourScroll_, dp.wheelItemHeight),
                                 centerFromScroll(minuteScroll_, dp.wheelItemHeight));
                 markDirty();
                 return true;
             }
             if (mr.contains({event.globalX, event.globalY})) {
-                minuteScroll_ = clampScroll(minuteScroll_ + event.scrollY * factor, 60);
+                minuteScroll_ = clampScroll(minuteScroll_ + delta, 60);
                 owner_.pickTime(centerFromScroll(hourScroll_, dp.wheelItemHeight),
                                 centerFromScroll(minuteScroll_, dp.wheelItemHeight));
                 markDirty();

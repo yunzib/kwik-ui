@@ -39,11 +39,12 @@ ScrollView({
 载荷（逻辑像素）：
 
 ```js
-{ x, y, contentWidth, contentHeight, viewportWidth, viewportHeight }
+{ x, y, contentWidth, contentHeight, viewportWidth, viewportHeight, inertia }
 ```
 
 - `x`/`y` 当前滚动偏移；`content*` 内容总尺寸；`viewport*` 可视区尺寸
   （已扣 padding 与滚动条条带），`contentHeight - viewportHeight` 即可滚范围。
+- `inertia=true` 表示本帧偏移变化来自惯性 fling / 回弹物理；拖拽/滚轮/命令式为 false。
 - 拖拽、惯性、滚轮、滚动条、`setProp("scrollY")`/`ensureVisible` 均通报；
   布局期 clamp（内容缩短）不通报，只重新武装触底判定。
 - 内容不足以滚动时不触发 `onReachEnd`；LazyList 同载荷、同语义。
@@ -61,6 +62,11 @@ ScrollView({
 - 拖拽：抓取偏移 1:1 跟随（抓滑块任意位置不跳）；指针移出条带即冻结，回到条带内继续
 - 点轨道：滑块居中跳到指针处并进入拖拽
 - 滚轮：win32 无水平滚轮，`horizontal` 方向滚轮回退用垂直 delta（`dx != 0 ? dx : dy`）
+- 滚轮增量归一：`deltaMode` 0=Pixel（直滚像素）/ 1=Line（×`scrollStep`，平台滚轮默认）/
+  2=Page（×视口页）；Win32 `WM_MOUSEHWHEEL` 右倾取负与 Wayland 同号；Wayland 同一
+  `wl_pointer.frame` 的 `axis`/`axis_discrete` 聚合为一条 Scroll（离散优先）。
+- `onWheel`（通用 View 槽）可观察/消费滚轮：`e={x,y,gx,gy,deltaX,deltaY,deltaMode,inertia}`；
+  返回 true 阻断滚动链，false/undefined 继续由本 ScrollView 滚动。
 
 ## 属性读写与示例
 

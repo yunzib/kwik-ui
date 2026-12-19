@@ -436,8 +436,8 @@ bool TextArea::onEvent(const DispatchEvent &event) {
             handlers.onClick(PointerArgs{event.globalX + comp.x - frame.x, event.globalY + comp.y - frame.y,
                                          event.globalX, event.globalY});
         }
-        // 双击选词（连续 Tap 间隔 <400ms 且位移 <6px，事件层 DoubleTap 为
-        // 预留类型无生成点，组件内自检同 Text/Input/TextView）
+        // 双击选词（连续 Tap 间隔 <400ms 且位移 <6px，事件层已产 DoubleTap/
+        // JS onDoubleTap；组件保留内联判同步吞第二击并选词，同 Text/Input/TextView）
         {
             std::size_t off = tapCursorByte(event);
             bool dbl = lastTapMs_ != 0 && (event.timestamp - lastTapMs_ < 400)

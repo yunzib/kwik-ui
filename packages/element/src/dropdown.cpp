@@ -149,11 +149,12 @@ protected:
             float totalH = (float)dp.items.size() * dp.itemHeight;
             float visibleH = (float)dp.maxVisibleItems * dp.itemHeight;
             float maxScroll = std::max(0.0f, totalH - visibleH);
-            // 滚轮 delta（win32: WHEEL_DELTA/120，每格=1.0）。裸加仅 1px/格 → 过慢。
-            // 乘 itemHeight 使一格滚动一项，对齐 ListLayout::kFactor(-30) 体感；
-            // 负号修正方向：滚轮向上 → 列表向上（原生菜单 / ListLayout 语义）。
-            const float kFactor = -dp.itemHeight;
-            scrollOffset_ = std::clamp(scrollOffset_ + event.scrollY * kFactor, 0.0f, maxScroll);
+            // 滚轮 delta 按 deltaMode 归一（Line=一格一项×itemHeight / Pixel=像素直滚 /
+            // Page=可视页高）；负号修正方向：滚轮向上 → 列表向上（原生菜单语义）。
+            float delta = event.scrollY * -dp.itemHeight;
+            if (event.deltaMode == ScrollDeltaMode::Pixel) delta = -event.scrollY;
+            else if (event.deltaMode == ScrollDeltaMode::Page) delta = -event.scrollY * visibleH;
+            scrollOffset_ = std::clamp(scrollOffset_ + delta, 0.0f, maxScroll);
             markDirty();
             return true;
         }

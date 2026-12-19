@@ -857,6 +857,19 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
     // 判空与全表同口径：拆卸序下窗口可能后亡（Application 已摘回调），
     // DestroyWindow 焦点 shift 仍会同步打进 WM_ACTIVATE——空函数直呼即崩
     case WM_ACTIVATE: {
+        // 失活时若仍持左键捕获：先合成 PointerCancel 收尾拖拽/选区态并释放捕获，
+        // 再发 WindowFocusOut（否则拖拽态悬挂到下次按下）
+        if (LOWORD(wParam) == WA_INACTIVE && captured_) {
+            captured_ = false;
+            RawEvent cancel;
+            cancel.device = RawEvent::Device::Mouse;
+            cancel.action = RawEvent::Action::Cancel;
+            cancel.pointerId = 0;
+            cancel.button = 1;
+            cancel.timestamp = GetTickCount64();
+            if (rawCallback_) rawCallback_(cancel);
+            ReleaseCapture();
+        }
         RawEvent raw;
         raw.device = RawEvent::Device::Window;
         raw.action = (LOWORD(wParam) == WA_INACTIVE) ? RawEvent::Action::WindowFocusOut
@@ -864,6 +877,21 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
         raw.timestamp = GetTickCount64();
         if (rawCallback_) rawCallback_(raw);
     }
+        return 0;
+
+    // 模态循环（菜单/对话框/移动缩放）开始前系统发 WM_CANCELMODE：捕获被取消
+    // 同样合成 PointerCancel（先清 captured_ 防后继 WM_CAPTURECHANGED 重复发）
+    case WM_CANCELMODE:
+        if (captured_) {
+            captured_ = false;
+            RawEvent cancel;
+            cancel.device = RawEvent::Device::Mouse;
+            cancel.action = RawEvent::Action::Cancel;
+            cancel.pointerId = 0;
+            cancel.button = 1;
+            cancel.timestamp = GetTickCount64();
+            if (rawCallback_) rawCallback_(cancel);
+        }
         return 0;
 
     // 捕获被夺（系统弹菜单/开对话框/他窗夺走）→ 合成指针取消，事件层
@@ -1125,9 +1153,12 @@ LRESULT PlatformWindowWin32::HandleMessage(UINT msg, WPARAM wParam, LPARAM lPara
         break;
     case Event::Type::MouseWheel:
         raw.action = RawEvent::Action::Scroll;
-        // 纵轮→scrollY / 横轮→scrollX（同 Event::Type::MouseWheel，按来源消息分轴）
+        raw.deltaMode = ScrollDeltaMode::Line;    // WHEEL_DELTA/120 = 行格（DOM line 同义）
+        // 纵轮→scrollY / 横轮→scrollX（同 Event::Type::MouseWheel，按来源消息分轴）。
+        // 符号归一：Windows HWHEEL 正=右倾（滚右边）；框架 dx 负=向右滚/偏移增大，
+        // 故横轮取负（与 Wayland/Android 归一化后的 scrollX 同号）。
         if (msg == WM_MOUSEHWHEEL) {
-            raw.scrollX = GET_WHEEL_DELTA_WPARAM(wParam) / 120.0f;
+            raw.scrollX = -GET_WHEEL_DELTA_WPARAM(wParam) / 120.0f;
         } else {
             raw.scrollY = GET_WHEEL_DELTA_WPARAM(wParam) / 120.0f;
         }

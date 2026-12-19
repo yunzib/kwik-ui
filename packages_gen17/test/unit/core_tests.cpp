@@ -15,6 +15,7 @@
 #include "kwik/core/constraints.h"
 #include "kwik/core/input_session.h"
 #include "kwik/core/keys.h"
+#include "kwik/core/timer.h"
 #include "kwik/core/path.h"
 #include "kwik/element/animation/animation_engine.h"
 #include "kwik/render/command.h"
@@ -6103,6 +6104,337 @@ static void test_key_contract_and_platform_translators() {
 #endif
 }
 
+
+// ── 行为锁: DoubleTap 识别生产 + Pinch/Rotate 双指手势契约 ──
+// ① DoubleTap：同目标 400ms/6px 内第二击（第二击同时补 Tap+DoubleTap），三连不连锁；
+// ② Pinch/Rotate：双指按下建基线，间距/夹角过阈启动，Begin/Move/End 载荷
+//    （scale 相对起点倍率、rotation 累计角度顺时针为正、dx/dy 质心累计位移），
+//    双指期间抑制 Pan/Tap，Up/Cancel 双收尾；
+// ③ 手势事件未消费沿祖先冒泡（PointerCancel 同链可观察）。
+static void test_double_tap_and_pinch_rotate_contract() {
+    auto nearf = [](float a, float b) { return std::abs(a - b) < 0.02f; };
+
+    // ① DoubleTap 全链（EventRouter→手势→View 槽位）
+    {
+        View root;
+        root.layout(Rect{0, 0, 300, 300});
+        int taps = 0, doubles = 0;
+        float dgx = -1, dgy = -1;
+        root.handlers.onClick = [&](const PointerArgs &) { ++taps; return true; };
+        root.handlers.onDoubleTap = [&](const PointerArgs &a) {
+            ++doubles;
+            dgx = a.gx;
+            dgy = a.gy;
+            return true;
+        };
+        EventRouter router;
+        router.setRootTarget(&root);
+        auto click = [&](float x, float y) {
+            auto send = [&](RawEvent::Action act) {
+                RawEvent e;
+                e.device = RawEvent::Device::Mouse;
+                e.action = act;
+                e.x = x;
+                e.y = y;
+                e.button = 1;
+                router.feedRawEvent(e);
+            };
+            send(RawEvent::Action::Down);
+            send(RawEvent::Action::Up);
+        };
+        click(50, 60);
+        CHECK(taps == 1 && doubles == 0);
+        click(52, 61);
+        CHECK(taps == 2 && doubles == 1);
+        CHECK(nearf(dgx, 52.0f) && nearf(dgy, 61.0f));
+        click(50, 60);
+        CHECK(taps == 3 && doubles == 1);    // 双击后清锚：三连击不连锁
+    }
+
+    // ② DoubleTap 时间/位移/目标阈值（GestureRecognizer 直驱，控制时间戳）
+    {
+        View root;
+        auto childA = std::make_unique<View>();
+        View *a = childA.get();
+        root.addChild(std::move(childA));
+        root.layout(Rect{0, 0, 200, 200});
+        a->layout(Rect{0, 0, 80, 80});
+        PointerTracker tracker;
+        GestureRecognizer rec;
+        struct Counts {
+            int taps = 0, doubles = 0;
+        };
+        auto tapAt = [&](std::uint64_t ts, float x, float y) {
+            RawEvent down;
+            down.device = RawEvent::Device::Mouse;
+            down.action = RawEvent::Action::Down;
+            down.x = x;
+            down.y = y;
+            down.button = 1;
+            down.timestamp = ts;
+            tracker.update(down);
+            std::vector<DispatchEvent> ev;
+            rec.process(&root, tracker, down, ev);
+            RawEvent up = down;
+            up.action = RawEvent::Action::Up;
+            up.timestamp = ts + 1;
+            ev.clear();
+            rec.process(&root, tracker, up, ev);
+            tracker.update(up);
+            Counts c;
+            for (const auto &e : ev) {
+                if (e.type == DispatchEvent::Type::Tap) ++c.taps;
+                if (e.type == DispatchEvent::Type::DoubleTap) ++c.doubles;
+            }
+            return c;
+        };
+        auto c1 = tapAt(1000, 10, 10);
+        CHECK(c1.taps == 1 && c1.doubles == 0);    // 首击只记锚
+        auto c2 = tapAt(1500, 10, 10);
+        CHECK(c2.taps == 1 && c2.doubles == 0);    // 500ms > 400ms 不判双击
+        auto c3 = tapAt(1550, 10, 10);
+        CHECK(c3.taps == 1 && c3.doubles == 1);    // 50ms 内同点 → 双击
+        auto c4 = tapAt(2000, 10, 10);
+        CHECK(c4.taps == 1 && c4.doubles == 0);
+        auto c5 = tapAt(2100, 30, 10);
+        CHECK(c5.taps == 1 && c5.doubles == 0);    // 位移 20px > 6px 不判双击
+        auto c6 = tapAt(3000, 10, 10);
+        CHECK(c6.taps == 1 && c6.doubles == 0);
+        auto c7 = tapAt(3050, 150, 150);
+        CHECK(c7.taps == 1 && c7.doubles == 0);    // 目标不同（childA vs root）不判双击
+        auto c8 = tapAt(3100, 10, 10);
+        CHECK(c8.taps == 1 && c8.doubles == 0);
+        rec.reset();    // reset 清锚 + 多指/双指态
+        auto c9 = tapAt(3150, 10, 10);
+        CHECK(c9.taps == 1 && c9.doubles == 0);
+    }
+
+    // ③ Pinch/Rotate 全链（EventRouter→触摸双指→View 槽位）
+    {
+        View root;
+        root.layout(Rect{0, 0, 400, 400});
+        int taps = 0, panBegins = 0, cancels = 0;
+        int pinchBegins = 0, pinchMoves = 0, pinchEnds = 0;
+        int rotBegins = 0, rotMoves = 0, rotEnds = 0;
+        float lastScale = -1, lastRot = -99, lastDx = -99, lastDy = -99;
+        float endScale = -1, endRot = -99;
+        root.handlers.onClick = [&](const PointerArgs &) { ++taps; return true; };
+        root.handlers.onPanBegin = [&](const PointerArgs &) { ++panBegins; return true; };
+        root.handlers.onPointerCancel = [&](const PointerArgs &) { ++cancels; return true; };
+        root.handlers.onPinchBegin = [&](const PointerArgs &a) {
+            ++pinchBegins;
+            lastScale = a.scale;
+            return true;
+        };
+        root.handlers.onPinchMove = [&](const PointerArgs &a) {
+            ++pinchMoves;
+            lastScale = a.scale;
+            lastDx = a.dx;
+            lastDy = a.dy;
+            return true;
+        };
+        root.handlers.onPinchEnd = [&](const PointerArgs &a) {
+            ++pinchEnds;
+            endScale = a.scale;
+            return true;
+        };
+        root.handlers.onRotateBegin = [&](const PointerArgs &a) {
+            ++rotBegins;
+            lastRot = a.rotation;
+            return true;
+        };
+        root.handlers.onRotateMove = [&](const PointerArgs &a) {
+            ++rotMoves;
+            lastRot = a.rotation;
+            lastDx = a.dx;
+            lastDy = a.dy;
+            return true;
+        };
+        root.handlers.onRotateEnd = [&](const PointerArgs &a) {
+            ++rotEnds;
+            endRot = a.rotation;
+            return true;
+        };
+        EventRouter router;
+        router.setRootTarget(&root);
+        auto feedT = [&](RawEvent::Action act, int id, float x, float y) {
+            RawEvent e;
+            e.device = RawEvent::Device::Touch;
+            e.action = act;
+            e.pointerId = id;
+            e.x = x;
+            e.y = y;
+            e.button = 1;
+            router.feedRawEvent(e);
+        };
+
+        feedT(RawEvent::Action::Down, 1, 100, 100);
+        feedT(RawEvent::Action::Down, 2, 200, 100);
+        CHECK(pinchBegins == 0 && rotBegins == 0 && panBegins == 0);    // 双指先建基线
+
+        // 间距 100 → 150：Pinch 启动，scale=1.5，质心位移 (25,0)
+        feedT(RawEvent::Action::Move, 2, 250, 100);
+        CHECK(pinchBegins == 1 && pinchMoves == 1 && rotBegins == 0);
+        CHECK(nearf(lastScale, 1.5f) && nearf(lastDx, 25.0f) && nearf(lastDy, 0.0f));
+
+        // 副指绕主指转到 (100,200)：夹角 0→90°（顺时针），间距回到 100 → scale=1
+        feedT(RawEvent::Action::Move, 2, 100, 200);
+        CHECK(pinchMoves == 2 && rotBegins == 1 && rotMoves == 1);
+        CHECK(nearf(lastRot, 90.0f) && nearf(lastScale, 1.0f));
+        CHECK(nearf(lastDx, -50.0f) && nearf(lastDy, 50.0f));
+
+        // 副指抬起：End 先收尾（scale/rotation 为终点累计值），随后 PointerUp
+        feedT(RawEvent::Action::Up, 2, 100, 200);
+        CHECK(pinchEnds == 1 && rotEnds == 1);
+        CHECK(nearf(endScale, 1.0f) && nearf(endRot, 90.0f));
+
+        // 余下主指仍属多指交互：移动不产 Pan、抬起不产 Tap
+        feedT(RawEvent::Action::Move, 1, 180, 100);
+        feedT(RawEvent::Action::Up, 1, 180, 100);
+        CHECK(panBegins == 0 && taps == 0);
+
+        // 新单指拖动恢复正常 Pan
+        feedT(RawEvent::Action::Down, 3, 10, 10);
+        feedT(RawEvent::Action::Move, 3, 40, 10);
+        CHECK(panBegins == 1);
+        feedT(RawEvent::Action::Up, 3, 40, 10);
+
+        // 双指点击（不移动）：不误报 Tap
+        feedT(RawEvent::Action::Down, 4, 50, 50);
+        feedT(RawEvent::Action::Down, 5, 70, 50);
+        feedT(RawEvent::Action::Up, 4, 50, 50);
+        feedT(RawEvent::Action::Up, 5, 70, 50);
+        CHECK(taps == 0);
+
+        // Cancel 双路收口：手势 End 先于 PointerCancel；两指 Cancel 各透传一次
+        feedT(RawEvent::Action::Down, 6, 100, 100);
+        feedT(RawEvent::Action::Down, 7, 200, 100);
+        feedT(RawEvent::Action::Move, 7, 260, 100);    // 启动 Pinch
+        CHECK(pinchBegins == 2);
+        const int peBefore = pinchEnds;
+        feedT(RawEvent::Action::Cancel, 6, 100, 100);
+        CHECK(pinchEnds == peBefore + 1 && cancels == 1);
+        feedT(RawEvent::Action::Cancel, 7, 260, 100);
+        CHECK(cancels == 2);
+    }
+
+    // ④ Pinch 冒泡 + PointerCancel 冒泡：子级未消费沿祖先链上探，消费即止
+    {
+        auto parent = std::make_unique<View>();
+        auto child = std::make_unique<View>();
+        View *p = parent.get();
+        View *c = child.get();
+        parent->addChild(std::move(child));
+        p->layout(Rect{0, 0, 300, 300});
+        c->layout(Rect{0, 0, 100, 100});
+        int parentPinchMoves = 0, parentCancels = 0;
+        p->handlers.onPinchMove = [&](const PointerArgs &) {
+            ++parentPinchMoves;
+            return true;
+        };
+        p->handlers.onPointerCancel = [&](const PointerArgs &) {
+            ++parentCancels;
+            return true;
+        };
+        EventRouter router;
+        router.setRootTarget(p);
+        auto feedT = [&](RawEvent::Action act, int id, float x, float y) {
+            RawEvent e;
+            e.device = RawEvent::Device::Touch;
+            e.action = act;
+            e.pointerId = id;
+            e.x = x;
+            e.y = y;
+            e.button = 1;
+            router.feedRawEvent(e);
+        };
+        feedT(RawEvent::Action::Down, 1, 50, 50);    // 主指命中子级
+        feedT(RawEvent::Action::Down, 2, 150, 150);   // 副指命中父级
+        feedT(RawEvent::Action::Move, 2, 220, 150);   // 间距变大 → Pinch
+        CHECK(parentPinchMoves >= 1);
+        feedT(RawEvent::Action::Cancel, 1, 50, 50);
+        CHECK(parentCancels == 1);
+        feedT(RawEvent::Action::Cancel, 2, 220, 150);
+        CHECK(parentCancels == 2);
+    }
+}
+
+// ── 行为锁: Scroll deltaMode 归一 + onWheel/onScroll.inertia ──
+// ① ScrollDeltaMode 三态单位：Pixel 直滚、Line×scrollStep、Page×视口页；
+// ② EventRouter 全链透传 deltaMode，onWheel 冒泡载荷 {x,y,gx,gy,deltaX,deltaY,deltaMode,inertia}，
+//    返回 true 消费阻断滚动链；
+// ③ onScroll.inertia：惯性 fling 物理帧标 true，直接 applyScroll 标 false。
+static void test_scroll_delta_mode_and_inertia() {
+    auto nearf = [](float a, float b) { return std::abs(a - b) < 0.05f; };
+    ScrollView sv{ViewProps{}, ScrollViewProps{}};
+    auto child = std::make_unique<View>();
+    child->props.width = 100.0f;
+    child->props.height = 1000.0f;
+    sv.addChild(std::move(child));
+    sv.layout(Rect{0, 0, 200, 200});    // 视口 200，内容 1000 → maxY 800
+
+    auto scrollY = [&]() { return std::stof(sv.getProperty("scrollY")); };
+    CHECK(sv.applyScroll(0.0f, -1.0f, ScrollDeltaMode::Line));    // Line × scrollStep(30)
+    CHECK(nearf(scrollY(), 30.0f));
+    sv.setProperty("scrollY", "0");
+    CHECK(sv.applyScroll(0.0f, -12.0f, ScrollDeltaMode::Pixel));    // Pixel 直滚 12px
+    CHECK(nearf(scrollY(), 12.0f));
+    sv.setProperty("scrollY", "0");
+    CHECK(sv.applyScroll(0.0f, -1.0f, ScrollDeltaMode::Page));    // Page × 视口高 200
+    CHECK(nearf(scrollY(), 200.0f));
+
+    // EventRouter 全链：deltaMode 透传 + onWheel 冒泡（命中子级 → 父 ScrollView 槽）
+    EventRouter router;
+    router.setRootTarget(&sv);
+    WheelArgs sawWheel{};
+    int wheelCalls = 0;
+    bool consumeWheel = false;
+    sv.handlers.onWheel = [&](const WheelArgs &a) {
+        ++wheelCalls;
+        sawWheel = a;
+        return consumeWheel;
+    };
+    sv.setProperty("scrollY", "0");
+    RawEvent raw;
+    raw.device = RawEvent::Device::Mouse;
+    raw.action = RawEvent::Action::Scroll;
+    raw.x = 50;
+    raw.y = 60;
+    raw.scrollY = -15.0f;
+    raw.deltaMode = ScrollDeltaMode::Pixel;
+    raw.scrollInertia = true;
+    router.feedRawEvent(raw);
+    CHECK(wheelCalls == 1 && sawWheel.deltaY == -15.0f && sawWheel.deltaMode == 0 && sawWheel.inertia);
+    CHECK(nearf(sawWheel.gx, 50.0f) && nearf(sawWheel.gy, 60.0f));
+    CHECK(nearf(scrollY(), 15.0f));    // 未消费 → 滚动链生效
+
+    sv.setProperty("scrollY", "0");
+    consumeWheel = true;    // 返回 true 消费 → 阻断滚动链
+    router.feedRawEvent(raw);
+    CHECK(wheelCalls == 2 && nearf(scrollY(), 0.0f));
+
+    // onScroll.inertia：物理 fling 帧 true；直接滚轮 false
+    sv.handlers.onWheel = nullptr;
+    int scrollCalls = 0;
+    bool lastInertia = false;
+    sv.handlers.onScroll = [&](const ScrollArgs &a) {
+        ++scrollCalls;
+        lastInertia = a.inertia;
+    };
+    sv.setProperty("scrollY", "0");
+    int baseCalls = scrollCalls;
+    CHECK(sv.applyScroll(0.0f, -5.0f, ScrollDeltaMode::Pixel));
+    CHECK(scrollCalls == baseCalls + 1 && !lastInertia);
+
+    const int beforeFling = scrollCalls;
+    CHECK(sv.flingScrollBy(0.0f, 1600.0f));    // 惯性 fling（CoreTimer 16ms 节拍）
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    CoreTimer::tick();
+    CHECK(scrollCalls > beforeFling && lastInertia);    // 物理帧 inert=true
+    sv.stopScrollAnimation();    // 收尾清定时器，防残留到其他用例
+    CoreTimer::tick();
+}
+
 int main() {
     test_t07a_event_focus();
     test_disabled_state();
@@ -6153,6 +6485,8 @@ int main() {
     test_textview_apply_props_relayout();
     test_key_passthrough_unhandled();
     test_key_contract_and_platform_translators();
+    test_double_tap_and_pinch_rotate_contract();
+    test_scroll_delta_mode_and_inertia();
     test_right_button_dispatch();
     test_l1_isfinite_rejection();
     test_c3_visible_relayout();

@@ -534,10 +534,14 @@ void Table::endDragScrolling() {
 // 返回是否完整消费：clamp 后位移未被边界打折为 true；到边界返回 false，
 // 事件链交祖先继续（嵌套滚动到边界的传递语义，对齐 ScrollView 口径）
 // ============================================================================
-bool Table::applyScroll(float dx, float dy) {
+bool Table::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
     physY_.stop();      // 滚轮打断动画
     dragging_ = false;  // 亦终止拖拽态（滚轮期间指针拖拽已被系统打断）
-    float delta = (dy != 0 ? dy : dx) * -kWheelStep;
+    const float raw = (dy != 0 ? dy : dx);
+    // 按 deltaMode 归一：Line=行格×kWheelStep / Pixel=像素直滚 / Page=主体视口页
+    float delta = -raw * kWheelStep;
+    if (mode == ScrollDeltaMode::Pixel) delta = -raw;
+    else if (mode == ScrollDeltaMode::Page) delta = -raw * bodyHeight();
     float before = scrollY_;
     setScrollY(scrollY_ + delta);
     return std::abs(scrollY_ - before) >= std::abs(delta) - 0.5f;

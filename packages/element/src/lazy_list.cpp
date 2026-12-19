@@ -441,10 +441,16 @@ EventTarget *LazyList::hitTest(Point p) {
 // 滚动入口（EventDispatcher 阶段②调用；返回是否完整消费——到边界由
 // 祖先链继续，嵌套滚动到边界的最小修复）
 // ============================================================================
-bool LazyList::applyScroll(float dx, float dy) {
+bool LazyList::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
     const bool vert = sp_.direction == ScrollDirection::Vertical;
-    const float kFactor = -30.0f;    // 对齐 ListLayout/ScrollView 手感
-    const float delta = vert ? (dy != 0 ? dy * kFactor : dx * kFactor) : (dx != 0 ? dx * kFactor : dy * kFactor);
+    // 单位归一：Line=行格×30（手感基线）/ Pixel=像素直滚 / Page=视口页
+    const float raw = vert ? (dy != 0 ? dy : dx) : (dx != 0 ? dx : dy);
+    const float extent = std::max(1.0f, vert ? frame.height - props.padding.vertical()
+                                             : frame.width - props.padding.horizontal());
+    float factor = -30.0f;
+    if (mode == ScrollDeltaMode::Pixel) factor = -1.0f;
+    else if (mode == ScrollDeltaMode::Page) factor = -extent;
+    const float delta = raw * factor;
 
     float &cur = vert ? scrollOffset_.y : scrollOffset_.x;
     const float before = cur;

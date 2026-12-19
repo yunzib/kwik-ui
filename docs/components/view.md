@@ -76,9 +76,18 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
     // ── 事件 ──
     "onClick": "(e) => {}",            // 点击回调 e={x,y 相对本视图 + gx,gy 窗口坐标}
     "onLongPress": "(e) => {}",        // 长按回调（同款 x/y + gx/gy 载荷）
+    "onDoubleTap": "(e) => {}",        // 双击（同目标 400ms/6px 内两击；第二击 Tap 后补发；同指针载荷）
     "onPanBegin": "(e) => {}",         // 拖动开始（按住位移超 5px 阈值；e 同上载荷 + dx/dy=0）
     "onPanMove": "(e) => {}",          // 拖动中；e.dx/e.dy=相对按下点累计位移（基点+dx/dy 即跟手）
     "onPanEnd": "(e) => {}",           // 拖动结束（抬起/捕获被夺均触发；dx/dy 为终点累计位移）
+    "onPinchBegin": "(e) => {}",       // 双指缩放开始（e.scale=1、dx/dy=0，位置=基线质心）
+    "onPinchMove": "(e) => {}",        // 双指缩放中（e.scale=相对起点倍率；dx/dy=质心累计位移）
+    "onPinchEnd": "(e) => {}",         // 双指缩放结束（scale/dx/dy=终点累计值；取消同路收尾）
+    "onRotateBegin": "(e) => {}",      // 双指旋转开始（e.rotation=0）
+    "onRotateMove": "(e) => {}",       // 双指旋转中（e.rotation=累计角度°，顺时针为正；dx/dy=质心位移）
+    "onRotateEnd": "(e) => {}",        // 双指旋转结束（rotation/dx/dy=终点累计值）
+    "onPointerCancel": "(e) => {}",    // 原始指针取消（捕获被夺/系统取消；载荷同原始指针）
+    "onWheel": "(e) => {}",            // 滚轮/触控板 e={x,y,gx,gy,deltaX,deltaY,deltaMode,inertia}；返回 true=消费
     "onHoverEnter": "() => {}",        // 鼠标进入
     "onHoverLeave": "() => {}",        // 鼠标离开
     "onChange": "(e) => {}",           // 值变更回调
@@ -93,6 +102,21 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
 > 示例）。绑定即消费；未消费的 pan 事件沿祖先上溯——在容器上声明
 > `onPanMove` 即可接住子级上发起的拖动。Slider/滚动条/可选文本等自带
 > 拖拽语义的组件自身消费 pan，这些槽位不会触发。
+
+> **双击 / 双指手势**：手势载荷统一为
+> `{x,y,gx,gy,dx,dy,pointerId,button,scale,rotation}`（local/global 坐标双载）。
+> - **DoubleTap**：同一目标 400ms 内两次 Tap 且位移 ≤6px；第二击顺序为
+>   `Tap` → `DoubleTap`（单击逻辑保持），三连击不连锁；不同目标/超时重置锚。
+> - **Pinch / Rotate**：双指手势（需平台多指 pointerId：Android ACTION_POINTER_* /
+>   Wayland wl_touch / 鸿蒙多点 touchPoints；Win32 触摸与 DRM 多点另见待办）。
+>   双指间距变化 >6px 启动 Pinch，夹角累计变化 >3° 启动 Rotate，可同时复合；
+>   Begin 为起点基准（`scale=1` / `rotation=0`，位置=基线质心），Move/End 为
+>   相对起点累计值，`dx/dy` 为质心累计位移；`rotation` 屏幕坐标顺时针为正。
+>   双指期间抑制单指 Pan/Tap；任一指抬起或 Cancel 均补 `End` 再收尾。
+>   未消费的 DoubleTap/Pinch/Rotate 事件沿祖先链冒泡，消费即止。
+> - **onWheel**：`deltaMode` 0=逻辑像素 / 1=行格 / 2=页（DOM WheelEvent 同序），
+>   `inertia` 标记平台动量延续；返回 `true` 消费并阻断后续可滚容器链，
+>   `false`/undefined 继续滚动。子级未消费时沿祖先链上探 `onWheel`。
 
 > **主题颜色引用**：所有颜色属性支持 `"@primary"` `"@onSurface"` 等 `@` 前缀
 > 引用主题色值，详见 [6. 主题系统](../6.%20主题系统.md)。

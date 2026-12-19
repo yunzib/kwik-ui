@@ -399,26 +399,37 @@ bool ScrollView::onEvent(const DispatchEvent &event) {
 // 返回是否完整消费：clamp 后位移未被边界打折为 true；到边界返回 false，
 // 事件链交祖先继续（嵌套滚动到边界的最小修复）
 // ============================================================================
-bool ScrollView::applyScroll(float dx, float dy) {
+bool ScrollView::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
     physX_.stop();          // 滚轮打断动画
     physY_.stop();
     contentDragging_ = false;    // 亦终止拖拽态（滚轮期间指针拖拽已被系统打断）
     const float oldX = scrollOffset_.x, oldY = scrollOffset_.y;
-    float usedX = 0, usedY = 0;    // 期望位移（含步长因子）
+    const Rect vp = viewport();
+    // deltaMode 归一：Pixel 直接像素、Line 乘 scrollStep、Page 乘视口页尺寸
+    // （符号沿用既有轮询语义：增量正=视窗上/左滑→偏移减小）
+    auto axisUsed = [&](float delta, bool vertical) -> float {
+        switch (mode) {
+        case ScrollDeltaMode::Pixel: return -delta;
+        case ScrollDeltaMode::Page: return -delta * (vertical ? vp.height : vp.width);
+        default: return -delta * sp_.scrollStep;
+        }
+    };
+    float usedX = 0, usedY = 0;    // 期望位移（含单位因子）
     switch (sp_.direction) {
-    case ScrollDirection::Horizontal:
+    case ScrollDirection::Horizontal: {
         // 单轴横向：优先 dx；无水平滚轮的平台（dx 恒 0）→ 回退 dy，对齐 ListLayout
-        usedX = (dx != 0 ? dx : dy) * -sp_.scrollStep;
+        usedX = axisUsed(dx != 0 ? dx : dy, false);
         setScroll(scrollOffset_.x + usedX, scrollOffset_.y);
         break;
+    }
     case ScrollDirection::Both:
         // 双轴：dx→X、dy→Y 各自独立应用
-        usedX = dx * -sp_.scrollStep;
-        usedY = dy * -sp_.scrollStep;
+        usedX = axisUsed(dx, false);
+        usedY = axisUsed(dy, true);
         setScroll(scrollOffset_.x + usedX, scrollOffset_.y + usedY);
         break;
     default:    // Vertical
-        usedY = (dy != 0 ? dy : dx) * -sp_.scrollStep;
+        usedY = axisUsed(dy != 0 ? dy : dx, true);
         setScroll(scrollOffset_.x, scrollOffset_.y + usedY);
         break;
     }
@@ -461,13 +472,13 @@ bool ScrollView::flingScrollBy(float vx, float vy) {
     if (canScrollX() && std::abs(vx) >= ScrollPhysics::kMinFlingVelocity) {
         const float maxX = std::max(0.0f, contentSize_.width - vp.width);
         physX_.fling(vx, scrollOffset_.x, 0.0f, maxX,
-                     [this](float x) { setScrollRaw(x, scrollOffset_.y); });
+                     [this](float x) { setScrollRaw(x, scrollOffset_.y, true); });
         any = true;
     }
     if (canScrollY() && std::abs(vy) >= ScrollPhysics::kMinFlingVelocity) {
         const float maxY = std::max(0.0f, contentSize_.height - vp.height);
         physY_.fling(vy, scrollOffset_.y, 0.0f, maxY,
-                     [this](float y) { setScrollRaw(scrollOffset_.x, y); });
+                     [this](float y) { setScrollRaw(scrollOffset_.x, y, true); });
         any = true;
     }
     return any;
@@ -495,7 +506,7 @@ bool ScrollView::atScrollEnd() const {
  * 重新武装。布局期 clamp 引起的偏移变化不通报（避免在排版过程中回调 JS），
  * clamp 只负责重新武装。
  */
-void ScrollView::notifyScroll() {
+void ScrollView::notifyScroll(bool inertia) {
     if (!handlers.onScroll && !handlers.onReachEnd) return;
     if (hasNotif_ && scrollOffset_.x == notifX_ && scrollOffset_.y == notifY_) return;    // 同位置不重复
     notifX_ = scrollOffset_.x;
@@ -511,6 +522,7 @@ void ScrollView::notifyScroll() {
     a.viewportWidth = vp.width;
     a.viewportHeight = vp.height;
     a.atEnd = atScrollEnd();
+    a.inertia = inertia;
 
     if (handlers.onScroll) handlers.onScroll(a);
     if (a.atEnd) {
@@ -616,11 +628,11 @@ bool ScrollView::dragAutoScroll(const Point &global, float dtMs) {
 
 /// @brief 设置偏移（不夹紧）+ markDirty——拖拽橡皮筋/物理回弹写回通路
 /// （物理自身维护边界语义：fling 越界转 spring 收敛，界外值只在此两途出现）
-void ScrollView::setScrollRaw(float x, float y) {
+void ScrollView::setScrollRaw(float x, float y, bool inertia) {
     scrollOffset_.x = x;
     scrollOffset_.y = y;
     markAllDirty();
-    notifyScroll();    // 拖拽/惯性/回弹逐帧写回：观察面同步
+    notifyScroll(inertia);    // 拖拽/惯性/回弹逐帧写回：观察面同步（惯性帧标 inertia）
 }
 
 /// @brief 内容拖拽释放收尾：越界→spring 回弹；速度达阈值→fling 惯性（逐轴
@@ -635,7 +647,7 @@ void ScrollView::endContentDrag() {
         if (scrollOffset_.x < -0.5f || scrollOffset_.x > maxX + 0.5f) {
             // 越界 → 弹簧回收到最近边界（从阻尼后的显示值起步，视觉连续）
             physX_.spring(scrollOffset_.x, std::clamp(scrollOffset_.x, 0.0f, maxX), 0.0f, maxX,
-                          [this](float x) { setScrollRaw(x, scrollOffset_.y); });
+                          [this](float x) { setScrollRaw(x, scrollOffset_.y, true); });
             anyActive = true;
         } else if (handoffTargetX_) {
             // 内层落点在边界：水平惯性交给最后消费的祖先，自身不 fling
@@ -647,14 +659,14 @@ void ScrollView::endContentDrag() {
         } else if (std::abs(dragVelX_) >= ScrollPhysics::kMinFlingVelocity) {
             // 速度达阈值 → 惯性 fling（指针速度方向取反 = 偏移速度方向）
             physX_.fling(-dragVelX_, scrollOffset_.x, 0.0f, maxX,
-                         [this](float x) { setScrollRaw(x, scrollOffset_.y); });
+                         [this](float x) { setScrollRaw(x, scrollOffset_.y, true); });
             anyActive = true;
         }
     }
     if (canScrollY()) {
         if (scrollOffset_.y < -0.5f || scrollOffset_.y > maxY + 0.5f) {
             physY_.spring(scrollOffset_.y, std::clamp(scrollOffset_.y, 0.0f, maxY), 0.0f, maxY,
-                          [this](float y) { setScrollRaw(scrollOffset_.x, y); });
+                          [this](float y) { setScrollRaw(scrollOffset_.x, y, true); });
             anyActive = true;
         } else if (handoffTargetY_) {
             // 内层落点在边界：垂直惯性交给最后消费的祖先，自身不 fling
@@ -665,7 +677,7 @@ void ScrollView::endContentDrag() {
         } else if (std::abs(dragVelY_) >= ScrollPhysics::kMinFlingVelocity) {
             // 速度达阈值 → 惯性 fling（指针速度方向取反 = 偏移速度方向）
             physY_.fling(-dragVelY_, scrollOffset_.y, 0.0f, maxY,
-                         [this](float y) { setScrollRaw(scrollOffset_.x, y); });
+                         [this](float y) { setScrollRaw(scrollOffset_.x, y, true); });
             anyActive = true;
         }
     }

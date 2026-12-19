@@ -159,22 +159,51 @@ void OnSurfaceDestroyedCB(OH_NativeXComponent * /*component*/, void * /*window*/
     if (g_window) g_window->onSurfaceDestroyed();
 }
 
+// 触摸类型枚举 → PlatformWindowHarmony::onTouch action（0=Down 1=Up 2=Move 3=Cancel）
+int TouchActionOf(OH_NativeXComponent_TouchEventType type) {
+    switch (type) {
+    case OH_NATIVEXCOMPONENT_DOWN:   return 0;
+    case OH_NATIVEXCOMPONENT_UP:     return 1;
+    case OH_NATIVEXCOMPONENT_MOVE:   return 2;
+    case OH_NATIVEXCOMPONENT_CANCEL: return 3;
+    default: return -1;
+    }
+}
+
 void DispatchTouchEventCB(OH_NativeXComponent *component, void *window) {
     if (!g_window) return;
     OH_NativeXComponent_TouchEvent event{};
     if (OH_NativeXComponent_GetTouchEvent(component, window, &event) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
         return;
     }
-    int action = -1;
-    switch (event.type) {
-    case OH_NATIVEXCOMPONENT_DOWN:   action = 0; break;
-    case OH_NATIVEXCOMPONENT_UP:     action = 1; break;
-    case OH_NATIVEXCOMPONENT_MOVE:   action = 2; break;
-    case OH_NATIVEXCOMPONENT_CANCEL: action = 3; break;
-    default: return;
+    // 系统取消整个手势：强制对全部触点发 Cancel（不依赖单点 type 字段）
+    if (event.type == OH_NATIVEXCOMPONENT_CANCEL) {
+        if (event.numPoints > 0) {
+            for (std::uint32_t i = 0; i < event.numPoints && i < OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER; ++i) {
+                const OH_NativeXComponent_TouchPoint &tp = event.touchPoints[i];
+                g_window->onTouch(3, tp.x, tp.y, static_cast<std::uint32_t>(tp.id), tp.force);
+            }
+        } else {
+            g_window->onTouch(3, event.x, event.y, static_cast<std::uint32_t>(event.id), event.force);
+        }
+        return;
     }
-    // event.x/y 为 XComponent 内物理 px（与框架 RawEvent 口径一致）
-    g_window->onTouch(action, event.x, event.y, static_cast<std::uint32_t>(event.id), event.force);
+    // 多点触控：逐触点按其事件类型转发（各自 id → RawEvent.pointerId，支撑 Pinch/Rotate）
+    const int fallbackAction = TouchActionOf(event.type);
+    bool forwarded = false;
+    for (std::uint32_t i = 0; i < event.numPoints && i < OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER; ++i) {
+        const OH_NativeXComponent_TouchPoint &tp = event.touchPoints[i];
+        int action = TouchActionOf(tp.type);
+        if (action < 0) action = fallbackAction;
+        if (action < 0) continue;
+        // tp.x/y 为 XComponent 内物理 px（与框架 RawEvent 口径一致）
+        g_window->onTouch(action, tp.x, tp.y, static_cast<std::uint32_t>(tp.id), tp.force);
+        forwarded = true;
+    }
+    if (!forwarded) {
+        if (fallbackAction < 0) return;
+        g_window->onTouch(fallbackAction, event.x, event.y, static_cast<std::uint32_t>(event.id), event.force);
+    }
 }
 
 // 硬件键盘：XComponent KeyEvent → PlatformWindowHarmony::onKey（语义键码翻译在框架内）

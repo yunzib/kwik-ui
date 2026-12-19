@@ -95,7 +95,7 @@ public:
     // ── EventTarget 接口 ──
     bool scrollable() const override { return true; }
     /// 滚轮入口（EventDispatcher 阶段② hitTest→applyScroll，返回是否完整消费）
-    bool applyScroll(float dx, float dy) override;
+    bool applyScroll(float dx, float dy, ScrollDeltaMode mode = ScrollDeltaMode::Line) override;
     /// 拖拽交递入口：内层越界剩余量交给本容器（只吃本轴界内可走段）
     Point dragScrollBy(float dx, float dy) override;
     /// 子孙坐标域补偿：本容器滚动时，叶子组件把 global 换算到未滚动 frame 域用

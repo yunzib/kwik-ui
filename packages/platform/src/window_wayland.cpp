@@ -24,6 +24,7 @@ module kwik.platform.wayland_window;
 
 import kwik.platform.window;
 import kwik.event;
+import kwik.core.types;    // Point（多指触点位置表）
 import kwik.core.log;
 import std;
 
@@ -63,12 +64,17 @@ struct WaylandImpl {
     int resizeEventH = 0;
     std::uint32_t modsDepressed = 0;    // xkb 修饰位（0=Shift 1=Caps 2=Ctrl 3=Alt 6=Super）
     bool capsLock = false;
+    bool pointerButtonDown = false;    // 任一映射按钮按下（pointerLeave 合成取消用）
+    // wl_pointer.frame 轴聚合：axis / axis_discrete 同帧合并为一条 Scroll，
+    // 离散值优先（v5+ 同帧双发不再重复滚动；deltaMode=Line 归一）
+    float axisContinuousX = 0.0f, axisContinuousY = 0.0f;
+    float axisDiscreteX = 0.0f, axisDiscreteY = 0.0f;
+    bool axisHasContinuousX = false, axisHasContinuousY = false;
+    bool axisHasDiscreteX = false, axisHasDiscreteY = false;
+    std::unordered_map<std::int32_t, Point> touches;    // 多点触控活跃触点（id → 物理 px）
 
     double pointerX = 0.0;    // surface-local 逻辑坐标
     double pointerY = 0.0;
-    std::int32_t touchPrimary = -1;    // 主触点 id（其余手指忽略，与 Android 首版同口径）
-    float touchX = 0.0f;               // 主触点最后位置（物理坐标；Up 事件不带坐标，用它补）
-    float touchY = 0.0f;
 
     // ── 自绘标题栏交互（对齐 win32 HTCAPTION / 边缘缩放语义）──
     bool titlebarPress = false;            ///< 本次按下已被标题栏/边缘吞掉，release 同吞
@@ -294,7 +300,26 @@ static void pointerEnter(void *data, wl_pointer *, std::uint32_t, wl_surface *, 
     e.y = static_cast<float>(d->pointerY * d->scale);
     d->send(e);
 }
-static void pointerLeave(void *, wl_pointer *, std::uint32_t, wl_surface *) {}
+static void pointerLeave(void *data, wl_pointer *, std::uint32_t, wl_surface *) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    // 持键离开 surface（合成器夺走隐式抓取等）：合成 PointerCancel 收尾拖拽态
+    if (d->pointerButtonDown) {
+        d->pointerButtonDown = false;
+        RawEvent e;
+        e.device = RawEvent::Device::Mouse;
+        e.action = RawEvent::Action::Cancel;
+        e.pointerId = 0;
+        e.button = 1;
+        e.x = static_cast<float>(d->pointerX * d->scale);
+        e.y = static_cast<float>(d->pointerY * d->scale);
+        d->send(e);
+    }
+    // 离开即清轴聚合尾部，避免陈旧帧在归来后补发
+    d->axisContinuousX = d->axisContinuousY = 0.0f;
+    d->axisDiscreteX = d->axisDiscreteY = 0.0f;
+    d->axisHasContinuousX = d->axisHasContinuousY = false;
+    d->axisHasDiscreteX = d->axisHasDiscreteY = false;
+}
 static void pointerMotion(void *data, wl_pointer *, std::uint32_t, wl_fixed_t sx, wl_fixed_t sy) {
     auto *d = static_cast<WaylandImpl *>(data);
     d->pointerX = wl_fixed_to_double(sx);
@@ -379,39 +404,80 @@ static void pointerButton(void *data, wl_pointer *, std::uint32_t serial, std::u
     e.x = static_cast<float>(d->pointerX * d->scale);
     e.y = static_cast<float>(d->pointerY * d->scale);
     e.button = btn;
+    d->pointerButtonDown = state == WL_POINTER_BUTTON_STATE_PRESSED;
     d->send(e);
 }
-static void pointerAxis(void *data, wl_pointer *, std::uint32_t, std::uint32_t axis, wl_fixed_t value) {
+static void pointerAxis(void *data, wl_pointer *pointer, std::uint32_t, std::uint32_t axis, wl_fixed_t value) {
     auto *d = static_cast<WaylandImpl *>(data);
-    // 原生轴线值约 10/格；归一为 win32 的 ±1/格（scrollStep 的既有口径）
+    // 原生轴线约 10/格；归一到 ±1/格（Line 单位）。符号与 win32/applyScroll 同号：
+    // wl axis 正=下/右滚 → scrollY/scrollX 负=偏移增大；v5+ 聚合到 pointerFrame 发一条
     const float steps = static_cast<float>(-wl_fixed_to_double(value) / 10.0);
+    if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>(pointer)) < 5) {
+        // 旧协议无 frame 事件：逐轴立即交付（保持单轴行为）
+        RawEvent e;
+        e.device = RawEvent::Device::Mouse;
+        e.action = RawEvent::Action::Scroll;
+        e.deltaMode = ScrollDeltaMode::Line;
+        if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) e.scrollY = steps;
+        else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) e.scrollX = steps;
+        else return;
+        e.x = static_cast<float>(d->pointerX * d->scale);
+        e.y = static_cast<float>(d->pointerY * d->scale);
+        if (e.scrollX != 0.0f || e.scrollY != 0.0f) d->send(e);
+        return;
+    }
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        d->axisContinuousY += steps;
+        d->axisHasContinuousY = true;
+    } else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
+        d->axisContinuousX += steps;
+        d->axisHasContinuousX = true;
+    }
+}
+static void pointerFrame(void *data, wl_pointer *) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d->axisHasContinuousX && !d->axisHasContinuousY && !d->axisHasDiscreteX && !d->axisHasDiscreteY) return;
+    // 每轴离散值优先（v5+ 同帧给 axis + axis_discrete，离散更稳），否则用连续值
     RawEvent e;
     e.device = RawEvent::Device::Mouse;
     e.action = RawEvent::Action::Scroll;
-    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
-        e.scrollY = steps;
-    } else {
-        e.scrollX = -steps;
-    }
+    e.deltaMode = ScrollDeltaMode::Line;
+    e.scrollX = d->axisHasDiscreteX ? d->axisDiscreteX : d->axisContinuousX;
+    e.scrollY = d->axisHasDiscreteY ? d->axisDiscreteY : d->axisContinuousY;
     e.x = static_cast<float>(d->pointerX * d->scale);
     e.y = static_cast<float>(d->pointerY * d->scale);
-    d->send(e);
+    d->axisContinuousX = d->axisContinuousY = 0.0f;
+    d->axisDiscreteX = d->axisDiscreteY = 0.0f;
+    d->axisHasContinuousX = d->axisHasContinuousY = false;
+    d->axisHasDiscreteX = d->axisHasDiscreteY = false;
+    if (e.scrollX != 0.0f || e.scrollY != 0.0f) d->send(e);
 }
-static void pointerFrame(void *, wl_pointer *) {}
-static void pointerAxisSource(void *, wl_pointer *, std::uint32_t) {}
-static void pointerAxisStop(void *, wl_pointer *, std::uint32_t, std::uint32_t) {}
-static void pointerAxisDiscrete(void *data, wl_pointer *, std::uint32_t axis, std::int32_t discrete) {
-    // v5 及以上同时给离散格数；以离散值覆盖 axis 的连续值口径（触控板更稳）
+static void pointerAxisSource(void *, wl_pointer *, std::uint32_t) {
+    // 轴来源（wheel/finger/continuous）：当前统一归一到 Line 单位，不区分
+}
+static void pointerAxisStop(void *data, wl_pointer *, std::uint32_t, std::uint32_t axis) {
+    // stop 仅表示该轴一次手势结束（pointerFrame 已交付增量），清对应轴缓存防残留
     auto *d = static_cast<WaylandImpl *>(data);
-    RawEvent e;
-    e.device = RawEvent::Device::Mouse;
-    e.action = RawEvent::Action::Scroll;
     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
-        e.scrollY = static_cast<float>(-discrete);
-    } else {
-        e.scrollX = static_cast<float>(discrete);
+        d->axisContinuousY = 0.0f;
+        d->axisHasContinuousY = false;
+        d->axisHasDiscreteY = false;
+    } else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
+        d->axisContinuousX = 0.0f;
+        d->axisHasContinuousX = false;
+        d->axisHasDiscreteX = false;
     }
-    d->send(e);
+}
+static void pointerAxisDiscrete(void *data, wl_pointer *, std::uint32_t axis, std::int32_t discrete) {
+    // v5+ 离散格数：同帧聚合，frame 时覆盖该轴连续值（Wheel 正=下/右 → 负载体）
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        d->axisDiscreteY += static_cast<float>(-discrete);
+        d->axisHasDiscreteY = true;
+    } else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
+        d->axisDiscreteX += static_cast<float>(-discrete);
+        d->axisHasDiscreteX = true;
+    }
 }
 
 static const wl_pointer_listener kPointerListener = {pointerEnter,      pointerLeave,      pointerMotion,
@@ -477,21 +543,20 @@ static const wl_keyboard_listener kKeyboardListener = {keyboardKeymap,  keyboard
                                                        keyboardKey,     keyboardModifiers, keyboardRepeatInfo};
 
 // ============================================================================
-// wl_touch — 触摸：surface-local 逻辑坐标 × scale = 物理（与 pointer 同口径）
-// 首版只跟主触点（与 Android 取 index 0 一致），多点手势后接。
+// wl_touch — 多点触控：每触点按 id 独立追踪（physical px = surface-local × scale），
+// 同帧逐点 Down/Move/Up；cancel 对全部活跃触点逐个发 Cancel（PointerCancel 收口）。
 // ============================================================================
 static void touchDown(void *data, wl_touch *, std::uint32_t, std::uint32_t, wl_surface *, std::int32_t id,
                       wl_fixed_t sx, wl_fixed_t sy) {
     auto *d = static_cast<WaylandImpl *>(data);
-    if (d->touchPrimary != -1) return;    // 已有主触点：其余手指忽略
-    d->touchPrimary = id;
-    d->touchX = static_cast<float>(wl_fixed_to_double(sx) * d->scale);
-    d->touchY = static_cast<float>(wl_fixed_to_double(sy) * d->scale);
+    const Point pt{static_cast<float>(wl_fixed_to_double(sx) * d->scale),
+                   static_cast<float>(wl_fixed_to_double(sy) * d->scale)};
+    d->touches[id] = pt;
     RawEvent e;
     e.device = RawEvent::Device::Touch;
     e.action = RawEvent::Action::Down;
-    e.x = d->touchX;
-    e.y = d->touchY;
+    e.x = pt.x;
+    e.y = pt.y;
     e.pointerId = static_cast<std::uint32_t>(id);
     e.button = 1;    // 触摸视为左键（与 Android 同口径）
     e.pressure = 1.0f;
@@ -499,14 +564,15 @@ static void touchDown(void *data, wl_touch *, std::uint32_t, std::uint32_t, wl_s
 }
 static void touchUp(void *data, wl_touch *, std::uint32_t, std::uint32_t, std::int32_t id) {
     auto *d = static_cast<WaylandImpl *>(data);
-    if (id != d->touchPrimary) return;
-    d->touchPrimary = -1;
+    auto it = d->touches.find(id);
+    if (it == d->touches.end()) return;
+    const Point pt = it->second;
+    d->touches.erase(it);
     RawEvent e;
     e.device = RawEvent::Device::Touch;
     e.action = RawEvent::Action::Up;
-    // wl_touch.up 不带坐标：用最后触点位置（Tap 判定在 event.cpp 用 Up 的 x/y）
-    e.x = d->touchX;
-    e.y = d->touchY;
+    e.x = pt.x;
+    e.y = pt.y;
     e.pointerId = static_cast<std::uint32_t>(id);
     e.button = 1;
     e.pressure = 0.0f;
@@ -514,14 +580,16 @@ static void touchUp(void *data, wl_touch *, std::uint32_t, std::uint32_t, std::i
 }
 static void touchMotion(void *data, wl_touch *, std::uint32_t, std::int32_t id, wl_fixed_t sx, wl_fixed_t sy) {
     auto *d = static_cast<WaylandImpl *>(data);
-    if (id != d->touchPrimary) return;
-    d->touchX = static_cast<float>(wl_fixed_to_double(sx) * d->scale);
-    d->touchY = static_cast<float>(wl_fixed_to_double(sy) * d->scale);
+    auto it = d->touches.find(id);
+    if (it == d->touches.end()) return;
+    const Point pt{static_cast<float>(wl_fixed_to_double(sx) * d->scale),
+                   static_cast<float>(wl_fixed_to_double(sy) * d->scale)};
+    it->second = pt;
     RawEvent e;
     e.device = RawEvent::Device::Touch;
     e.action = RawEvent::Action::Move;
-    e.x = d->touchX;
-    e.y = d->touchY;
+    e.x = pt.x;
+    e.y = pt.y;
     e.pointerId = static_cast<std::uint32_t>(id);
     e.button = 1;
     e.pressure = 1.0f;
@@ -530,15 +598,17 @@ static void touchMotion(void *data, wl_touch *, std::uint32_t, std::int32_t id, 
 static void touchFrame(void *, wl_touch *) {}
 static void touchCancel(void *data, wl_touch *) {
     auto *d = static_cast<WaylandImpl *>(data);
-    if (d->touchPrimary == -1) return;
-    d->touchPrimary = -1;
-    RawEvent e;
-    e.device = RawEvent::Device::Touch;
-    e.action = RawEvent::Action::Cancel;
-    e.x = d->touchX;
-    e.y = d->touchY;
-    e.button = 1;
-    d->send(e);
+    for (const auto &[id, pt] : d->touches) {
+        RawEvent e;
+        e.device = RawEvent::Device::Touch;
+        e.action = RawEvent::Action::Cancel;
+        e.x = pt.x;
+        e.y = pt.y;
+        e.pointerId = static_cast<std::uint32_t>(id);
+        e.button = 1;
+        d->send(e);
+    }
+    d->touches.clear();
 }
 static const wl_touch_listener kTouchListener = {touchDown, touchUp, touchMotion, touchFrame, touchCancel};
 

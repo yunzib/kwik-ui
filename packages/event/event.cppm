@@ -28,6 +28,18 @@ import std;
 // RawEvent — 平台无关原始事件
 // ============================================================================
 /**
+ * @brief 滚轮/触控板增量的单位（数值与 DOM WheelEvent.deltaMode 同序）
+ *
+ * Pixel=0：逻辑像素；Line=1：行/滚轮格（默认，平台滚轮 notch 归一化口径）；
+ * Page=2：页（按视口尺寸折算）。平台层按真实设备声明单位，事件分发阶段
+ * 由可滚容器按单位换算，JS onWheel 载荷原样携带 deltaMode。
+ */
+export enum class ScrollDeltaMode : std::uint8_t {
+    Pixel = 0,
+    Line = 1,
+    Page = 2,
+};
+/**
  * @brief 平台无关原始事件
  *
  * 由平台适配器 (window_win32.cpp / window_android.cpp 等) 产出,
@@ -77,8 +89,10 @@ export struct RawEvent {
     float x = 0.0f;           // 物理像素 X
     float y = 0.0f;           // 物理像素 Y
     float pressure = 0.0f;    // 触摸压力 [0, 1]
-    float scrollX = 0.0f;     // 水平滚轮偏移
-    float scrollY = 0.0f;     // 垂直滚轮偏移
+    float scrollX = 0.0f;     // 水平滚轮增量（单位见 deltaMode；负 = 向右滚/偏移增大）
+    float scrollY = 0.0f;     // 垂直滚轮增量（单位见 deltaMode；负 = 向下滚/偏移增大）
+    ScrollDeltaMode deltaMode = ScrollDeltaMode::Line;    // 滚轮增量单位（默认行/格，兼容既有平台口径）
+    bool scrollInertia = false;    // 平台动量/惯性延续事件标记（触控板 kinetic 尾巴）
     std::uint8_t button = 0;       // 鼠标按钮: 0 无, 1 左, 2 右, 3 中 (与平台 MouseButton 枚举同序)
 
     // ── 键盘字段 ──
@@ -172,14 +186,22 @@ export struct DispatchEvent {
     std::uint32_t charCode = 0;     // CharInput 的 Unicode 码点
     std::uint32_t modifiers = 0;    // 修饰键位掩码
 
-    // 滚轮
+    // 滚轮（Scroll 事件：增量单位由 deltaMode 声明；inertia=平台惯性延续）
     float scrollX = 0.0f;
     float scrollY = 0.0f;
+    ScrollDeltaMode deltaMode = ScrollDeltaMode::Line;
+    bool scrollInertia = false;
 
-    // pan 族（PanBegin/PanMove/PanEnd）专用——相对按下点的累计位移
-    // （SwiftUI translation 口径：Begin=0，Move/End=当前点−按下点）；其余事件恒 0
+    // 手势位移族（Pan / Pinch / Rotate）专用——相对手势起点的累计位移
+    // （SwiftUI translation 口径：Begin=0，Move/End=当前点−起点）；其余事件恒 0
+    // Pinch/Rotate 时为双指质心累计位移（与 scale/rotation 同帧）
     float panDx = 0.0f;
     float panDy = 0.0f;
+
+    // 双指手势专用：Pinch 族携带相对起点的累计缩放倍率（Begin=1）；
+    // Rotate 族携带相对起点的累计旋转角（度；时钟方向为正，Begin=0）
+    float pinchScale = 1.0f;
+    float rotation = 0.0f;
 
     // 窗口
     int resizeWidth = 0;
@@ -405,12 +427,27 @@ public:
 
     /**
      * @brief 应用滚动
-     * @param dx 水平偏移量
-     * @param dy 垂直偏移量
+     * @param dx 水平增量
+     * @param dy 垂直增量
+     * @param mode 增量单位（Pixel=逻辑像素 / Line=行格 / Page=页；由容器换算）
      * @return 是否完整消费（位移未被边界 clamp 打折）——false 时事件链
      *         沿可滚祖先继续（嵌套滚动到边界的传递语义）
      */
-    virtual bool applyScroll(float dx, float dy) { return false; }
+    virtual bool applyScroll(float dx, float dy, ScrollDeltaMode mode = ScrollDeltaMode::Line) {
+        (void)mode;
+        // 显式选定二元重载（默认参数下直接 applyScroll(dx,dy) 会两义）；
+        // 旧二元覆写仍经虚派发生效，Pixel/Page 模式按原值交给旧实现兜底
+        auto legacy = static_cast<bool (EventTarget::*)(float, float)>(&EventTarget::applyScroll);
+        return (this->*legacy)(dx, dy);
+    }
+
+    /// 兼容旧覆写形态（仅 Line 单位的新容器可只覆写三元版本；旧二元覆写
+    /// 仍经上述默认实现兜底）
+    virtual bool applyScroll(float dx, float dy) {
+        (void)dx;
+        (void)dy;
+        return false;
+    }
 
     /**
      * @brief 停止本容器的滚动惯性/回弹（后代手势接管时沿祖先链调用）
@@ -574,12 +611,12 @@ private:
  * @brief 手势识别器
  *
  * 消费 PointerTracker 的状态, 识别语义手势:
- *   - Tap:        按下载抬起, 距离<10px, 时间<500ms
+ *   - Tap:        按下抬起, 距离<10px, 时间<500ms
  *   - LongPress:  按下静止 >600ms (独立轮询)
- *   - DoubleTap:  短时间内两次 Tap (预留)
- *   - Pan:        按下后拖动 >5px
- *   - Pinch:      双指缩放 (预留)
- *   - Rotate:     双指旋转 (预留)
+ *   - DoubleTap:  同一目标 400ms 内两次 Tap（位移 <=6px；第二次同时补发 Tap+DoubleTap）
+ *   - Pan:        单指按下后拖动 >5px（双指手势期间抑制）
+ *   - Pinch:      双指间距变化 >6px（相对起点累计倍率 scale，质心位移 dx/dy）
+ *   - Rotate:     双指夹角累计变化 >3°（相对起点累计角度 rotation，顺时针为正）
  *   - Hover:      无按键移动时追踪 Enter/Leave/Move
  */
 export class GestureRecognizer {
@@ -608,9 +645,16 @@ public:
     std::int64_t nextDelayMs(const PointerTracker &tracker) const;
 
     /**
-     * @brief 清空 hover 状态
+     * @brief 清空全部手势状态（hover / pan / DoubleTap 锚 / 双指手势）
      */
-    void reset() { lastHoverTarget_ = nullptr;  panStarted_.clear();}
+    void reset() {
+        lastHoverTarget_ = nullptr;
+        panStarted_.clear();
+        lastTapTime_ = 0;
+        lastTapTarget_ = nullptr;
+        clearTwoFinger();
+        multiTouchIds_.clear();
+    }
 
     /// 当前悬停目标（最近一次 Move 命中的最深节点；按压拖拽期间不更新）
     EventTarget *hoverTarget() const { return lastHoverTarget_; }
@@ -624,16 +668,65 @@ public:
      */
     void pruneDeadHoverTarget() {
         if (lastHoverTarget_ && !TargetLiveness::instance().isAlive(lastHoverTarget_)) { lastHoverTarget_ = nullptr; }
+        if (lastTapTarget_ && !TargetLiveness::instance().isAlive(lastTapTarget_)) {
+            lastTapTime_ = 0;
+            lastTapTarget_ = nullptr;
+        }
     }
 
 private:
+    /// 双指手势运行态（Pinch / Rotate 共用一套双指几何基线）
+    struct TwoFingerState {
+        bool active = false;
+        bool pinchStarted = false;
+        bool rotateStarted = false;
+        std::int32_t primaryId = 0;      // 先按下的主指（手势 pointerId / presetTarget 归属）
+        std::int32_t secondaryId = 0;    // 第二指
+        EventTarget *target = nullptr;   // 主指按下目标（手势事件显式目标，未消费可冒泡）
+        float startCx = 0.0f;            // 基线质心（全局坐标）
+        float startCy = 0.0f;
+        float startDist = 0.0f;          // 基线双指间距
+        float lastAngle = 0.0f;          // 上一帧双指夹角（度）
+        float rotation = 0.0f;           // 累计旋转角（度，顺时针为正）
+        float scale = 1.0f;              // 当前累计缩放倍率
+        float dx = 0.0f, dy = 0.0f;      // 质心相对起点累计位移
+    };
+
+    void clearTwoFinger() { twoFinger_ = TwoFingerState{}; }
+
+    /// 取指针当前坐标：RawEvent 对应指针优先用 raw.x/y（Move/Up/Cancel 时
+    /// PointerTracker 尚未 update），其余活跃指针用 tracker 最后位置
+    Point gesturePoint(const PointerTracker &tracker, std::int32_t id, const RawEvent &raw) const;
+    /// 第二指按下：建双指基线（收尾在途 Pan、压 Tap/Pan 直至双指全部抬起）
+    void beginTwoFinger(EventTarget *root, PointerTracker &tracker, const RawEvent &raw,
+                        std::vector<DispatchEvent> &out);
+    /// 双指移动：按阈值启动 Pinch/Rotate 并产出 Move（未过阈不产事件）
+    void updateTwoFinger(const PointerTracker &tracker, const RawEvent &raw, std::uint64_t ts,
+                         std::vector<DispatchEvent> &out);
+    /// 双指结束（任一主/副指抬起或取消）：已启动手势补 End 后清基线
+    void finishTwoFinger(const PointerTracker &tracker, const RawEvent &raw, std::uint64_t ts,
+                         std::vector<DispatchEvent> &out);
+
     EventTarget *lastHoverTarget_ = nullptr;
     std::unordered_map<std::int32_t, bool> panStarted_;
+
+    // DoubleTap 锚（同一目标 + 时间/位移阈值；触发后清锚防三连击连锁）
+    std::uint64_t lastTapTime_ = 0;
+    float lastTapX_ = 0.0f;
+    float lastTapY_ = 0.0f;
+    EventTarget *lastTapTarget_ = nullptr;
+
+    TwoFingerState twoFinger_;
+    std::unordered_set<std::int32_t> multiTouchIds_;    // 参与多指交互的指针（抑制 Tap/Pan）
 
     static constexpr float kTapDistance = 10.0f;
     static constexpr std::uint32_t kTapTimeout = 500;
     static constexpr std::uint32_t kLongPressDelay = 600;
     static constexpr float kPanThreshold = 5.0f;
+    static constexpr std::uint32_t kDoubleTapTimeout = 400;
+    static constexpr float kDoubleTapDistance = 6.0f;
+    static constexpr float kPinchThreshold = 6.0f;       // 双指间距变化阈值（px）
+    static constexpr float kRotateThresholdDeg = 3.0f;    // 双指夹角变化阈值（度）
 };
 
 // ============================================================================

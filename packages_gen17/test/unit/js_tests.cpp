@@ -2798,6 +2798,142 @@ static void test_keys_module_and_virtual_keyboard_surface() {
     teardown_callbacks();
 }
 
+
+// ── 行为锁: 手势/滚轮 JS 槽（DoubleTap / Pinch / Rotate / PointerCancel / Wheel / onScroll.inertia）──
+// 载荷契约：PointerArgs 展开 {x,y,gx,gy,dx,dy,pointerId,button,scale,rotation}；
+// WheelArgs 展开 {x,y,gx,gy,deltaX,deltaY,deltaMode,inertia}（返回 true=消费）；
+// onScroll 载荷末位补 inertia。
+static void test_gesture_wheel_js_surface() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    CHECK(eval_module("gesture_cb.mjs",
+                      "globalThis.__dbl = ''; globalThis.__pinchB = ''; globalThis.__pinchM = '';\n"
+                      "globalThis.__pinchE = ''; globalThis.__rotB = ''; globalThis.__rotM = '';\n"
+                      "globalThis.__rotE = ''; globalThis.__cancel = ''; globalThis.__wheel = '';\n"
+                      "globalThis.__wheelConsume = false;\n"
+                      "globalThis.__onDbl = function(e) {\n"
+                      "  globalThis.__dbl = [e.x,e.y,e.gx,e.gy,e.dx,e.dy,e.scale,e.rotation,e.pointerId,e.button].join(',');\n"
+                      "  return true;\n"
+                      "};\n"
+                      "globalThis.__gcb = function(tag) {\n"
+                      "  return function(e) {\n"
+                      "    globalThis[tag] = [e.x,e.y,e.gx,e.gy,e.dx,e.dy,e.scale,e.rotation,e.pointerId].join(',');\n"
+                      "    return true;\n"
+                      "  };\n"
+                      "};\n"
+                      "globalThis.__onCancel = function(e) {\n"
+                      "  globalThis.__cancel = [e.x,e.y,e.gx,e.gy,e.pointerId,e.button].join(',');\n"
+                      "  return true;\n"
+                      "};\n"
+                      "globalThis.__onWheel = function(e) {\n"
+                      "  globalThis.__wheel = [e.x,e.y,e.gx,e.gy,e.deltaX,e.deltaY,e.deltaMode,e.inertia?1:0].join(',');\n"
+                      "  return globalThis.__wheelConsume;\n"
+                      "};\n"
+                      "export default null;\n"));
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue gcb = JS_GetPropertyStr(c, global, "__gcb");
+    auto makeCb = [&](const char *tag) {
+        JSValue arg = JS_NewString(c, tag);
+        JSValue fn = JS_Call(c, gcb, JS_UNDEFINED, 1, &arg);
+        JS_FreeValue(c, arg);
+        return fn;
+    };
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "onDoubleTap", JS_GetPropertyStr(c, global, "__onDbl"));
+    JS_SetPropertyStr(c, props, "onPinchBegin", makeCb("__pinchB"));
+    JS_SetPropertyStr(c, props, "onPinchMove", makeCb("__pinchM"));
+    JS_SetPropertyStr(c, props, "onPinchEnd", makeCb("__pinchE"));
+    JS_SetPropertyStr(c, props, "onRotateBegin", makeCb("__rotB"));
+    JS_SetPropertyStr(c, props, "onRotateMove", makeCb("__rotM"));
+    JS_SetPropertyStr(c, props, "onRotateEnd", makeCb("__rotE"));
+    JS_SetPropertyStr(c, props, "onPointerCancel", JS_GetPropertyStr(c, global, "__onCancel"));
+    JS_SetPropertyStr(c, props, "onWheel", JS_GetPropertyStr(c, global, "__onWheel"));
+    JS_FreeValue(c, gcb);
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "View"));
+    JS_SetPropertyStr(c, node, "props", props);    // 消费 props
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    JSValueRef ref(c, node);
+    auto v = ElementParser::parseNode(ref);
+    CHECK(v && v->type() == ElementType::View);
+    CHECK(v->handlers.onDoubleTap != nullptr);
+    CHECK(v->handlers.onPinchBegin != nullptr && v->handlers.onPinchMove != nullptr && v->handlers.onPinchEnd != nullptr);
+    CHECK(v->handlers.onRotateBegin != nullptr && v->handlers.onRotateMove != nullptr && v->handlers.onRotateEnd != nullptr);
+    CHECK(v->handlers.onPointerCancel != nullptr && v->handlers.onWheel != nullptr);
+    v->layout(Rect{10, 20, 200, 200});
+
+    DispatchEvent dbl;
+    dbl.type = DispatchEvent::Type::DoubleTap;
+    dbl.presetTarget = v.get();
+    dbl.globalX = 35;
+    dbl.globalY = 44;
+    dbl.button = 1;
+    CHECK(v->onEvent(dbl));
+    CHECK(jsGlobalStr(c, "__dbl") == "25,24,35,44,0,0,1,0,0,1");
+
+    auto pinchEvt = [&](DispatchEvent::Type type, float gx, float gy, float dx, float dy, float scale) {
+        DispatchEvent e;
+        e.type = type;
+        e.presetTarget = v.get();
+        e.globalX = gx;
+        e.globalY = gy;
+        e.panDx = dx;
+        e.panDy = dy;
+        e.pinchScale = scale;
+        return v->onEvent(e);
+    };
+    CHECK(pinchEvt(DispatchEvent::Type::PinchBegin, 35, 44, 0, 0, 1.0f));
+    CHECK(jsGlobalStr(c, "__pinchB") == "25,24,35,44,0,0,1,0,0");
+    CHECK(pinchEvt(DispatchEvent::Type::PinchMove, 60, 70, 12.5f, -3.5f, 1.25f));
+    CHECK(jsGlobalStr(c, "__pinchM") == "50,50,60,70,12.5,-3.5,1.25,0,0");
+    CHECK(pinchEvt(DispatchEvent::Type::PinchEnd, 60, 70, 20, 5, 1.5f));
+    CHECK(jsGlobalStr(c, "__pinchE") == "50,50,60,70,20,5,1.5,0,0");
+
+    auto rotEvt = [&](DispatchEvent::Type type, float gx, float gy, float dx, float dy, float rotation) {
+        DispatchEvent e;
+        e.type = type;
+        e.presetTarget = v.get();
+        e.globalX = gx;
+        e.globalY = gy;
+        e.panDx = dx;
+        e.panDy = dy;
+        e.rotation = rotation;
+        return v->onEvent(e);
+    };
+    CHECK(rotEvt(DispatchEvent::Type::RotateBegin, 35, 44, 0, 0, 0));
+    CHECK(jsGlobalStr(c, "__rotB") == "25,24,35,44,0,0,1,0,0");
+    CHECK(rotEvt(DispatchEvent::Type::RotateMove, 60, 70, 20, 5, -45.0f));
+    CHECK(jsGlobalStr(c, "__rotM") == "50,50,60,70,20,5,1,-45,0");
+    CHECK(rotEvt(DispatchEvent::Type::RotateEnd, 60, 70, 20, 5, 90.0f));
+    CHECK(jsGlobalStr(c, "__rotE") == "50,50,60,70,20,5,1,90,0");
+
+    DispatchEvent cancel;
+    cancel.type = DispatchEvent::Type::PointerCancel;
+    cancel.presetTarget = v.get();
+    cancel.globalX = 35;
+    cancel.globalY = 44;
+    cancel.pointerId = 3;
+    cancel.button = 1;
+    CHECK(v->onEvent(cancel));
+    CHECK(jsGlobalStr(c, "__cancel") == "25,24,35,44,3,1");
+
+    DispatchEvent wheel;
+    wheel.type = DispatchEvent::Type::Scroll;
+    wheel.presetTarget = v.get();
+    wheel.globalX = 60;
+    wheel.globalY = 70;
+    wheel.scrollX = -2.5f;
+    wheel.scrollY = -3.5f;
+    wheel.deltaMode = ScrollDeltaMode::Pixel;
+    wheel.scrollInertia = true;
+    CHECK(!v->onEvent(wheel));    // JS 返回 false → 不消费，继续滚动链
+    CHECK(jsGlobalStr(c, "__wheel") == "50,50,60,70,-2.5,-3.5,0,1");
+    JS_SetPropertyStr(c, global, "__wheelConsume", JS_TRUE);
+    CHECK(v->onEvent(wheel));     // JS 返回 true → 消费
+    JS_FreeValue(c, global);
+    teardown_callbacks();
+}
+
 // ── 行为锁: 剪贴板读写往返 ──
 // 未挂服务 → get 返回 null；挂服务后 set→get 往返；空文本按无数据返回 null。
 namespace {
@@ -3043,7 +3179,7 @@ static void test_scroll_events_js_surface() {
     CHECK(eval_module("scroll_cb.mjs",
                       "globalThis.__s = '';\n"
                       "globalThis.__ends = 0;\n"
-                      "globalThis.__onScroll = (e) => { globalThis.__s = e.x + ',' + e.y + ',' + e.contentHeight + ',' + e.viewportHeight; };\n"
+                      "globalThis.__onScroll = (e) => { globalThis.__s = e.x + ',' + e.y + ',' + e.contentHeight + ',' + e.viewportHeight + ',' + (e.inertia ? 1 : 0); };\n"
                       "globalThis.__onEnd = () => { globalThis.__ends = globalThis.__ends + 1; };\n"
                       "export default null;\n"));
     JSValue global = JS_GetGlobalObject(c);
@@ -3069,11 +3205,11 @@ static void test_scroll_events_js_surface() {
     v->layout(Rect{0, 0, 200, 100});
 
     v->setProperty("scrollY", "300");
-    CHECK(jsGlobalStr(c, "__s") == "0,300,1000,100");
+    CHECK(jsGlobalStr(c, "__s") == "0,300,1000,100,0");
     v->setProperty("scrollY", "300");    // 同位置去重
-    CHECK(jsGlobalStr(c, "__s") == "0,300,1000,100");
+    CHECK(jsGlobalStr(c, "__s") == "0,300,1000,100,0");
     v->setProperty("scrollY", "900");    // 触底一次
-    CHECK(jsGlobalStr(c, "__s") == "0,900,1000,100");
+    CHECK(jsGlobalStr(c, "__s") == "0,900,1000,100,0");
     CHECK(jsGlobalStr(c, "__ends") == "1");
     v->setProperty("scrollY", "0");      // 离阈重新武装
     v->setProperty("scrollY", "900");
@@ -4169,6 +4305,7 @@ int main() {
     test_root_onkeydown_js_surface();
     test_keyup_pointer_js_surface();
     test_keys_module_and_virtual_keyboard_surface();
+    test_gesture_wheel_js_surface();
     test_clipboard_js_roundtrip();
     test_window_viewport_surface();
     test_frame_stats_extension();

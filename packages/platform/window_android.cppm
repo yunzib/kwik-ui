@@ -22,9 +22,10 @@ import std;
  *   swapchain；APP_CMD_DESTROY 才发 WindowClose（应用真正退出）
  * - 呈现：Vulkan VK_KHR_android_surface（GetNativeHandle 返回
  *   ANativeWindow*）；软件路径不可用（呈现由合成器管理）
- * - 输入：AInputQueue（Motion/Key 事件）→ RawEvent 翻译；首版取主指针
- *   （RawEvent.pointerId 天然支持多点，扩展后置）；软键盘经 JNI
- *   InputMethodManager（后置）
+ * - 输入：AInputQueue（Motion/Key 事件）→ RawEvent 翻译；多点触控逐指针
+ *   下发 pointerId（支持 Pinch/Rotate 双指手势；ACTION_CANCEL 对全部活跃
+ *   指针逐个发 Cancel）；滚轮 ACTION_SCROLL → RawEvent::Scroll（Line 单位）；
+ *   软键盘经 JNI InputMethodManager（后置）
  * - DPI：AConfiguration 密度 ÷ 160 基准（与 win32 GetDpiScale 同口径）
  */
 export class PlatformWindowAndroid : public PlatformWindow {

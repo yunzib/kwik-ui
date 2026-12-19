@@ -18,6 +18,7 @@ module;
 module kwik.platform.android_window;
 
 import kwik.core.log;
+import kwik.event;
 import std;
 
 #include "kwik/compat.h"    // kwik::erase_if（须在 import std 之后）
@@ -867,27 +868,71 @@ std::int32_t PlatformWindowAndroid::onInputEvent(void *event) {
     if (rawCallback_ == nullptr) return 0;
     std::int32_t type = AInputEvent_getType(ev);
     if (type == AINPUT_EVENT_TYPE_MOTION) {
-        // 首版取主指针（index 0）；多点经 pointerId 扩展后置
-        size_t p = 0;
-        RawEvent out;
-        out.device = RawEvent::Device::Touch;
-        out.pointerId = static_cast<std::uint32_t>(AMotionEvent_getPointerId(ev, p));
-        out.x = AMotionEvent_getX(ev, p);
-        out.y = AMotionEvent_getY(ev, p);
-        out.pressure = AMotionEvent_getPressure(ev, p);
-        out.button = 1;    // 触摸视为左键
-        switch (AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK) {
-        case AMOTION_EVENT_ACTION_DOWN:    out.action = RawEvent::Action::Down; break;
-        case AMOTION_EVENT_ACTION_MOVE:    out.action = RawEvent::Action::Move; break;
-        case AMOTION_EVENT_ACTION_UP:      out.action = RawEvent::Action::Up; break;
-        case AMOTION_EVENT_ACTION_CANCEL:  out.action = RawEvent::Action::Cancel; break;
-        default: return 0;    // 多点 POINTER_DOWN/UP 细节后置
+        const int32_t rawAction = AMotionEvent_getAction(ev);
+        const int32_t masked = rawAction & AMOTION_EVENT_ACTION_MASK;
+        const std::size_t count = AMotionEvent_getPointerCount(ev);
+        // 逐指针翻译（多点触控：Pinch/Rotate 需第二指独立 pointerId 事件）
+        auto emitTouch = [&](std::size_t idx, RawEvent::Action act) {
+            if (idx >= count) return;
+            RawEvent out;
+            out.device = RawEvent::Device::Touch;
+            out.action = act;
+            out.pointerId = static_cast<std::uint32_t>(AMotionEvent_getPointerId(ev, idx));
+            out.x = AMotionEvent_getX(ev, idx);
+            out.y = AMotionEvent_getY(ev, idx);
+            out.pressure = AMotionEvent_getPressure(ev, idx);
+            out.button = 1;    // 触摸视为左键
+            Log::debug("[android] motion -> {} @ {:.0f},{:.0f} id={} (event={})", static_cast<int>(act), out.x, out.y,
+                       out.pointerId, static_cast<const void *>(ev));
+            rawCallback_(out);
+        };
+        auto actionIndex = [&]() -> std::size_t {
+            return static_cast<std::size_t>((rawAction & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                                            >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+        };
+
+        if (masked == AMOTION_EVENT_ACTION_SCROLL) {
+            // 鼠标滚轮/触控板：VSCROLL -1(下)..1(上) / HSCROLL -1(左)..1(右)
+            // 框架口径 scrollY 正=上滚、scrollX 负=右滚（偏移增大）→ H 取负
+            const float v = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_VSCROLL, 0);
+            const float h = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_HSCROLL, 0);
+            if (v == 0.0f && h == 0.0f) return 0;
+            RawEvent out;
+            out.device = RawEvent::Device::Mouse;
+            out.action = RawEvent::Action::Scroll;
+            out.pointerId = static_cast<std::uint32_t>(AMotionEvent_getPointerId(ev, 0));
+            out.x = AMotionEvent_getX(ev, 0);
+            out.y = AMotionEvent_getY(ev, 0);
+            out.scrollY = v;
+            out.scrollX = -h;
+            out.deltaMode = ScrollDeltaMode::Line;
+            rawCallback_(out);
+            return 1;
         }
-        Log::debug("[android] motion -> {} @ {:.0f},{:.0f} (event={})",
-                   static_cast<int>(out.action), out.x, out.y,
-                   static_cast<const void *>(ev));
-        rawCallback_(out);
-        return 1;
+
+        switch (masked) {
+        case AMOTION_EVENT_ACTION_DOWN:
+            emitTouch(0, RawEvent::Action::Down);
+            return 1;
+        case AMOTION_EVENT_ACTION_POINTER_DOWN:
+            emitTouch(actionIndex(), RawEvent::Action::Down);
+            return 1;
+        case AMOTION_EVENT_ACTION_MOVE:
+            // MOVE 事件携带全部活跃指针最新坐标：逐指针下发（单指即原单条行为）
+            for (std::size_t i = 0; i < count; ++i) emitTouch(i, RawEvent::Action::Move);
+            return 1;
+        case AMOTION_EVENT_ACTION_UP:
+            emitTouch(0, RawEvent::Action::Up);
+            return 1;
+        case AMOTION_EVENT_ACTION_POINTER_UP:
+            emitTouch(actionIndex(), RawEvent::Action::Up);
+            return 1;
+        case AMOTION_EVENT_ACTION_CANCEL:
+            // 系统取消整个手势：对全部活跃指针逐个发 Cancel（PointerCancel 收口）
+            for (std::size_t i = 0; i < count; ++i) emitTouch(i, RawEvent::Action::Cancel);
+            return 1;
+        default: return 0;
+        }
     }
     if (type == AINPUT_EVENT_TYPE_KEY) {
         std::uint32_t code = static_cast<std::uint32_t>(AKeyEvent_getKeyCode(ev));

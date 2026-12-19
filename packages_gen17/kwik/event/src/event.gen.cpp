@@ -49,7 +49,12 @@ int dispatchEventTypeToCode(DispatchEvent::Type t) {
     case DispatchEvent::Type::ContextMenu: return 28;    // 右键上下文菜单（与 ViewEventHandlers 槽位同源）
     case DispatchEvent::Type::WindowStateChanged: return 29;    // 窗口状态翻转（最大化/还原/最小化）
     case DispatchEvent::Type::WindowBack: return 30;            // 系统返回（Android 侧滑/BACK 合成；根声明消费）
-    // Pinch/Rotate 暂未分配给 JS 回调
+    case DispatchEvent::Type::PinchBegin: return 13;
+    case DispatchEvent::Type::PinchMove: return 14;
+    case DispatchEvent::Type::PinchEnd: return 15;
+    case DispatchEvent::Type::RotateBegin: return 16;
+    case DispatchEvent::Type::RotateMove: return 17;
+    case DispatchEvent::Type::RotateEnd: return 18;
     default: return -1;
     }
 }
@@ -120,6 +125,208 @@ void PointerTracker::reset() {
 // ============================================================================
 // GestureRecognizer
 // ============================================================================
+namespace {
+
+/// 角度单位换算与 [-180,180] 归一（跨 ±180° 边界不跳变）
+constexpr float kDegPerRad = 180.0f / 3.14159265358979323846f;
+
+float wrapAngleDeg(float deg) {
+    while (deg > 180.0f) deg -= 360.0f;
+    while (deg < -180.0f) deg += 360.0f;
+    return deg;
+}
+
+float angleDegOf(const Point &a, const Point &b) {
+    return std::atan2(b.y - a.y, b.x - a.x) * kDegPerRad;
+}
+
+}    // namespace
+
+Point GestureRecognizer::gesturePoint(const PointerTracker &tracker, std::int32_t id, const RawEvent &raw) const {
+    // 本次原始事件对应的指针取 raw 坐标（Move/Up/Cancel 时 tracker 尚未 update）；
+    // 另一指取 tracker 中已记录的最新位置
+    if (raw.pointerId == id) return {raw.x, raw.y};
+    const auto *ps = tracker.get(id);
+    return ps ? Point{ps->lastX, ps->lastY} : Point{0.0f, 0.0f};
+}
+
+void GestureRecognizer::beginTwoFinger(EventTarget *root, PointerTracker &tracker, const RawEvent &raw,
+                                       std::vector<DispatchEvent> &out) {
+    if (!root || twoFinger_.active) return;
+    std::vector<std::pair<std::int32_t, const PointerTracker::PointerState *>> actives;
+    for (const auto &[id, ps] : tracker.pointers()) {
+        if (ps.active) actives.emplace_back(id, &ps);
+    }
+    if (actives.size() < 2) return;
+    // 主指 = 最早按下（downTime 最小，并列取小 pointerId）；副指 = 其余中最先按下者
+    std::sort(actives.begin(), actives.end(), [](const auto &a, const auto &b) {
+        if (a.second->downTime != b.second->downTime) return a.second->downTime < b.second->downTime;
+        return a.first < b.first;
+    });
+    const std::int32_t aId = actives[0].first;
+    const std::int32_t bId = actives[1].first;
+
+    // 多指交互期间抑制 Tap/Pan（双指点击不误报单击/拖动）；新按下指针清旧标记
+    for (const auto &entry : actives) multiTouchIds_.insert(entry.first);
+
+    // 第二指加入时收尾在途单指 Pan（切入双指手势，拖动生命周期先闭合）
+    for (const auto &[pid, panning] : panStarted_) {
+        if (!panning) continue;
+        const auto *ps = tracker.get(pid);
+        if (!ps) continue;
+        DispatchEvent panEnd;
+        panEnd.type = DispatchEvent::Type::PanEnd;
+        panEnd.pointerId = pid;
+        panEnd.timestamp = raw.timestamp;
+        panEnd.globalX = ps->lastX;
+        panEnd.globalY = ps->lastY;
+        panEnd.panDx = ps->lastX - ps->downX;
+        panEnd.panDy = ps->lastY - ps->downY;
+        panEnd.presetTarget = ps->pressTarget;
+        out.push_back(panEnd);
+    }
+    panStarted_.clear();
+
+    if (auto *psA = tracker.get(aId)) {
+        if (!psA->pressTarget) {
+            const_cast<PointerTracker::PointerState *>(psA)->pressTarget = root->hitTest(Point{psA->downX, psA->downY});
+        }
+    }
+    const Point pa = gesturePoint(tracker, aId, raw);
+    const Point pb = gesturePoint(tracker, bId, raw);
+
+    twoFinger_ = TwoFingerState{};
+    twoFinger_.active = true;
+    twoFinger_.primaryId = aId;
+    twoFinger_.secondaryId = bId;
+    twoFinger_.target = tracker.get(aId) ? tracker.get(aId)->pressTarget : nullptr;
+    twoFinger_.startCx = (pa.x + pb.x) * 0.5f;
+    twoFinger_.startCy = (pa.y + pb.y) * 0.5f;
+    twoFinger_.startDist = std::hypot(pb.x - pa.x, pb.y - pa.y);
+    twoFinger_.lastAngle = angleDegOf(pa, pb);
+}
+
+void GestureRecognizer::updateTwoFinger(const PointerTracker &tracker, const RawEvent &raw, std::uint64_t ts,
+                                        std::vector<DispatchEvent> &out) {
+    if (!twoFinger_.active) return;
+    const Point pa = gesturePoint(tracker, twoFinger_.primaryId, raw);
+    const Point pb = gesturePoint(tracker, twoFinger_.secondaryId, raw);
+    const float dist = std::hypot(pb.x - pa.x, pb.y - pa.y);
+    if (dist < 0.001f) return;    // 双指重合：几何无定义，保持基线等待分离
+
+    // 累计旋转角（逐帧短线差归一化累加，避免 ±180° 跳变）
+    const float angle = angleDegOf(pa, pb);
+    twoFinger_.rotation += wrapAngleDeg(angle - twoFinger_.lastAngle);
+    twoFinger_.lastAngle = angle;
+
+    const float cx = (pa.x + pb.x) * 0.5f;
+    const float cy = (pa.y + pb.y) * 0.5f;
+    twoFinger_.dx = cx - twoFinger_.startCx;
+    twoFinger_.dy = cy - twoFinger_.startCy;
+    twoFinger_.scale = twoFinger_.startDist > 0.5f ? dist / twoFinger_.startDist : 1.0f;
+
+    // ── Pinch：双指间距变化超阈值启动（Begin 帧同时跟一条 Move，对齐 Pan 口径）──
+    if (!twoFinger_.pinchStarted && twoFinger_.startDist > 0.5f
+        && std::abs(dist - twoFinger_.startDist) > kPinchThreshold) {
+        twoFinger_.pinchStarted = true;
+        DispatchEvent begin;
+        begin.type = DispatchEvent::Type::PinchBegin;
+        begin.pointerId = twoFinger_.primaryId;
+        begin.timestamp = ts;
+        begin.globalX = twoFinger_.startCx;    // Begin 位置 = 基线质心，位移/倍率为原点值
+        begin.globalY = twoFinger_.startCy;
+        begin.pinchScale = 1.0f;
+        begin.presetTarget = twoFinger_.target;
+        out.push_back(begin);
+    }
+    // ── Rotate：双指夹角累计变化超阈值启动（顺时针为正）──
+    if (!twoFinger_.rotateStarted && std::abs(twoFinger_.rotation) > kRotateThresholdDeg) {
+        twoFinger_.rotateStarted = true;
+        DispatchEvent begin;
+        begin.type = DispatchEvent::Type::RotateBegin;
+        begin.pointerId = twoFinger_.primaryId;
+        begin.timestamp = ts;
+        begin.globalX = twoFinger_.startCx;
+        begin.globalY = twoFinger_.startCy;
+        begin.rotation = 0.0f;
+        begin.presetTarget = twoFinger_.target;
+        out.push_back(begin);
+    }
+    // 两个手势可同时进行（缩放+旋转复合手势各自出事件）
+    if (twoFinger_.pinchStarted) {
+        DispatchEvent move;
+        move.type = DispatchEvent::Type::PinchMove;
+        move.pointerId = twoFinger_.primaryId;
+        move.timestamp = ts;
+        move.globalX = cx;
+        move.globalY = cy;
+        move.panDx = twoFinger_.dx;
+        move.panDy = twoFinger_.dy;
+        move.pinchScale = twoFinger_.scale;
+        move.presetTarget = twoFinger_.target;
+        out.push_back(move);
+    }
+    if (twoFinger_.rotateStarted) {
+        DispatchEvent move;
+        move.type = DispatchEvent::Type::RotateMove;
+        move.pointerId = twoFinger_.primaryId;
+        move.timestamp = ts;
+        move.globalX = cx;
+        move.globalY = cy;
+        move.panDx = twoFinger_.dx;
+        move.panDy = twoFinger_.dy;
+        move.rotation = twoFinger_.rotation;
+        move.presetTarget = twoFinger_.target;
+        out.push_back(move);
+    }
+}
+
+void GestureRecognizer::finishTwoFinger(const PointerTracker &tracker, const RawEvent &raw, std::uint64_t ts,
+                                        std::vector<DispatchEvent> &out) {
+    if (!twoFinger_.active) return;
+    const Point pa = gesturePoint(tracker, twoFinger_.primaryId, raw);
+    const Point pb = gesturePoint(tracker, twoFinger_.secondaryId, raw);
+    const float dist = std::hypot(pb.x - pa.x, pb.y - pa.y);
+    if (dist >= 0.001f) {
+        const float angle = angleDegOf(pa, pb);
+        twoFinger_.rotation += wrapAngleDeg(angle - twoFinger_.lastAngle);
+        twoFinger_.lastAngle = angle;
+    }
+    const float cx = (pa.x + pb.x) * 0.5f;
+    const float cy = (pa.y + pb.y) * 0.5f;
+    twoFinger_.dx = cx - twoFinger_.startCx;
+    twoFinger_.dy = cy - twoFinger_.startCy;
+    if (twoFinger_.startDist > 0.5f && dist >= 0.001f) twoFinger_.scale = dist / twoFinger_.startDist;
+
+    if (twoFinger_.pinchStarted) {
+        DispatchEvent end;
+        end.type = DispatchEvent::Type::PinchEnd;
+        end.pointerId = twoFinger_.primaryId;
+        end.timestamp = ts;
+        end.globalX = cx;
+        end.globalY = cy;
+        end.panDx = twoFinger_.dx;
+        end.panDy = twoFinger_.dy;
+        end.pinchScale = twoFinger_.scale;
+        end.presetTarget = twoFinger_.target;
+        out.push_back(end);
+    }
+    if (twoFinger_.rotateStarted) {
+        DispatchEvent end;
+        end.type = DispatchEvent::Type::RotateEnd;
+        end.pointerId = twoFinger_.primaryId;
+        end.timestamp = ts;
+        end.globalX = cx;
+        end.globalY = cy;
+        end.panDx = twoFinger_.dx;
+        end.panDy = twoFinger_.dy;
+        end.rotation = twoFinger_.rotation;
+        end.presetTarget = twoFinger_.target;
+        out.push_back(end);
+    }
+    clearTwoFinger();
+}
+
 void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, const RawEvent &raw,
                                 std::vector<DispatchEvent> &out) {
     std::uint64_t ts = raw.timestamp;
@@ -180,8 +387,16 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
             }
         }
 
-        // ── Pan 检测 ──
-        if (ps && ps->active) {
+        // ── 双指手势（Pinch / Rotate）优先于单指 Pan ──
+        if (twoFinger_.active) {
+            if (pid == twoFinger_.primaryId || pid == twoFinger_.secondaryId) {
+                updateTwoFinger(tracker, raw, ts, out);
+            }
+            break;
+        }
+
+        // ── Pan 检测（多指交互参与者不产生 Pan）──
+        if (ps && ps->active && multiTouchIds_.count(pid) == 0) {
             if (!ps->pressTarget) {
                 const_cast<PointerTracker::PointerState *>(ps)->pressTarget =
                     root->hitTest(Point{ps->downX, ps->downY});
@@ -218,7 +433,8 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
     }
     // ── 鼠标/触摸按下 ───────────────────────────────
     case RawEvent::Action::Down: {
-        // 记录按下位置并缓存 hitTest 结果
+        // 记录按下位置并缓存 hitTest 结果（新触点清多指残留标记）
+        multiTouchIds_.erase(pid);
         auto *ps = tracker.get(pid);
         if (ps) { const_cast<PointerTracker::PointerState *>(ps)->pressTarget = root->hitTest(Point{raw.x, raw.y}); }
 
@@ -232,10 +448,25 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
         pointerEvt.button = raw.button;
         if (ps && ps->pressTarget) { pointerEvt.presetTarget = ps->pressTarget; }
         out.push_back(pointerEvt);
+
+        // 第二指按下：建立双指几何基线（或已在双指手势中时标记第三指）
+        if (twoFinger_.active) {
+            multiTouchIds_.insert(pid);
+        } else {
+            int activeCount = 0;
+            for (const auto &[id, st] : tracker.pointers()) {
+                if (st.active) ++activeCount;
+            }
+            if (activeCount >= 2) beginTwoFinger(root, tracker, raw, out);
+        }
         break;
     }
     // ── 鼠标/触摸抬起 ───────────────────────────────
     case RawEvent::Action::Up: {
+        // 双指手势收尾必须先于 PointerUp / Tap 判定（手势生命周期先闭合）
+        if (twoFinger_.active && (pid == twoFinger_.primaryId || pid == twoFinger_.secondaryId)) {
+            finishTwoFinger(tracker, raw, ts, out);
+        }
         auto *ps = tracker.get(pid);
         // PanEnd 判定 + pan 标志清理（原无条件 erase 前移——hadPan 供下方产出）
         bool hadPan = panStarted_.erase(pid) > 0;
@@ -244,10 +475,11 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
             float dy = raw.y - ps->downY;
             float dist = std::sqrt(dx * dx + dy * dy);
             std::uint64_t elapsed = ts - ps->downTime;
+            const bool suppressed = multiTouchIds_.count(pid) > 0;
 
-            // Tap 判定: 移动小 + 时间短（点击类手势仅无/左键——右/中键不产
-            // Tap，其按键语义已在 button 字段可分辨）
-            if (raw.button <= 1 && elapsed < kTapTimeout && dist < kTapDistance) {
+            // Tap 判定: 移动小 + 时间短 + 单指交互（多指参与者不产 Tap；
+            // 点击类手势仅无/左键——右/中键不产 Tap）
+            if (!suppressed && raw.button <= 1 && elapsed < kTapTimeout && dist < kTapDistance) {
                 DispatchEvent tapEvt;
                 tapEvt.type = DispatchEvent::Type::Tap;
                 tapEvt.pointerId = pid;
@@ -257,6 +489,30 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
                 tapEvt.button = raw.button;
                 tapEvt.presetTarget = ps->pressTarget;
                 out.push_back(tapEvt);
+
+                // DoubleTap：同一目标 400ms/6px 内第二击 → Tap 后再补 DoubleTap；
+                // 触发即清锚（三连击重新计锚，不连锁）；首击只记锚等第二击
+                const bool sameTarget = ps->pressTarget != nullptr && lastTapTarget_ == ps->pressTarget;
+                const bool inTime = lastTapTime_ != 0 && ts >= lastTapTime_
+                                    && (ts - lastTapTime_) <= kDoubleTapTimeout;
+                const bool inDist = std::abs(raw.x - lastTapX_) <= kDoubleTapDistance
+                                    && std::abs(raw.y - lastTapY_) <= kDoubleTapDistance;
+                if (sameTarget && inTime && inDist) {
+                    DispatchEvent dbl = tapEvt;
+                    dbl.type = DispatchEvent::Type::DoubleTap;
+                    out.push_back(dbl);
+                    lastTapTime_ = 0;
+                    lastTapTarget_ = nullptr;
+                } else {
+                    lastTapTime_ = ts;
+                    lastTapX_ = raw.x;
+                    lastTapY_ = raw.y;
+                    lastTapTarget_ = ps->pressTarget;
+                }
+            } else {
+                // 非 Tap 结束（拖动/超时/多指）清 DoubleTap 锚，防陈旧组合
+                lastTapTime_ = 0;
+                lastTapTarget_ = nullptr;
             }
 
             // PanEnd: 拖动生命周期收尾（此前仅枚举存在、从未生成——组件
@@ -286,10 +542,17 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
             upEvt.presetTarget = ps->pressTarget;
             out.push_back(upEvt);
         }
+        multiTouchIds_.erase(pid);
         break;
     }
     // ── 捕获被夺 / 合成取消（WM_CAPTURECHANGED 常规路径）──
     case RawEvent::Action::Cancel: {
+        // 双指手势中取消：先补手势 End（同 PanEnd 先于 PointerCancel 口径）
+        if (twoFinger_.active && (pid == twoFinger_.primaryId || pid == twoFinger_.secondaryId)) {
+            finishTwoFinger(tracker, raw, ts, out);
+        }
+        lastTapTime_ = 0;    // 取消打断双击序列
+        lastTapTarget_ = nullptr;
         // 原落 default → panStarted_ 残留：pan 进行中被夺后同 pointerId
         // 再拖直接 PanMove 永无 PanBegin。清 pan/按压状态并透传取消
         bool hadPan = panStarted_.erase(pid) > 0;
@@ -322,6 +585,7 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
             if (ps && ps->pressTarget) { cancelEvt.presetTarget = ps->pressTarget; }
             out.push_back(cancelEvt);
         }
+        multiTouchIds_.erase(pid);
         break;
     }
     // ── 滚轮 ────────────────────────────────────────
@@ -334,6 +598,8 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
         scrollEvt.globalY = raw.y;
         scrollEvt.scrollX = raw.scrollX;
         scrollEvt.scrollY = raw.scrollY;
+        scrollEvt.deltaMode = raw.deltaMode;    // 单位原样透传（容器/JS 按 deltaMode 归一）
+        scrollEvt.scrollInertia = raw.scrollInertia;
         out.push_back(scrollEvt);
         break;
     }
@@ -341,6 +607,7 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
     case RawEvent::Action::ContextMenu: {
         DispatchEvent ctxEvt;
         ctxEvt.type = DispatchEvent::Type::ContextMenu;
+        ctxEvt.pointerId = pid;
         ctxEvt.timestamp = ts;
         ctxEvt.globalX = raw.x;
         ctxEvt.globalY = raw.y;
@@ -631,10 +898,14 @@ bool EventDispatcher::dispatch(EventTarget *root, const DispatchEvent &event) {
         //（CharInput 不冒泡，文本输入不触发全局钩子）；原始指针与 HoverMove
         // 冒泡支撑容器级 onPointer*/onHoverMove 观察面；组件消费即止。
         if (event.type == DispatchEvent::Type::Tap || event.type == DispatchEvent::Type::LongPress
-            || event.type == DispatchEvent::Type::PanBegin || event.type == DispatchEvent::Type::PanMove
-            || event.type == DispatchEvent::Type::PanEnd || event.type == DispatchEvent::Type::KeyAction
-            || event.type == DispatchEvent::Type::KeyUp || event.type == DispatchEvent::Type::PointerDown
-            || event.type == DispatchEvent::Type::PointerMove || event.type == DispatchEvent::Type::PointerUp
+            || event.type == DispatchEvent::Type::DoubleTap || event.type == DispatchEvent::Type::PanBegin
+            || event.type == DispatchEvent::Type::PanMove || event.type == DispatchEvent::Type::PanEnd
+            || event.type == DispatchEvent::Type::PinchBegin || event.type == DispatchEvent::Type::PinchMove
+            || event.type == DispatchEvent::Type::PinchEnd || event.type == DispatchEvent::Type::RotateBegin
+            || event.type == DispatchEvent::Type::RotateMove || event.type == DispatchEvent::Type::RotateEnd
+            || event.type == DispatchEvent::Type::KeyAction || event.type == DispatchEvent::Type::KeyUp
+            || event.type == DispatchEvent::Type::PointerDown || event.type == DispatchEvent::Type::PointerMove
+            || event.type == DispatchEvent::Type::PointerUp || event.type == DispatchEvent::Type::PointerCancel
             || event.type == DispatchEvent::Type::HoverMove) {
             for (EventTarget *v = event.presetTarget->parent(); v; v = v->parent()) {
                 if (fireOnTarget(v, event)) { return true; }
@@ -661,12 +932,17 @@ bool EventDispatcher::dispatch(EventTarget *root, const DispatchEvent &event) {
 
         // 目标 onEvent 已消费（下拉菜单/时间滚轮等自持滚动的浮层）→ 不再
         // 走祖先滚动链：否则浮层滚轮同时滚动页面，浮层与锚点脱离
-        //（View::onEvent 对滚轮无槽位恒 false，普通组件链路零变化）
+        //（View::onEvent 普通节点无 onWheel 恒 false，组件链路零变化）
         if (fireOnTarget(target, event)) return true;
+        // onWheel 观察/消费槽冒泡：子级未消费（含无槽位）沿祖先链上探，
+        // 任一祖先返回 true 即消费并阻断后续滚动（可用于自定义滚轮交互）
+        for (EventTarget *v = target->parent(); v; v = v->parent()) {
+            if (fireOnTarget(v, event)) return true;
+        }
 
         for (EventTarget *v = target; v; v = v->parent()) {
             if (!v->scrollable()) continue;
-            if (v->applyScroll(event.scrollX, event.scrollY)) break;    // 完整消费 → 停链
+            if (v->applyScroll(event.scrollX, event.scrollY, event.deltaMode)) break;    // 完整消费 → 停链
         }
         return true;
     }

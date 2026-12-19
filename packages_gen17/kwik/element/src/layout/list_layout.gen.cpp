@@ -250,21 +250,27 @@ bool ListLayout::onEvent(const DispatchEvent &event) {
 // 已消费的祖先 subtreeDirty_ 重新置位 → 无事件帧级联重建且行在 identity
 // 矩阵下重编（rebuild 分支无 translate）→ 幽灵帧。
 // ============================================================================
-bool ListLayout::applyScroll(float dx, float dy) {
-    const float kFactor = -30.0f;
+bool ListLayout::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
+    // 单位归一：Line=行格×30（既有手感）/ Pixel=像素直滚 / Page=列表视口页
     if (container_.scrollDir == ScrollDirection::Vertical) {
+        const float extent = std::max(1.0f, frame.height - props.padding.vertical() - headerHeight() - footerHeight());
+        float factor = -30.0f;
+        if (mode == ScrollDeltaMode::Pixel) factor = -1.0f;
+        else if (mode == ScrollDeltaMode::Page) factor = -extent;
         const float before = scrollOffset.y;
-        const float used = (dy != 0 ? dy : dx) * kFactor;
-        float maxY = std::max(0.0f, contentSize.height
-                                        - (frame.height - props.padding.vertical() - headerHeight() - footerHeight()));
+        const float used = (dy != 0 ? dy : dx) * factor;
+        float maxY = std::max(0.0f, contentSize.height - extent);
         scrollOffset.y = std::clamp(before + used, 0.0f, maxY);
         markAllDirty();
         return std::abs(scrollOffset.y - before) >= std::abs(used) - 0.5f;    // 完整消费判定
     }
+    const float extent = std::max(1.0f, frame.width - props.padding.horizontal() - headerWidth() - footerWidth());
+    float factor = -30.0f;
+    if (mode == ScrollDeltaMode::Pixel) factor = -1.0f;
+    else if (mode == ScrollDeltaMode::Page) factor = -extent;
     const float before = scrollOffset.x;
-    const float used = (dx != 0 ? dx : dy) * kFactor;
-    float maxX = std::max(0.0f, contentSize.width
-                                    - (frame.width - props.padding.horizontal() - headerWidth() - footerWidth()));
+    const float used = (dx != 0 ? dx : dy) * factor;
+    float maxX = std::max(0.0f, contentSize.width - extent);
     scrollOffset.x = std::clamp(before + used, 0.0f, maxX);
     markAllDirty();
     return std::abs(scrollOffset.x - before) >= std::abs(used) - 0.5f;

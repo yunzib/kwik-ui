@@ -565,7 +565,7 @@ FPS 低属正常）；拖动/动画期间应明显升高。若持续偏低，检
 - **软键盘（IME）**：未接入系统输入法；输入框可聚焦、光标自绘，暂无弹出键盘
 - **扩展**：chart / gauge 可用；g3d 依赖的 fastgltf 用了 `__crc32ch` 内建，
   鸿蒙 clang 15 不支持，未入 cxx17 鸿蒙构建；video（FFmpeg）未接线
-- **多点触控**：当前只取主指针（pointer 0），多指手势未支持
+- **多点触控**：壳侧遍历 `touchPoints[]` 逐触点按 `type` 转发 `onTouch`（各自 `id` → `pointerId`），支撑 `onPinch*/onRotate*`；系统 CANCEL 逐点透传 `PointerCancel`
 - **surface 生命周期**：XComponent surface 销毁（页面退出/组件移除）按
   `WindowClose` 处理，语义 = 退出应用；后台挂起/恢复的精细语义后续补充
 - **横竖屏/分屏**：`onSurfaceChanged` 已接（重建 swapchain 与布局），复杂

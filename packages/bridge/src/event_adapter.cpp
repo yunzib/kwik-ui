@@ -85,8 +85,9 @@ void callJs0(JSContext *ctx, const JsHandler &h, const char *tag) {
     JS_FreeValue(ctx, ret);
 }
 
-/** @brief 构造指针事件对象 { x, y, gx, gy, dx, dy }（局部 + 窗口双载；
- *  dx/dy 为 pan 族相对按下点累计位移，其余事件恒 0） */
+/** @brief 构造指针/手势事件对象 { x, y, gx, gy, dx, dy, pointerId, button, scale, rotation }
+ *  （局部 + 窗口双载；dx/dy 为 pan/双指手势相对起点累计位移，scale 仅 Pinch 族
+ *  有效（默认 1），rotation 仅 Rotate 族有效（度，默认 0）） */
 JSValue makePointerEvent(JSContext *ctx, const PointerArgs &a) {
     JSValue obj = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, obj, "x", JS_NewFloat64(ctx, static_cast<double>(a.x)));
@@ -97,6 +98,8 @@ JSValue makePointerEvent(JSContext *ctx, const PointerArgs &a) {
     JS_SetPropertyStr(ctx, obj, "dy", JS_NewFloat64(ctx, static_cast<double>(a.dy)));
     JS_SetPropertyStr(ctx, obj, "pointerId", JS_NewInt32(ctx, a.pointerId));
     JS_SetPropertyStr(ctx, obj, "button", JS_NewInt32(ctx, a.button));
+    JS_SetPropertyStr(ctx, obj, "scale", JS_NewFloat64(ctx, static_cast<double>(a.scale)));
+    JS_SetPropertyStr(ctx, obj, "rotation", JS_NewFloat64(ctx, static_cast<double>(a.rotation)));
     return obj;
 }
 
@@ -278,12 +281,14 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     };
     bindPointer("onClick", view.handlers.onClick);
     bindPointer("onLongPress", view.handlers.onLongPress);
+    bindPointer("onDoubleTap", view.handlers.onDoubleTap);    // 同目标 400ms/6px 双击（第二击 Tap 后补发）
     bindPointer("onHoverEnter", view.handlers.onHoverEnter);
     bindPointer("onHoverMove", view.handlers.onHoverMove);
     bindPointer("onHoverLeave", view.handlers.onHoverLeave);
     bindPointer("onPointerDown", view.handlers.onPointerDown);
     bindPointer("onPointerMove", view.handlers.onPointerMove);
     bindPointer("onPointerUp", view.handlers.onPointerUp);
+    bindPointer("onPointerCancel", view.handlers.onPointerCancel);    // 捕获被夺/系统取消（同原始指针载荷）
     bindPointer("onContextMenu", view.handlers.onContextMenu);
     // ── 拖动手势: onPanBegin / onPanMove / onPanEnd ──
     // 位移超 5px 阈值起拖；载荷 dx/dy = 相对按下点累计位移（PanBegin=0）；
@@ -292,6 +297,16 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     bindPointer("onPanBegin", view.handlers.onPanBegin);
     bindPointer("onPanMove", view.handlers.onPanMove);
     bindPointer("onPanEnd", view.handlers.onPanEnd);
+    // ── 双指手势: Pinch / Rotate 三段（与 Pan 同生命周期口径）──
+    // 载荷 {x,y,gx,gy,dx,dy,scale,rotation,pointerId,button}：
+    // Pinch 用 scale（相对起点倍率，Begin=1）+ 质心 dx/dy；
+    // Rotate 用 rotation（累计角度°，顺时针为正，Begin=0）+ 质心 dx/dy
+    bindPointer("onPinchBegin", view.handlers.onPinchBegin);
+    bindPointer("onPinchMove", view.handlers.onPinchMove);
+    bindPointer("onPinchEnd", view.handlers.onPinchEnd);
+    bindPointer("onRotateBegin", view.handlers.onRotateBegin);
+    bindPointer("onRotateMove", view.handlers.onRotateMove);
+    bindPointer("onRotateEnd", view.handlers.onRotateEnd);
 
     // ── onKeyDown / onKeyUp: 键盘按下/抬起（全局快捷键/祖先观察面）──
     // KeyAction/KeyUp 载荷走 x=keyCode / y=modifiers 位置参数通道（与 resize
@@ -394,9 +409,27 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
         };
     }
 
+    // ── onWheel (滚轮/触控板事件槽; 任意 View) ──
+    // e={x,y,gx,gy,deltaX,deltaY,deltaMode,inertia}；deltaMode 0=像素 1=行 2=页；
+    // 返回 true=消费滚轮阻断可滚祖先链，false/undefined=继续滚动（观察面）
+    if (auto h = dupHandler(ctx, props, "onWheel")) {
+        view.handlers.onWheel = [ctx, h](const WheelArgs &a) {
+            JSValue evt = JS_NewObject(ctx);
+            JS_SetPropertyStr(ctx, evt, "x", JS_NewFloat64(ctx, static_cast<double>(a.x)));
+            JS_SetPropertyStr(ctx, evt, "y", JS_NewFloat64(ctx, static_cast<double>(a.y)));
+            JS_SetPropertyStr(ctx, evt, "gx", JS_NewFloat64(ctx, static_cast<double>(a.gx)));
+            JS_SetPropertyStr(ctx, evt, "gy", JS_NewFloat64(ctx, static_cast<double>(a.gy)));
+            JS_SetPropertyStr(ctx, evt, "deltaX", JS_NewFloat64(ctx, static_cast<double>(a.deltaX)));
+            JS_SetPropertyStr(ctx, evt, "deltaY", JS_NewFloat64(ctx, static_cast<double>(a.deltaY)));
+            JS_SetPropertyStr(ctx, evt, "deltaMode", JS_NewUint32(ctx, a.deltaMode));
+            JS_SetPropertyStr(ctx, evt, "inertia", JS_NewBool(ctx, a.inertia ? 1 : 0));
+            return callJsBool(ctx, h, evt, "onWheel");
+        };
+    }
+
     // ── onScroll / onReachEnd (滚动观察面; ScrollView/LazyList) ──
-    // e={x,y,contentWidth,contentHeight,viewportWidth,viewportHeight}（逻辑像素）；
-    // onReachEnd 进入末尾阈值（reachEndThreshold，默认 32px）瞬间通报一次
+    // e={x,y,contentWidth,contentHeight,viewportWidth,viewportHeight,inertia}（逻辑像素；
+    // inertia=true 表示惯性/回弹物理帧）；onReachEnd 进入末尾阈值（默认 32px）瞬间通报一次
     auto bindScroll = [&](const char *name, std::function<void(const ScrollArgs &)> &slot) {
         if (auto h = dupHandler(ctx, props, name)) {
             slot = [ctx, h, name](const ScrollArgs &a) {
@@ -407,6 +440,7 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
                 JS_SetPropertyStr(ctx, evt, "contentHeight", JS_NewFloat64(ctx, a.contentHeight));
                 JS_SetPropertyStr(ctx, evt, "viewportWidth", JS_NewFloat64(ctx, a.viewportWidth));
                 JS_SetPropertyStr(ctx, evt, "viewportHeight", JS_NewFloat64(ctx, a.viewportHeight));
+                JS_SetPropertyStr(ctx, evt, "inertia", JS_NewBool(ctx, a.inertia ? 1 : 0));
                 (void)callJs1(ctx, h, evt, name);
             };
         }

@@ -25,20 +25,29 @@ bool View::sLayoutPhase = false;
 // ViewEventHandlers 实现
 // ============================================================================
 bool ViewEventHandlers::dispatch(int code, float localX, float localY, float globalX, float globalY,
-                                 float panDx, float panDy, std::int32_t pointerId, std::uint8_t button) {
+                                 float panDx, float panDy, std::int32_t pointerId, std::uint8_t button,
+                                 float scale, float rotation) {
     // 事件码 → 槽位映射 (与 dispatchEventTypeToCode 约定一致)
     std::function<bool(const PointerArgs &)> *slot = nullptr;
     switch (code) {
     case 0: slot = &onClick; break;         // Tap
     case 1: slot = &onLongPress; break;     // LongPress
+    case 11: slot = &onDoubleTap; break;    // DoubleTap（同目标双击；第二击 Tap 后补发）
     case 2: slot = &onHoverEnter; break;    // HoverEnter
     case 3: slot = &onHoverLeave; break;    // HoverLeave
     case 4: slot = &onHoverMove; break;     // HoverMove（悬停移动）
     case 5: slot = &onPanBegin; break;      // PanBegin（拖动开始）
     case 6: slot = &onPanMove; break;       // PanMove（拖动中）
     case 7: slot = &onPanEnd; break;        // PanEnd（拖动结束）
+    case 13: slot = &onPinchBegin; break;   // PinchBegin（双指缩放开始）
+    case 14: slot = &onPinchMove; break;    // PinchMove（双指缩放中）
+    case 15: slot = &onPinchEnd; break;     // PinchEnd（双指缩放结束）
+    case 16: slot = &onRotateBegin; break;  // RotateBegin（双指旋转开始）
+    case 17: slot = &onRotateMove; break;   // RotateMove（双指旋转中）
+    case 18: slot = &onRotateEnd; break;    // RotateEnd（双指旋转结束）
     case 8: slot = &onPointerDown; break;   // PointerDown（原始指针）
     case 9: slot = &onPointerUp; break;     // PointerUp（原始指针）
+    case 22: slot = &onPointerCancel; break; // PointerCancel（原始指针取消）
     case 12: slot = &onPointerMove; break;  // PointerMove（原始指针）
     case 28: slot = &onContextMenu; break;  // ContextMenu（与 dispatchEventTypeToCode 码 28 同源）
     case 20: slot = &onKeyDown; break;      // KeyAction（x=keyCode / y=modifiers；焦点未消费沿祖先冒泡）
@@ -50,9 +59,9 @@ bool ViewEventHandlers::dispatch(int code, float localX, float localY, float glo
     }
     if (!*slot) return false;    // 未绑定 → 不消费, 继续冒泡
     // 调用回调; 返回值为 consumed 语义 (JS 适配层调用成功恒返回 true, 异常返回 false)
-    // 键盘/resize 路径 globalX/Y 传 0（载荷语义在 x/y 通道）；pan 族 dx/dy
-    // 为相对按下点累计位移，其余事件恒 0；pointerId/button 仅原始指针载荷
-    return (*slot)(PointerArgs{localX, localY, globalX, globalY, panDx, panDy, pointerId, button});
+    // 键盘/resize 路径 globalX/Y 传 0（载荷语义在 x/y 通道）；pan/双指手势
+    // dx/dy 为相对起点累计位移，scale/rotation 仅 Pinch/Rotate 族有效
+    return (*slot)(PointerArgs{localX, localY, globalX, globalY, panDx, panDy, pointerId, button, scale, rotation});
 }
 
 /** @brief 布局控件（增量：frame 未动 且 子节点无测量变更 → 跳过子树重排） */
@@ -983,6 +992,23 @@ bool View::onEvent(const DispatchEvent &event) {
         return false;
     }
 
+    // 滚轮事件: 专属 WheelArgs 通道（deltaMode/inertia 归一化载荷）；返回
+    // false 时不消费，EventDispatcher 阶段② 继续沿可滚祖先链应用滚动
+    if (event.type == DispatchEvent::Type::Scroll) {
+        if (!handlers.onWheel) return false;
+        Point comp = scrollCompensationOf(*this);
+        WheelArgs wa;
+        wa.x = event.globalX + comp.x - frame.x;
+        wa.y = event.globalY + comp.y - frame.y;
+        wa.gx = event.globalX;
+        wa.gy = event.globalY;
+        wa.deltaX = event.scrollX;
+        wa.deltaY = event.scrollY;
+        wa.deltaMode = static_cast<std::uint8_t>(event.deltaMode);
+        wa.inertia = event.scrollInertia;
+        return handlers.onWheel(wa);
+    }
+
     // 指针/手势事件: 事件 global 是滚动视口域、frame 是未滚动域——各滚动
     // 容器的 hitTest(+scrollOffset) 已沿途做域换算，回调坐标须等额补回
     // （scrollCompensationOf 沿真祖先链累加），否则滚动视口内组件的
@@ -990,10 +1016,10 @@ bool View::onEvent(const DispatchEvent &event) {
     Point comp = scrollCompensationOf(*this);
     Point local = {event.globalX + comp.x - frame.x, event.globalY + comp.y - frame.y};
     int code = dispatchEventTypeToCode(event.type);
-    // pan 族事件透传 panDx/panDy（相对按下点累计位移），其余事件字段恒 0；
+    // pan/双指手势事件透传累计位移 + scale/rotation，其余事件字段保持默认；
     // 原始指针事件透传 pointerId/button
     return handlers.dispatch(code, local.x, local.y, event.globalX, event.globalY, event.panDx, event.panDy,
-                             event.pointerId, event.button);
+                             event.pointerId, event.button, event.pinchScale, event.rotation);
 }
 
 // 指针命中选择：pointerEvents auto/none/box-none（CSS 对应物）

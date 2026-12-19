@@ -1,5 +1,37 @@
 # 更新日志
 
+# 0.6.26 — 2026-12-19
+
+### 新增（手势事件面 / 滚轮归一 / 指针取消收口）
+- **DoubleTap 识别与手势槽位**：`GestureRecognizer` 新增双击识别（同一目标 400ms 内两次
+  Tap 且位移 ≤6px；第二击顺序产出 `Tap` 后补 `DoubleTap`，触发后清锚防三连击连锁，不同目标/
+  超时重置）；`View` 新增 `onDoubleTap` 槽并映射事件码 11，未消费沿祖先冒泡。
+- **Pinch / Rotate 双指手势**：`GestureRecognizer` 基于双指基线识别缩放（间距变化 >6px）与
+  旋转（夹角累计变化 >3°，顺时针为正），产出 `PinchBegin/Move/End`、`RotateBegin/Move/End`；
+  载荷 `scale`（相对起点倍率，Begin=1）、`rotation`（累计角度°，Begin=0）、`dx/dy`（质心
+  累计位移），Begin 位置为基线质心；双指期间抑制单指 Pan/Tap，任一指 Up/Cancel 先补 End 再
+  `PointerCancel` 收尾；事件码 13–18 映射 `View` 的 `onPinch*` / `onRotate*` 槽并支持祖先冒泡；
+  JS `PointerArgs` 载荷补 `scale` / `rotation`。
+- **多指平台输入**：Android 逐指针处理 `ACTION_POINTER_DOWN/UP`、`MOVE` 下发全部活跃指针、
+  `ACTION_CANCEL` 对全部指针发 Cancel，并支持 `ACTION_SCROLL` 滚轮；Wayland `wl_touch` 改为
+  多触点位置表（逐 id Down/Move/Up，Cancel 逐点透传）；鸿蒙壳遍历 `touchPoints[]` 按点类型
+  转发 `onTouch`（各触点 id → pointerId）。
+- **滚轮归一化（deltaMode / 惯性 / 冒泡）**：新增 `ScrollDeltaMode`（Pixel=0 / Line=1 /
+  Page=2，与 DOM deltaMode 同序）；`RawEvent` / `DispatchEvent` 携带 `deltaMode` 与
+  `scrollInertia`；`EventTarget::applyScroll(dx, dy, mode)` 由 ScrollView/Table/LazyList/
+  ListLayout/Dropdown/DateTimePicker 按单位换算（Line 保持既有步长，Pixel 直滚，Page 按视口页）；
+  Win32 横向滚轮右倾取负与 Wayland 同号；Wayland 在同一 `wl_pointer.frame` 聚合 `axis` 与
+  `axis_discrete`（离散优先）避免重复滚动，水平轴符号归一；Android `ACTION_SCROLL` 接入；
+  `View` 新增 `onWheel` 槽（载荷 `{x,y,gx,gy,deltaX,deltaY,deltaMode,inertia}`，返回 true
+  消费阻断滚动链，未消费沿祖先链上探）；`ScrollArgs` 新增 `inertia` 字段，ScrollView 惯性
+  fling / 回弹物理帧标 true。
+- **PointerCancel 事件面与平台收口**：`View` 新增 `onPointerCancel` 槽并加入祖先冒泡；
+  Win32 在窗口失活或 `WM_CANCELMODE` 时若持左键捕获先合成 PointerCancel 再收尾；Android /
+  Wayland / 鸿蒙多指取消逐指针透传；DRM 在 `SYN_DROPPED` 时合成 PointerCancel 并清按压态。
+- **文档与测试**：更新 View/ScrollView 组件文档、组件总览与 Android/鸿蒙指南；新增
+  DoubleTap/Pinch/Rotate 手势行为锁、deltaMode/onWheel/inertia 行为锁以及 JS 手势/滚轮载荷
+  行为锁。
+
 # 0.6.25 — 2026-12-19
 
 ### 新增（语义键码契约 / 平台翻译 / JS 键名）

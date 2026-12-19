@@ -746,8 +746,8 @@ bool TextView::onEvent(const DispatchEvent &event) {
         return View::onEvent(event);
     }
     if (event.type == DispatchEvent::Type::Tap) {
-        // 双击选词（连续 Tap 间隔 <400ms 且位移 <6px；事件层 DoubleTap 为
-        // 预留类型无生成点，组件内自检同 Text）；单击已由 PointerDown 定位
+        // 双击选词（连续 Tap 间隔 <400ms 且位移 <6px；事件层已产 DoubleTap/
+        // JS onDoubleTap；组件保留内联判同步吞第二击并选词，同 Text）；单击已由 PointerDown 定位
         std::size_t off = hitByteForPoint_(event.globalX, event.globalY);
         // ── 链接命中：readOnly 点击 / 编辑态 Ctrl+点击 → onLinkClick ──
         // 编辑态普通点击仍走光标定位（编辑优先）；命中即消费不冒泡，

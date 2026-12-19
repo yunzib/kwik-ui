@@ -32,10 +32,12 @@ struct PointerArgs {
     float y = 0.0f;
     float gx = 0.0f;    // 窗口坐标（滚动视口域；滚动容器内 = global + scroll）
     float gy = 0.0f;
-    float dx = 0.0f;    // pan 族专用：相对按下点的累计位移（PanBegin=0）；其余事件恒 0
+    float dx = 0.0f;    // pan/双指手势专用：相对按下点/手势起点的累计位移（Begin=0）；其余事件恒 0
     float dy = 0.0f;
-    std::int32_t pointerId = 0;    // 0=鼠标，1+=触摸/笔（原始指针槽位载荷）
+    std::int32_t pointerId = 0;    // 0=鼠标，1+=触摸/笔（原始指针/双指手势载荷）
     std::uint8_t button = 0;       // 鼠标按钮: 0 无, 1 左, 2 右, 3 中
+    float scale = 1.0f;            // Pinch 族专用：相对手势起点的累计缩放倍率（Begin=1）；其余事件恒 1
+    float rotation = 0.0f;         // Rotate 族专用：相对手势起点的累计旋转角（度，顺时针为正）；其余事件恒 0
 };
 
 /**
@@ -111,7 +113,8 @@ struct EnterArgs {
  *
  * 载荷为逻辑像素：offset = 当前滚动偏移（未滚动坐标系），content = 内容
  * 总尺寸，viewport = 可视区尺寸。atEnd = 已进入末尾阈值（onReachEnd 同
- * 载荷；进入阈值瞬间通报一次，离开后重新武装）。
+ * 载荷；进入阈值瞬间通报一次，离开后重新武装）。inertia = 本帧变化由
+ * 惯性 fling / 回弹物理驱动（拖拽/滚轮/命令式为 false）。
  */
 struct ScrollArgs {
     float offsetX = 0.0f;
@@ -121,6 +124,26 @@ struct ScrollArgs {
     float viewportWidth = 0.0f;
     float viewportHeight = 0.0f;
     bool atEnd = false;
+    bool inertia = false;
+};
+
+/**
+ * @brief 滚轮事件参数 (onWheel)
+ *
+ * x/y 为相对控件原点的局部坐标，gx/gy 为滚动视口（屏幕）坐标双载；
+ * deltaX/deltaY 单位由 deltaMode 声明（0=逻辑像素 1=行/滚轮格 2=页，
+ * 数值与 DOM WheelEvent.deltaMode 同序）；inertia=平台动量/惯性延续标记。
+ * 回调返回 true=消费滚轮（阻断后续可滚容器链），false/undefined=继续滚动。
+ */
+struct WheelArgs {
+    float x = 0.0f;
+    float y = 0.0f;
+    float gx = 0.0f;
+    float gy = 0.0f;
+    float deltaX = 0.0f;
+    float deltaY = 0.0f;
+    std::uint8_t deltaMode = 1;
+    bool inertia = false;
 };
 
 /**
@@ -149,16 +172,25 @@ struct LinkArgs {
 struct ViewEventHandlers {
     std::function<bool(const PointerArgs &)> onClick;         ///< 点击, 返回 true=消费(阻止冒泡)
     std::function<bool(const PointerArgs &)> onLongPress;     ///< 长按
+    std::function<bool(const PointerArgs &)> onDoubleTap;     ///< 双击（同一目标 400ms/6px 内两击；第二击 Tap 后补发）
     std::function<bool(const PointerArgs &)> onHoverEnter;    ///< 鼠标进入
     std::function<bool(const PointerArgs &)> onHoverMove;     ///< 悬停移动（原始坐标观察面）
     std::function<bool(const PointerArgs &)> onHoverLeave;    ///< 鼠标离开
     std::function<bool(const PointerArgs &)> onPointerDown;   ///< 原始指针按下（含 pointerId/button）
     std::function<bool(const PointerArgs &)> onPointerMove;   ///< 原始指针移动（含 pointerId/button）
     std::function<bool(const PointerArgs &)> onPointerUp;     ///< 原始指针抬起（含 pointerId/button）
+    std::function<bool(const PointerArgs &)> onPointerCancel; ///< 原始指针取消（捕获被夺/系统取消；含 pointerId/button）
     std::function<bool(const PointerArgs &)> onContextMenu;   ///< 右键上下文菜单 (返回 true=消费，阻止冒泡)
     std::function<bool(const PointerArgs &)> onPanBegin;      ///< 拖动开始（位移超 5px 阈值；dx/dy=0）
     std::function<bool(const PointerArgs &)> onPanMove;       ///< 拖动中（dx/dy=相对按下点累计位移；绑定即消费阻止上溯）
     std::function<bool(const PointerArgs &)> onPanEnd;        ///< 拖动结束（抬起/捕获被夺均收尾；自带拖拽的组件如 Slider 自身消费不透出）
+    std::function<bool(const PointerArgs &)> onPinchBegin;    ///< 双指缩放开始（scale=1、dx/dy=0，位置=基线质心）
+    std::function<bool(const PointerArgs &)> onPinchMove;     ///< 双指缩放中（scale=相对起点倍率；dx/dy=质心累计位移）
+    std::function<bool(const PointerArgs &)> onPinchEnd;      ///< 双指缩放结束（scale/dx/dy=终点累计值；取消同路收尾）
+    std::function<bool(const PointerArgs &)> onRotateBegin;   ///< 双指旋转开始（rotation=0、dx/dy=0）
+    std::function<bool(const PointerArgs &)> onRotateMove;    ///< 双指旋转中（rotation=累计角度°；顺时针为正）
+    std::function<bool(const PointerArgs &)> onRotateEnd;     ///< 双指旋转结束（rotation/dx/dy=终点累计值）
+    std::function<bool(const WheelArgs &)> onWheel;           ///< 滚轮/触控板（{x,y,gx,gy,deltaX,deltaY,deltaMode,inertia}；返回 true=消费阻断滚动链）
     std::function<bool(const PointerArgs &)> onWindowResize;  ///< 窗口尺寸变化（位置参数 x=width/y=height；dispatch 以根为唯一预设目标，仅根声明生效）
     std::function<bool(const PointerArgs &)> onWindowStateChange;  ///< 窗口状态翻转（x=0普通/1最大化/2最小化；根直投）
     std::function<bool(const PointerArgs &)> onBack;          ///< 系统返回（Android 侧滑/BACK 合成；根直投，返回 true=消费防系统默认行为）
@@ -193,7 +225,7 @@ struct ViewEventHandlers {
      */
     bool dispatch(int code, float localX, float localY, float globalX = 0.0f, float globalY = 0.0f,
                   float panDx = 0.0f, float panDy = 0.0f, std::int32_t pointerId = 0,
-                  std::uint8_t button = 0);
+                  std::uint8_t button = 0, float scale = 1.0f, float rotation = 0.0f);
 };
 
 // ============================================================================

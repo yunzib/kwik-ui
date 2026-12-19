@@ -105,7 +105,7 @@ public:
 	// ── EventTarget 接口（虚拟化滚动）──
 	bool scrollable() const override { return true; }
 	/** @brief 滚轮入口（EventDispatcher 阶段② hitTest→applyScroll，返回是否完整消费） */
-	bool applyScroll(float dx, float dy) override;
+	bool applyScroll(float dx, float dy, ScrollDeltaMode mode = ScrollDeltaMode::Line) override;
 	/** @brief 拖拽交递入口：内层越界剩余量交给本容器（只吃界内可走段） */
 	Point dragScrollBy(float dx, float dy) override;
 	/** @brief 交递惯性入口：内层松手速度交给本容器启动 fling（垂直轴） */

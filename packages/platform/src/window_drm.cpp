@@ -287,6 +287,17 @@ void PlatformWindowDRM::Impl::HandleInputEvent(InputDev &dev, const input_event 
         return;
     }
     if (dev.touch && (ev.type == EV_ABS || ev.type == EV_KEY || ev.type == EV_SYN)) {
+        // 内核输入队列丢事件（SYN_DROPPED）：触点状态不可信 → 合成 PointerCancel
+        // 收尾在途拖拽/选区，清空按压态等待下一完整触点序列
+        if (ev.type == EV_SYN && ev.code == SYN_DROPPED) {
+            if (dev.downSent) EmitTouch(dev, RawEvent::Action::Cancel, 0.0f);
+            dev.touching = false;
+            dev.downSent = false;
+            dev.justDown = false;
+            dev.justUp = false;
+            dev.moved = false;
+            return;
+        }
         HandleTouchEvent(dev, ev);
     }
 }

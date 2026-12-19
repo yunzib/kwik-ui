@@ -381,7 +381,7 @@ bool Input::onEvent(const DispatchEvent &event) {
                                          event.globalX, event.globalY});
         }
         // 双击选词（非密码；连续 Tap 间隔 <400ms 且位移 <6px，事件层
-        // DoubleTap 为预留类型无生成点，组件内自检同 Text/TextView）
+        // 已产 DoubleTap/JS onDoubleTap；组件保留内联判逐帧同步吞第二击并选词同 Text/TextView）
         if (!input_.isPassword) {
             std::size_t off = tapCursorByte(event);
             bool dbl = lastTapMs_ != 0 && (event.timestamp - lastTapMs_ < 400)

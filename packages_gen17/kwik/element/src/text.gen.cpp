@@ -409,8 +409,8 @@ bool Text::onEvent(const DispatchEvent &event) {
         if (auto *svc = selectionOf(*this)) svc->end();
         return View::onEvent(event);
     case DispatchEvent::Type::Tap: {
-        // 双击选词：连续 Tap 间隔 <400ms 且位移 <6px 判双击（事件层
-        // DoubleTap 为预留类型无生成点，组件内自检）；单击走基类 onClick 链
+        // 双击选词：连续 Tap 间隔 <400ms 且位移 <6px 判双击（事件层已产
+        // DoubleTap/JS onDoubleTap；组件保留内联判同步吞第二击并选词）；单击走基类 onClick 链
         auto *svc = selectionOf(*this);
         bool dbl = svc && lastTapMs_ != 0 && (event.timestamp - lastTapMs_ < 400)
                    && std::abs(event.globalX - lastTapX_) < 6 && std::abs(event.globalY - lastTapY_) < 6;
