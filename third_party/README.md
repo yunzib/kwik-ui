@@ -69,9 +69,33 @@
   + ffbuild/ + compat/ + libavformat/ + libavcodec/ + libavutil/
   + libswscale/ + libswresample/ 全量源码；排除 .git/ .github/ doc/ tests/ tools/
   （不删未启用组件的源码——Makefile 组件列表引用，删则升级/重配置碎）
-- 构建: 上游无 CMake 后端，由 cmake/modules/FFmpeg.cmake 驱动
+- 构建: 上游无 CMake 后端，由 cmake/FFmpeg.cmake 驱动
   Git bash configure + mingw32-make（工具缺失自动降级 Null 播放器）
 - Patches: 无
+
+### FFmpeg 合规与重链接（对外分发必读）
+
+- **许可与范围**：FFmpeg 按 LGPL-2.1+ 使用（已禁用 GPL 组件、禁用网络协议），
+  许可全文见 `third_party/FFmpeg/COPYING.LGPLv2.1`。当前默认视频扩展以**静态库**方式
+  链接（`--enable-static --disable-shared`），属于 LGPL 静态链接场景。
+- **源码提供**：完整对应源码已随本仓快照分发（`third_party/FFmpeg/`）；对外发布
+  二进制时，应随发布说明告知用户获取对应版本源码的方式（本仓库对应 tag/commit 的
+  `third_party/FFmpeg/` 即可）。
+- **可重链接义务**：对外分发含 FFmpeg 的二进制时，必须允许用户用修改后的 FFmpeg
+  重新链接应用。推荐做法（满足其一）：
+  1. 随二进制提供本次发布构建的**最终程序目标文件/静态库**（至少保留应用侧所有
+     目标文件与 FFmpeg `.a`，并附重链接命令）；或
+  2. 随发布物提供完整构建脚本与说明，使用户可以用自己的 FFmpeg 静态库替换后重新链接
+     （本仓 `cmake/FFmpeg.cmake` + CMake 构建即可复现）。
+- **重链接步骤（源码级复现）**：
+  1. 按 `cmake/FFmpeg.cmake` 的 `--disable-gpl --disable-network` 等旗标配置并构建
+     FFmpeg 静态库（`cmake --build <tree> --target ffmpeg_ext`，产物位于
+     `<tree>/ffmpeg-build/libav*/lib*.a`）；
+  2. 用修改后的 FFmpeg 头文件/静态库替换对应路径，重新执行 `cmake --build <tree>`；
+  3. CMake 目标依赖自动调整链接命令，无需手写链接顺序；对外分发时在发布说明中保留
+     此流程与许可文本。
+- **注意**：如果后续把 FFmpeg 改为动态链接（shared），仍需随分发物提供许可文本与源码
+  获取方式，但可免除静态链接的 relink 材料义务；改动 `cmake/FFmpeg.cmake` 时同步更新本节。
 
 ## fastgltf
 - Upstream: https://github.com/spnda/fastgltf

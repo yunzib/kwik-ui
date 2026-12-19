@@ -1,5 +1,27 @@
 # 更新日志
 
+# 0.6.23 — 2026-12-19
+
+### 工程与交付（交付基座）
+- **发布一致性门禁**：新增 `scripts/check_release.py`，校验 CMake `project(VERSION)`、
+  `docs/CHANGELOG.md` 顶部版本、中英文 README 徽章（版本与 C++26 / C++17 双构建）、
+  双模式指南 ctest/smoke 统计、交付必需文件与 git 跟踪文件卫生（临时副本/日志/备份）。
+- **GitCode Actions 卫生流水线**：`.gitcode/workflows/hygiene.yml` 在 push/PR 到 main 时
+  运行发布一致性、转译规则自测（12 样本）、cxx17 快照新鲜度校验。
+- **双模式门禁增强**：`scripts/kwik_gate17.py` 增加发布卫生步骤；构建树缺失时自动
+  configure（cxx17 树自动附加 `-DKWIK_BUILD_STD=cxx17`）；新增 `--only-hygiene` /
+  `--skip-install-diff` 选项。
+- **交付与发布文档**：新增 `docs/交付与发布.md`（门禁分层、发布流程、工具链前置、
+  FFmpeg LGPL 合规）；`third_party/README.md` 补全 FFmpeg 合规与重链接说明。
+- **版本与文档口径**：版本号统一为 0.6.23；`docs/双模式构建与集成指南.md` 的 ctest
+  口径更新为 `8/8`、smoke 更新为 `49/49`（cxx17 侧 `45/45`）；移除 `KWIK_BUILD_TESTS`
+  死选项与构建摘要中未定义的 `KWIK_RENDER_OPENGL` 输出。
+- **golden 基线补齐**：按 0.6.22 字形物理像素吸附修复后的渲染结果重生成
+  `test/golden/` 的 `text` / `image` / `button` / `glass` 四场景基线，双模式
+  golden 门禁恢复 `7/7` 通过。
+- **仓库卫生**：移除历史误入的 `debug.log` 与 `docs/image/gauge copy.png`；
+  `.gitignore` 补充日志/备份/副本忽略规则。
+
 # 0.6.22 — 2026-12-19
 
 ### 修复

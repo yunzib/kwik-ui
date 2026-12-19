@@ -30,6 +30,13 @@ build-android/
 examples/external-android/debug.keystore
 examples/external-android/debug.p12
 
+# 日志 / 备份 / 误提交副本
+*.log
+*.bak
+*.orig
+*.rej
+* copy.*
+
 # 鸿蒙构建树与打包产物（示例工程的本地文件，不入仓）
 build-ohos/
 build-aarch64/

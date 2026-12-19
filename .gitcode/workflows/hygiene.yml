@@ -1,0 +1,24 @@
+name: delivery-hygiene
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  hygiene:
+    name: 发布一致性与快照校验
+    runs-on: [ubuntu-latest, x64, small]
+    steps:
+      - name: Checkout source code
+        uses: checkout
+      - name: 版本 / 徽章 / 文档 / 仓库卫生
+        run: python3 scripts/check_release.py
+      - name: 转译规则自测（12 样本）
+        run: python3 scripts/kwik_transpile_selftest.py
+      - name: cxx17 快照新鲜度
+        run: python3 scripts/kwik_sync17.py --check

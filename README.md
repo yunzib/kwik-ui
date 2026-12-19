@@ -4,8 +4,8 @@
 </div>
 
 <p align="center">
-<img alt="" src="https://img.shields.io/badge/release-v0.0.0-brightgreen" style="display: inline-block;" />
-<img alt="" src="https://img.shields.io/badge/c++-26-brightgreen" style="display: inline-block;" />
+<img alt="" src="https://img.shields.io/badge/release-v0.6.23-brightgreen" style="display: inline-block;" />
+<img alt="" src="https://img.shields.io/badge/c%2B%2B-26%20%7C%2017-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/js engine-quickjs ng-brightgreen" style="display: inline-block;" />
 </p>
 
@@ -392,6 +392,7 @@ python ../../test/tools/perf_gate.py                # 10/20/60Hz 压测 + frameS
 
 - 通过判定：退出码 0（冒烟模式下等于 Log 错误计数）且输出无 `[Error]` / `Assertion` / `DEVICE_LOST`
 - 环境变量 `KWIK_VALIDATION=1/0` 可强制开/关验证层（`--validation` 即封装此项）
+- 交付门禁、版本发布流程、工具链前置与 FFmpeg LGPL 合规见 [docs/交付与发布.md](docs/交付与发布.md)；快速卫生门禁与 CI 同口径：`python scripts/kwik_gate17.py --only-hygiene`。
 
 # 5. 第三方组件与致谢
 

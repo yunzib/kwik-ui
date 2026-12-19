@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
-"""kwik 双模式一键门禁（126 阶段 5 常态化）。
+"""kwik 双模式一键门禁（126 阶段 5 常态化；交付基座统一入口）。
 
-门禁口径（TODO.md §126）：
-  双 std 各跑 build+ctest+smoke，install diff 校验 cxx26 SDK 面零变化。
+门禁口径（TODO.md §126 + docs/交付与发布.md）：
+  发布一致性/自测 + 双 std build/ctest/smoke + install diff 校验 cxx26 SDK 面。
 
 步骤：
-  1. sync --check          快照新鲜度（packages/ 与 packages_gen17/ 零漂移）
-  2. cxx17 build + ctest   消费 packages_gen17/ 的兼容构建
-  3. cxx26 build + ctest   主线回归
-  4. smoke offscreen       双 std 各一套；cxx17 侧 g3d/docs/video_stream/
-                           video_media 为已登记 deferred ext（video/g3d 三方
-                           链未接入），白名单跳过
-  5. install diff          HEAD 基线 worktree vs 工作区，各 install 一棵树，
-                           比对 SDK 文本面（modules/** + include/kwik + config）：
-                           导出声明面 removed/changed 必须为零；added 列出
-                           供登记（纯增量允许）。类体成员级变化由 ctest
-                           消费面（example/五测试 import 全模块）兜底。
+  1 发布一致性         check_release.py（版本/徽章/文档统计/仓库卫生）
+  2 转译规则自测       kwik_transpile_selftest.py（12 样本）
+  3 sync --check       快照新鲜度（packages/ 与 packages_gen17/ 零漂移）
+  4 cxx17 build+ctest  消费 packages_gen17/ 的兼容构建
+  5 cxx26 build+ctest  主线回归
+  6 smoke offscreen    双 std 各一套；cxx17 侧 g3d/docs/video_stream/
+                       video_media 为已登记 deferred ext（video/g3d 三方
+                       链未接入），白名单跳过
+  7 install diff       HEAD 基线 worktree vs 工作区，各 install 一棵树，
+                       比对 SDK 文本面（modules/** + include/kwik + config）：
+                       导出声明面 removed/changed 必须为零；added 列出
+                       供登记（纯增量允许）。类体成员级变化由 ctest
+                       消费面（example/五测试 import 全模块）兜底。
+
+构建树缺失时自动 `cmake -B <dir> -G Ninja` 配置（cxx17 树附加
+`-DKWIK_BUILD_STD=cxx17`）；已有缓存树只做增量构建。`--only-hygiene`
+只跑 1–3 步（与 GitCode Actions 卫生流水线同口径）。
 
 基线 worktree：脚本现场 git worktree add 到 <repo>/../kwik-baseline，
 跑完自动 remove（--keep-worktree 保留供调试）。
@@ -88,19 +94,45 @@ def collect_inventory(prefix):
 
 
 # ── 门禁步骤 ──────────────────────────────────────────────────
+def step_hygiene():
+    print("\n== 1/7 发布一致性（check_release）")
+    rc, out = run([sys.executable, "-I", str(ROOT / "scripts/check_release.py")], cwd=ROOT)
+    if rc != 0:
+        fail(f"发布一致性检查失败\n{out[-2000:]}")
+    print("  版本 / 徽章 / 文档统计 / 仓库卫生 ✓")
+
+    print("\n== 2/7 转译规则自测（kwik_transpile_selftest）")
+    rc, out = run([sys.executable, "-I", str(ROOT / "scripts/kwik_transpile_selftest.py")], cwd=ROOT)
+    if rc != 0:
+        fail(f"转译规则自测失败\n{out[-2000:]}")
+    tail = [l for l in out.strip().splitlines() if "selftest" in l]
+    print("  " + (tail[-1].strip() if tail else "selftest 全绿"))
+
+
 def step_sync_check():
-    print("\n== 1/5 快照新鲜度（sync --check）")
+    print("\n== 3/7 快照新鲜度（sync --check）")
     rc, out = run([sys.executable, "-I", str(ROOT / "scripts/kwik_sync17.py"),
-                   "--check"])
+                   "--check"], cwd=ROOT)
     if rc != 0:
         fail(f"快照漂移——运行: python scripts/kwik_sync17.py\n{out[-500:]}")
     print("  快照零漂移 ✓")
 
 
-def step_build_ctest(builddir, label):
-    print(f"\n== {label}: build + ctest")
-    if not builddir.exists():
-        fail(f"{label} 构建目录不存在：{builddir}（先 configure）")
+def ensure_configured(builddir, label, is_cxx17):
+    if (builddir / "CMakeCache.txt").exists():
+        return
+    print(f"  {label} 构建树不存在缓存，自动 configure：{builddir}")
+    cmd = ["cmake", "-B", str(builddir), "-G", "Ninja"]
+    if is_cxx17:
+        cmd.append("-DKWIK_BUILD_STD=cxx17")
+    rc, out = run(cmd, cwd=ROOT)
+    if rc != 0:
+        fail(f"{label} configure 失败（检查编译器 / CMake / Slang 环境）\n{out[-2500:]}")
+
+
+def step_build_ctest(builddir, label, is_cxx17=False, step=""):
+    print(f"\n== {step}{label}: build + ctest")
+    ensure_configured(builddir, label, is_cxx17)
     rc, out = run(["cmake", "--build", builddir])
     if rc != 0:
         fail(f"{label} build 失败\n{out[-2000:]}")
@@ -112,7 +144,7 @@ def step_build_ctest(builddir, label):
 
 
 def step_smoke(builddir, label, is_cxx17):
-    print(f"\n== {label}: smoke offscreen（窗口不弹出，渲染照常）")
+    print(f"\n== 6/7 {label}: smoke offscreen（窗口不弹出，渲染照常）")
     exe_dir = builddir / "test" if (builddir / "test/example.exe").exists() \
         else builddir
     argv = [sys.executable, "-I", str(ROOT / "test/tools/smoke.py"),
@@ -126,7 +158,7 @@ def step_smoke(builddir, label, is_cxx17):
 
 
 def step_install_diff(args):
-    print("\n== 5/5 install diff（cxx26 SDK 导出面，基线 = HEAD worktree）")
+    print("\n== 7/7 install diff（cxx26 SDK 导出面，基线 = HEAD worktree）")
     # 基线 worktree 与 build 持久保留：reset --hard 归零源文件，clean -fd
     # 不碰 ignored 的 build/——HEAD 变更后 build 增量重编，秒级收敛
     if not BASELINE.exists():
@@ -201,7 +233,11 @@ def step_install_diff(args):
 
 def main():
     ap = argparse.ArgumentParser(description="kwik 双模式一键门禁")
+    ap.add_argument("--only-hygiene", action="store_true",
+                    help="只跑 1-3 步：发布一致性 + 转译自测 + 快照校验（CI 同口径）")
     ap.add_argument("--skip-smoke", action="store_true")
+    ap.add_argument("--skip-install-diff", action="store_true",
+                    help="跳过 install diff（本地快速回归）")
     ap.add_argument("--cleanup-worktree", action="store_true",
                     help="install diff 后删除基线 worktree（默认保留复用）")
     ap.add_argument("--fresh-worktree", action="store_true",
@@ -209,21 +245,37 @@ def main():
     ap.add_argument("--only-install-diff", action="store_true")
     args = ap.parse_args()
 
-    if not args.only_install_diff:
+    if args.only_hygiene:
+        step_hygiene()
         step_sync_check()
-        step_build_ctest(CXX17_BUILD, "cxx17")
-        step_build_ctest(CXX26_BUILD, "cxx26")
+        print("\n===== 卫生门禁全绿：发布一致性 + 转译自测 + 快照零漂移 =====")
+        return
+
+    if not args.only_install_diff:
+        step_hygiene()
+        step_sync_check()
+        step_build_ctest(CXX17_BUILD, "cxx17", is_cxx17=True, step="4/7 ")
+        step_build_ctest(CXX26_BUILD, "cxx26", is_cxx17=False, step="5/7 ")
         # clang 口径（可选）：llvm-mingw 树存在即纳入——libc++ 兼容面防回归
         clang_tree = ROOT / "build-cxx17-clang"
         if clang_tree.exists():
-            step_build_ctest(clang_tree, "cxx17-clang")
+            step_build_ctest(clang_tree, "cxx17-clang", is_cxx17=True)
         if not args.skip_smoke:
             step_smoke(CXX17_BUILD, "cxx17", is_cxx17=True)
             step_smoke(CXX26_BUILD, "cxx26", is_cxx17=False)
             if clang_tree.exists() and (clang_tree / "test/example.exe").exists():
                 step_smoke(clang_tree, "cxx17-clang", is_cxx17=True)
-    step_install_diff(args)
-    print("\n===== 门禁全绿：双 std build+ctest+smoke + install 导出面零破坏 =====")
+    if not args.skip_install_diff:
+        step_install_diff(args)
+    if args.only_install_diff:
+        summary = "install 导出面零破坏"
+    else:
+        parts = ["发布卫生", "双 std build/ctest"]
+        if not args.skip_smoke:
+            parts.append("smoke")
+        parts.append("install 导出面零破坏" if not args.skip_install_diff else "install diff 已跳过")
+        summary = " + ".join(parts)
+    print(f"\n===== 门禁全绿：{summary} =====")
 
 
 if __name__ == "__main__":

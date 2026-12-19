@@ -4,8 +4,8 @@
 </div>
 
 <p align="center">
-<img alt="" src="https://img.shields.io/badge/release-v0.0.0-brightgreen" style="display: inline-block;" />
-<img alt="" src="https://img.shields.io/badge/c++-26-brightgreen" style="display: inline-block;" />
+<img alt="" src="https://img.shields.io/badge/release-v0.6.23-brightgreen" style="display: inline-block;" />
+<img alt="" src="https://img.shields.io/badge/c%2B%2B-26%20%7C%2017-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/js engine-quickjs ng-brightgreen" style="display: inline-block;" />
 </p>
 
@@ -393,6 +393,7 @@ python ../../test/tools/perf_gate.py                # 10/20/60Hz workload + fram
 
 - Pass criteria: exit code 0 (in smoke mode this equals the Log error count) and no `[Error]` / `Assertion` / `DEVICE_LOST` in the output
 - The environment variable `KWIK_VALIDATION=1/0` force-enables/disables the validation layers (`--validation` is a wrapper around this)
+- Delivery gate, release flow, toolchain prerequisites and FFmpeg LGPL compliance: see [docs/交付与发布.md](docs/交付与发布.md); the quick hygiene gate (same as CI) is `python scripts/kwik_gate17.py --only-hygiene`.
 
 # 5. Third-Party Components & Acknowledgements
 
