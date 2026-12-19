@@ -257,9 +257,14 @@ void TextView::rebuildLines_(float availWidth) {
         lineH = std::max(lineH, lh);
 
         std::size_t runByteStart = byteAcc;
+        // 段内塑形笔位累计（仅 advance）：g.x 是"笔位 + x_offset + inkBearingX"，
+        // 两者之差即墨迹左缘相对落笔点的偏移（NoWrap 单行结果，g.x 不含对齐偏移）
+        float runPen = 0.0f;
 
         for (std::size_t gi = 0; gi < glyphs.size(); ++gi) {
             auto &g = glyphs[gi];
+            const float inkOffsetX = g.x - runPen;
+            runPen += g.advanceX;
 
             // ── 计算该 glyph 对应的字节偏移 ──
             std::size_t gBytePos = runByteStart;
@@ -340,6 +345,7 @@ void TextView::rebuildLines_(float availWidth) {
                     lg.glyphIndex = gi;
                     lg.x = lineX;
                     lg.advance = g.advanceX;
+                    lg.inkOffsetX = inkOffsetX;
                     lg.byteOffset = gBytePos;
                     lg.byteLen = 1;
                     line.glyphs.push_back(lg);
@@ -387,6 +393,7 @@ void TextView::rebuildLines_(float availWidth) {
             lg.glyphIndex = gi;
             lg.x = lineX;
             lg.advance = g.advanceX;
+            lg.inkOffsetX = inkOffsetX;
             lg.byteOffset = gBytePos;
             lg.byteLen = 1;
             line.glyphs.push_back(lg);
@@ -595,12 +602,16 @@ void TextView::onDraw(Graphics &graphics) {
                 auto &lg2 = line.glyphs[gi];
                 auto &sg = glyphs[lg2.glyphIndex];
                 ShapedGlyph copy = sg;
-                copy.x = inner.x + lg2.x;
+                // 落笔位 + 墨迹左 bearing/x_offset：sg.x 已是塑形墨迹坐标，不可丢弃
+                // （仅用落笔 x 会让 j 等负 bearing 字形右移悬出，侵染下一字形）
+                copy.x = inner.x + lg2.x + lg2.inkOffsetX;
                 copy.y = baseY - sg.bearingY;    // 墨迹顶 = 共享基线 − bearing（跨 run 重锚）
                 batch.push_back(copy);
                 gi++;
             }
-            float runEndX = batch.empty() ? runStartX : batch.back().x + batch.back().advanceX;
+            // 行末落笔位（选区高亮/下划线按笔位收口，不跟墨迹 bearing 漂移）
+            const auto &lastLg = line.glyphs[gi - 1];
+            float runEndX = inner.x + lastLg.x + lastLg.advance;
 
             // ── 选区高亮（run 字节区间与选区交集；带高贴合字形墨迹带——
             //    baseY 的居中偏移以字形实迹为准，整行带高亮会偏移失真）──

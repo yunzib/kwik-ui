@@ -47,6 +47,7 @@
 #include "kwik/render/command_buffer.h"
 #include "kwik/render/render_thread.h"
 #include "kwik/render/text/text_render_pipeline.h"
+#include "kwik/render/text/text_types.h"
 #include "kwik/element/typed_prop.h"
 #include "kwik/event/event.h"
 #include "kwik/platform/window.h"
@@ -1841,6 +1842,80 @@ static void test_textview_draw_ink_in_box() {
     active.clear();
     walk2(dl3);
     CHECK(active.empty());
+}
+
+// ── 行为锁: TextView 字形墨迹水平 bearing/x_offset（j 不再右偏压相邻字形）──
+// 回归：LineGlyph.x 是行内落笔位，而 ShapedGlyph.x 才是"落笔 + x_offset +
+// horiBearingX"的墨迹原点。onDraw 曾直接用落笔 x 覆盖 sg.x，丢掉负 bearing
+// 字形（j，Noto Sans SC 13px bearingX=-1、ink 宽 5 > advance 4）的向左悬出
+// 偏移 → 整字右移 1px 侵入下一字形（串口日志连续 jf/jl 重叠实锚）。
+// 锁：两段 run（12px 前缀 + 13px 正文）逐字形 DrawGlyphCmd.x 必须等于
+// TextRenderPipeline 同源塑形的墨迹坐标（含 run 偏移）。
+static void test_textview_glyph_ink_offset() {
+    auto &pipe_ = TextRenderPipeline::instance();
+    pipe_.addFontDir("resources/fonts");
+    FontId fid = pipe_.loadFont("NotoSansSC-Regular");
+    CHECK(fid != kInvalidFontId);
+
+    const std::string prefix = "TX >> ";
+    const std::string body = "bbbjlajfaljglaaaajfjfj";    // j 负 bearing + 连续 jf/jl 相邻
+    TextViewProps tvp;
+    tvp.content = {{prefix, {}, ""}, {body, {}, ""}};
+    tvp.content[0].style.fontSize = 12.0f;
+    tvp.content[1].style.fontSize = 13.0f;
+
+    ViewProps vp;
+    vp.width = 850.0f;
+    auto tv = std::make_unique<TextView>(std::move(vp), std::move(tvp));
+    auto root = std::make_unique<View>();
+    root->addChild(std::move(tv));
+    auto *tvp2 = static_cast<TextView *>(root->children.front().get());
+    relayoutMirror_(*root, Size{1280, 800});
+
+    DisplayList dl;
+    Graphics g;
+    g.beginFrame();
+    g.pushSink(&dl);
+    tvp2->draw(g);
+    g.popSink();
+    g.endFrame();
+
+    std::vector<const DrawGlyphCmd *> cmds;
+    std::function<void(const DisplayList &)> walk = [&](const DisplayList &l) {
+        for (auto &cmd : l.commands())
+            if (auto *gc = std::get_if<DrawGlyphCmd>(&cmd)) cmds.push_back(gc);
+        for (auto &[pos, child] : l.subtrees())
+            if (child) walk(*child);
+    };
+    walk(dl);
+
+    // 同源塑形结果：NoWrap 单行 g.x 即 run 内墨迹 x（含 bearing/x_offset）
+    TextLayoutConfig cfg;
+    auto lp = pipe_.layoutText(prefix, fid, 12.0f, cfg);
+    auto lb = pipe_.layoutText(body, fid, 13.0f, cfg);
+    CHECK(lp && lb && !lp->glyphs.empty() && !lb->glyphs.empty());
+    if (lp && lb) {
+        const float innerX = tvp2->frame.x + tvp2->props.padding.left;
+        CHECK(cmds.size() == lp->glyphs.size() + lb->glyphs.size());
+        float prefixAdv = 0.0f;
+        for (auto &sg : lp->glyphs) prefixAdv += sg.advanceX;
+        float maxErr = 0.0f;
+        std::size_t idx = 0;
+        for (auto &sg : lp->glyphs) {
+            if (idx >= cmds.size()) break;
+            const float err = std::abs(cmds[idx++]->x - (innerX + sg.x));
+            maxErr = std::max(maxErr, err);
+        }
+        for (auto &sg : lb->glyphs) {
+            if (idx >= cmds.size()) break;
+            const float err = std::abs(cmds[idx++]->x - (innerX + prefixAdv + sg.x));
+            maxErr = std::max(maxErr, err);
+        }
+        kwik::println("[inklock] hoffset cmds={} expected={} maxErr={:.2f}", cmds.size(),
+                      lp->glyphs.size() + lb->glyphs.size(), maxErr);
+        // 修复前任意 j 字形恒偏 1px（maxErr≈1）；修复后逐字形与排版同源一致
+        CHECK(maxErr < 0.02f);
+    }
 }
 
 // ── 行为锁: Expansion 可展开容器原子（头行显式化：children[0] 即头行）──
@@ -4313,6 +4388,7 @@ int main() {
     test_pointer_cursor_parse();
     test_scroll_events_js_surface();
     test_textview_draw_ink_in_box();       // 置末段：真字体（加载后不再有文本度量类测试）
+    test_textview_glyph_ink_offset();      // 置末段：真字体（TextView j 字形负 bearing 水平定位）
     test_reveal_text_scroll_lock();        // 置末段：真字体 + JS revealText 端到端
     test_dropdown_menu_width_autofit();    // 置末段：真字体 + Dropdown 菜单宽度自适应
     test_button_runtime_setprop_strings(); // Button 运行期 setProp 字符串路径（底色/hover/文字色）

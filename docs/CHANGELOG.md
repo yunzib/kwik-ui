@@ -1,5 +1,16 @@
 # 更新日志
 
+# 0.6.27 — 2026-12-19
+
+### 修复
+- **TextView 字形水平叠画（连续 `j`/`jf`/`jl` 重叠）**：`LineGlyph` 新增
+  `inkOffsetX`，记录塑形结果 `g.x` 相对段内落笔点的偏移（FreeType
+  `horiBearingX` + HarfBuzz `x_offset`）；`onDraw` 绘制坐标改为
+  `落笔 x + inkOffsetX`，不再丢弃 `g.x` 中的墨迹原点信息。此前 `j` 等负
+  bearing 字形（Noto Sans SC 13px：bearingX=-1、ink 宽 5 > advance 4）被整体
+  右移 1px 侵入下一字形，串口日志连续 `jf`/`jl` 出现压字；选区/下划线按落笔位
+  收口不随 bearing 漂移。新增真字体两 run 逐字形水平坐标行为锁。
+
 # 0.6.26 — 2026-12-19
 
 ### 新增（手势事件面 / 滚轮归一 / 指针取消收口）

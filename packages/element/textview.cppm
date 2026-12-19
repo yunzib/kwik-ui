@@ -41,8 +41,11 @@ import std;
 struct LineGlyph {
     std::size_t runIndex;      ///< 所属 run 在 runShapes_ 中的索引
     std::size_t glyphIndex;    ///< 在该 run glyphs[] 中的偏移
-    float x;              ///< 行内 X 偏移（相对于行首）
+    float x;              ///< 行内 X 偏移（落笔起点，相对于行首）
     float advance;        ///< 该 glyph advanceX（用于选区末端定位）
+    float inkOffsetX = 0;      ///< 墨迹左缘相对落笔起点的偏移（horiBearingX + HB x_offset）。
+                               ///< 塑形结果 g.x 已含该偏移（j 等负 bearing 字形墨迹向左悬出），
+                               ///< 绘制须叠加到落笔 x；忽略会使整字右移侵入相邻字形（重叠）
     std::size_t byteOffset;    ///< 在 plainText_ 中的 UTF-8 字节偏移
     std::size_t byteLen;       ///< UTF-8 字节长度（近似 = 1）
 };
