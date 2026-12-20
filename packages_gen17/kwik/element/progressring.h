@@ -58,7 +58,9 @@ public:
     std::string getProperty(const char *name) const override;
     bool setPropertyTyped(const char *name, const TypedProp &value) override;
 
-    
+    /** @brief 主题 token 解析 + 颜色默认哨兵回填（trackColor → outline，
+     *  startColor/endColor → primary） */
+    void resolveThemeDefaults() override;
 
     // ─── 查询 ─────────────────────────────────────────
     ElementType type() const override { return ElementType::ProgressRing; }

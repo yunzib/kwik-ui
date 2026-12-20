@@ -63,6 +63,29 @@ void Line::onDraw(Graphics &graphics) {
 }
 
 // ============================================================================
+// resolveThemeDefaults — 颜色主题解析
+//   token 优先（@xxx 由 PropsExtractor 记入 ViewProps::themeTokens，字段保持
+//   默认透明哨兵）；未给 token 且仍透明 → 主题 divider 回填。字面色非透明，
+//   不被默认回填覆盖；reconcile 每轮重置为哨兵后重放，主题切换即跟随。
+// ============================================================================
+void Line::resolveThemeDefaults() {
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end()) {
+            if (auto tv = t.resolveToken(it->second)) {
+                v = *tv;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!c("color", lp_.color))
+        if (lp_.color.isTransparent()) lp_.color = t.colors.divider;
+}
+
+// ============================================================================
 // getProperty
 // ============================================================================
 std::string Line::getProperty(const char *name) const {

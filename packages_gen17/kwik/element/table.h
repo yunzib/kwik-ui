@@ -70,6 +70,11 @@ public:
 	std::string getProperty(const char *name) const override;
 	bool setPropertyTyped(const char *name, const TypedProp &value) override;
 
+	/** @brief 主题 token 解析 + 六个颜色字段默认哨兵回填
+	 *  （headerColor/stripeColor→surfaceVariant，headerTextColor/rowTextColor→onSurface，
+	 *   borderColor→divider，sortArrowColor→onSurfaceVariant） */
+	void resolveThemeDefaults() override;
+
 	// ─── 查询 ─────────────────────────────────────────
 	ElementType type() const override { return ElementType::Table; }
 	const TableProps &tableProps() const { return tp_; }

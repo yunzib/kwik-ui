@@ -315,6 +315,39 @@ void TreeMenu::applyTreeMenuProps(const TreeMenuProps &tp) {
 }
 
 // ════════════════════════════════════════════════════════
+// resolveThemeDefaults — 颜色主题解析
+//   token 优先（@xxx → 对应字段）；未给 token 且仍透明哨兵 → 语义主题回填：
+//   textColor→onSurface、iconColor/arrowColor→onSurfaceVariant、
+//   checkboxColor→primary、hoverBackground→surfaceVariant。
+//   行控件 onDraw 每帧活读 treeProps()，本函数更新后下一次绘制即生效；
+//   reconcile 每轮 applyTreeMenuProps 重置哨兵后重放，主题切换即跟随。
+// ════════════════════════════════════════════════════════
+void TreeMenu::resolveThemeDefaults() {
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end()) {
+            if (auto tv = t.resolveToken(it->second)) {
+                v = *tv;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!c("textColor", tp_.textColor))
+        if (tp_.textColor.isTransparent()) tp_.textColor = t.colors.onSurface;
+    if (!c("iconColor", tp_.iconColor))
+        if (tp_.iconColor.isTransparent()) tp_.iconColor = t.colors.onSurfaceVariant;
+    if (!c("checkboxColor", tp_.checkboxColor))
+        if (tp_.checkboxColor.isTransparent()) tp_.checkboxColor = t.colors.primary;
+    if (!c("hoverBackground", tp_.hoverBackground))
+        if (tp_.hoverBackground.isTransparent()) tp_.hoverBackground = t.colors.surfaceVariant;
+    if (!c("arrowColor", tp_.arrowColor))
+        if (tp_.arrowColor.isTransparent()) tp_.arrowColor = t.colors.onSurfaceVariant;
+}
+
+// ════════════════════════════════════════════════════════
 // 键盘导航（H7）—— 可见行序/活动节点/焦点行 reveal
 // ════════════════════════════════════════════════════════
 int TreeMenu::rowIndexOf(const TreeNodeData *n) const {

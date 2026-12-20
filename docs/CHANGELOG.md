@@ -1,5 +1,22 @@
 # 更新日志
 
+# 0.6.30 — 2026-12-20
+
+### 新增（主题系统）
+- **Table / TreeMenu / ProgressRing / Line 接入主题**：四组件全部颜色属性接入
+  `resolveThemeDefaults`，支持 `"@token"` 引用（优先于默认回填）；未显式设色时
+  透明哨兵按语义主题色回填——Line `color`→`divider`；Table `headerColor`/
+  `stripeColor`→`surfaceVariant`、`headerTextColor`/`rowTextColor`→`onSurface`、
+  `borderColor`→`divider`、`sortArrowColor`→`onSurfaceVariant`；TreeMenu
+  `textColor`→`onSurface`、`iconColor`/`arrowColor`→`onSurfaceVariant`、
+  `checkboxColor`→`primary`、`hoverBackground`→`surfaceVariant`；ProgressRing
+  `trackColor`→`outline`、`startColor`/`endColor`→`primary`（主题默认单色环）。
+  显式字面色保持原值，运行时换肤随 reconcile 重解析。
+- **主题字段覆盖检查**：新增 `scripts/check_theme_coverage.py` 并接入
+  `scripts/check_release.py`，校验含 `Color` 成员的 `*Props` 结构体均已完成
+  `resolveThemeDefaults` 逐字段覆盖（存量未接入组件显式登记待迁），防止新增
+  颜色属性静默漏接主题。
+
 # 0.6.29 — 2026-12-19
 
 ### 修复

@@ -21,7 +21,7 @@ export const meta = {
         { title: { zh: '专有属性', en: 'Props' }, rows: [
             ['direction', 'horizontal | vertical', 'horizontal', { zh: '线段方向', en: 'Line direction' }],
             ['strokeWidth', 'number', '1', { zh: '线宽 px', en: 'Stroke width in px' }],
-            ['color', '#rrggbb', '#E0E0E0', { zh: '线条颜色', en: 'Line color' }],
+            ['color', '#rrggbb | @token', 'transparent→divider', { zh: '线条颜色', en: 'Line color' }],
         ] },
     ],
 };

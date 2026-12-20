@@ -10,7 +10,9 @@
   2. 双模式指南与实测统计一致：ctest 8/8、smoke 总数（test/tools/smoke.py DEMOS）
      与 cxx17 排除后的数量（scripts/kwik_gate17.py CXX17_SMOKE_DEFERRED）。
   3. 交付必需文件存在：许可证、交付文档、CI 工作流、双模式指南、快照脚本。
-  4. 仓库卫生：git 跟踪文件中不得出现临时副本 / 日志 / 备份残留
+  4. 主题字段覆盖：含 Color 成员的 *Props 结构体须已接入 resolveThemeDefaults
+     并逐字段覆盖，或显式登记在存量待迁清单（scripts/check_theme_coverage.py）。
+  5. 仓库卫生：git 跟踪文件中不得出现临时副本 / 日志 / 备份残留
      （如 `* copy.*`、`debug.log`、`*.bak`、`*.orig`、`*.rej`）。
 """
 from __future__ import annotations
@@ -123,12 +125,31 @@ def check_required_files() -> None:
         "scripts/kwik_sync17.py",
         "scripts/kwik_transpile_selftest.py",
         "scripts/kwik_gate17.py",
+        "scripts/check_theme_coverage.py",
         ".gitcode/workflows/hygiene.yml",
     ]
     missing = [rel for rel in required if not (ROOT / rel).is_file()]
     if missing:
         fail("缺少交付必需文件：" + "、".join(missing))
     ok(f"交付必需文件齐全（{len(required)} 项）")
+
+
+def check_theme_coverage() -> None:
+    script = ROOT / "scripts/check_theme_coverage.py"
+    if not script.is_file():
+        fail("缺少主题字段覆盖门禁脚本：scripts/check_theme_coverage.py")
+    p = subprocess.run(
+        [sys.executable, "-I", str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    out = ((p.stdout or "") + (p.stderr or "")).strip()
+    if p.returncode != 0:
+        fail("主题字段覆盖检查失败\n" + out)
+    last = out.splitlines()[-1] if out else "主题字段覆盖检查通过"
+    ok(last.replace("[OK] ", ""))
 
 
 def check_repo_hygiene() -> None:
@@ -156,6 +177,7 @@ def main() -> int:
     ver = check_versions()
     check_docs_counts()
     check_required_files()
+    check_theme_coverage()
     check_repo_hygiene()
     print(f"===== release check OK (v{ver}) =====")
     return 0

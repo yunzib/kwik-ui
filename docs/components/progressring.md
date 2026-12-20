@@ -17,11 +17,11 @@ docsite: progressring（两节：ref 动态环——控制按钮 + 中央数值�
 {
     "value": "number",             // 当前值 (相对 min/max，支持 ref 双向绑定)
     "min": 0, "max": 100,          // 量程
-    "trackColor": "#C8C8C8",       // 外环背景色
+    "trackColor": "#rrggbb | @token", // 外环背景色 (默认透明 → outline 回填)
     "trackThickness": 18,          // 外环带宽度 px
     "thickness": 8,                // 内环进度带宽度 px
-    "startColor": "#2196F3",       // 渐变起点色
-    "endColor": "#FF9800",         // 渐变终点色
+    "startColor": "#rrggbb | @token", // 渐变起点色 (默认透明 → primary 回填)
+    "endColor": "#rrggbb | @token",   // 渐变终点色 (默认透明 → primary 回填)
     "startAngle": -90,             // 起始角（度，-90=顶部）
     "sweep": 360,                  // 扫过角度（度，360=全圆）
     "roundCap": true               // 进度两端圆头（false=平头；单色用 startColor=endColor）
@@ -29,6 +29,8 @@ docsite: progressring（两节：ref 动态环——控制按钮 + 中央数值�
 ```
 
 - 渐变沿已填弧段铺开（随 fillRatio 伸缩，非全扫角固定渐变）。
+- 三个颜色属性支持 `@token`；未显式传色时主题默认单色进度环（起止色均
+  `primary`），轨道按 `outline` 回填；需要渐变请显式传色或 `@token`。
 - 组件默认尺寸 120×120（`width/height` 可调，半径 = min/2）。
 - 增量更新门：value / min / max / trackColor / trackThickness 支持
   setPropertyTyped（ref 绑定与 setProp 共用）。

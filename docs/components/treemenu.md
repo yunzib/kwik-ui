@@ -23,11 +23,11 @@ docsite: treemenu（三节：级联多选树 / 事件面通报 onTreeExpand·onT
     "indent": "number",                 // 每级缩进 px (默认 16)
     "showCheckbox": "boolean",          // 是否显示多选勾选框 (默认 true)
     "showIcon": "boolean",              // 是否显示节点图标字形 (默认 true)
-    "textColor": "#rrggbb",             // 标签文字色 (默认 #1F2937)
-    "iconColor": "#rrggbb",             // 图标字形色 (默认 #6B7280)
-    "checkboxColor": "#rrggbb",         // 勾选框激活色 (默认 #3B82F6)
-    "hoverBackground": "#rrggbb",       // 行悬停高亮 (默认 #F3F4F6)
-    "arrowColor": "#rrggbb",            // 展开箭头色 (默认 #6B7280)
+    "textColor": "#rrggbb | @token",        // 标签文字色 (默认透明 → onSurface 回填)
+    "iconColor": "#rrggbb | @token",        // 图标字形色 (默认透明 → onSurfaceVariant 回填)
+    "checkboxColor": "#rrggbb | @token",    // 勾选框激活色 (默认透明 → primary 回填)
+    "hoverBackground": "#rrggbb | @token",  // 行悬停高亮 (默认透明 → surfaceVariant 回填)
+    "arrowColor": "#rrggbb | @token",       // 展开箭头色 (默认透明 → onSurfaceVariant 回填)
     "onChange": "(e) => {}"             // 勾选变化回调 e={ checked: string[], count }
 }
 ```

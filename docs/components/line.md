@@ -13,7 +13,7 @@ docsite: 无（待同步）
 {
     "direction": "\"horizontal\" | \"vertical\"",  // 方向 (默认 "horizontal")
     "strokeWidth": "number",                       // 线宽 px (默认 1)
-    "color": "#rrggbb"                             // 线条颜色 (默认 "#E0E0E0")
+    "color": "#rrggbb | @token"                    // 线条颜色 (默认透明 → 主题 divider 回填)
 }
 ```
 

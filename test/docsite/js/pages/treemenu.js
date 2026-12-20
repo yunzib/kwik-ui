@@ -34,9 +34,9 @@ export const meta = {
         ] },
         { title: { zh: '外观', en: 'Appearance' }, rows: [
             ['rowHeight / indent', 'number', '28 / 16', { zh: '行高 / 每级缩进', en: 'Row height / indent' }],
-            ['textColor / iconColor', '#rrggbb', '#1F2937 / #6B7280', { zh: '文字 / 图标颜色', en: 'Text / icon color' }],
-            ['checkboxColor / arrowColor', '#rrggbb', '#3B82F6 / #6B7280', { zh: '勾选框 / 箭头颜色', en: 'Checkbox / arrow color' }],
-            ['hoverBackground', '#rrggbb', '#F3F4F6', { zh: '行悬停背景', en: 'Hover background' }],
+            ['textColor / iconColor', '#rrggbb | @token', 'transparent→onSurface / onSurfaceVariant', { zh: '文字 / 图标颜色', en: 'Text / icon color' }],
+            ['checkboxColor / arrowColor', '#rrggbb | @token', 'transparent→primary / onSurfaceVariant', { zh: '勾选框 / 箭头颜色', en: 'Checkbox / arrow color' }],
+            ['hoverBackground', '#rrggbb | @token', 'transparent→surfaceVariant', { zh: '行悬停背景', en: 'Hover background' }],
         ] },
     ],
 };

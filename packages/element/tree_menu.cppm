@@ -47,6 +47,11 @@ public:
     std::string getProperty(const char *name) const override;
     bool setPropertyTyped(const char *name, const TypedProp &value) override;
 
+    /** @brief 主题 token 解析 + 五个颜色字段默认哨兵回填
+     *  （textColor→onSurface，iconColor/arrowColor→onSurfaceVariant，
+     *   checkboxColor→primary，hoverBackground→surfaceVariant） */
+    void resolveThemeDefaults() override;
+
     // ── 行控件（同 TU TreeRowView）调用的公共接口 ──
     /// @brief 展开/折叠节点（叶节点忽略；翻转后通报 onTreeExpand）
     void toggleExpand(TreeNodeData *n);

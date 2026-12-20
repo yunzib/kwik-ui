@@ -99,7 +99,7 @@ def step_hygiene():
     rc, out = run([sys.executable, "-I", str(ROOT / "scripts/check_release.py")], cwd=ROOT)
     if rc != 0:
         fail(f"发布一致性检查失败\n{out[-2000:]}")
-    print("  版本 / 徽章 / 文档统计 / 仓库卫生 ✓")
+    print("  版本 / 徽章 / 文档统计 / 主题字段覆盖 / 仓库卫生 ✓")
 
     print("\n== 2/7 转译规则自测（kwik_transpile_selftest）")
     rc, out = run([sys.executable, "-I", str(ROOT / "scripts/kwik_transpile_selftest.py")], cwd=ROOT)

@@ -55,6 +55,9 @@ public:
      */
     bool setPropertyTyped(const char *name, const TypedProp &value) override;
 
+    /** @brief 主题 token 解析 + 颜色默认哨兵回填（color → 主题 divider） */
+    void resolveThemeDefaults() override;
+
 protected:
     Size onMeasure(Constraints constraints) override;
     void onDraw(Graphics &graphics) override;

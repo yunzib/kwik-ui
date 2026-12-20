@@ -31,12 +31,12 @@ docsite: 已同步（test/docsite/js/pages/table.js）
     "source": "string",                     // Native Source 名字（TableSource/TableDataSource/ValueSource；与 data 互斥，见 docs/9 数据面）
 
     // ── 外观 ──
-    "headerColor": "#rrggbb",              // 表头背景色 (默认 "#F0F0F0")
-    "headerTextColor": "#rrggbb",          // 表头文字色 (默认 "#333333")
-    "stripeColor": "#rrggbb",              // 斑马纹色 (默认 "#F5F5F5")
-    "rowTextColor": "#rrggbb",             // 行文字色 (默认 "#333333")
-    "borderColor": "#rrggbb",              // 边框色 (默认 "#E0E0E0")
-    "sortArrowColor": "#rrggbb",           // 排序箭头色 (默认 "#999999")
+    "headerColor": "#rrggbb | @token",      // 表头背景色 (默认透明 → surfaceVariant 回填)
+    "headerTextColor": "#rrggbb | @token",  // 表头文字色 (默认透明 → onSurface 回填)
+    "stripeColor": "#rrggbb | @token",      // 斑马纹色 (默认透明 → surfaceVariant 回填)
+    "rowTextColor": "#rrggbb | @token",     // 行文字色 (默认透明 → onSurface 回填)
+    "borderColor": "#rrggbb | @token",      // 边框色 (默认透明 → divider 回填)
+    "sortArrowColor": "#rrggbb | @token",   // 排序箭头色 (默认透明 → onSurfaceVariant 回填)
     "headerHeight": "number",              // 表头高 px (默认 36)
     "rowHeight": "number",                 // 行高 px (默认 32)
     "fontSize": "number",                  // 字号 px (默认 14)

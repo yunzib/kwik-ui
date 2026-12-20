@@ -28,6 +28,9 @@
 #include "kwik/element/dropdown.h"
 #include "kwik/element/text.h"
 #include "kwik/element/table.h"
+#include "kwik/element/line.h"
+#include "kwik/element/tree_menu.h"
+#include "kwik/element/progressring.h"
 #include "kwik/element/lazy_list.h"
 #include "kwik/element/lazy_list_source.h"
 #include "kwik/element/textview.h"
@@ -3661,6 +3664,186 @@ static void test_reconcile_token_resolve() {
     JS_FreeValue(c, global);
 }
 
+// ── 行为锁: Table/TreeMenu/ProgressRing/Line 主题字段覆盖 ──
+// 四组件（U17）此前无 resolveThemeDefaults，@token 与默认主题回填均落空。
+// 锁：
+//  ① 无显式颜色：各字段按语义 token 默认回填（自定义主题 A 的 12 色互异，
+//     可逐字段校验映射无串色）；
+//  ② 全颜色字段显式 "@primary"：每个字段都被 token 解析覆盖（漏接字段会
+//     停留透明哨兵）；同一主题下字面色保持原样不被主题改写；
+//  ③ 运行时换肤（ThemeProvider A→B reconcile 原位复用）：默认回填与 @token
+//     字段均随新主题重解析，节点身份不重建。
+static void test_theme_component_coverage() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    CHECK(eval_module("theme_component_fixture.mjs", R"JS(
+import { theme, ThemeProvider, Line, Table, TreeMenu, ProgressRing } from 'kwikui';
+const A = theme({ colors: {
+    primary: '#112233', onPrimary: '#223344', surface: '#334455', onSurface: '#445566',
+    surfaceVariant: '#556677', onSurfaceVariant: '#667788', error: '#778899', onError: '#8899AA',
+    outline: '#99AABB', divider: '#AABBCC', disabled: '#BBCCDD', disabledText: '#CCDDEE'
+}});
+const B = theme({ colors: {
+    primary: '#102030', onPrimary: '#203040', surface: '#304050', onSurface: '#405060',
+    surfaceVariant: '#506070', onSurfaceVariant: '#607080', error: '#708090', onError: '#8090A0',
+    outline: '#90A0B0', divider: '#A0B0C0', disabled: '#B0C0D0', disabledText: '#C0D0E0'
+}});
+const wrap = (th, l, t, m, r) => ThemeProvider({ theme: th }, [Line(l), Table(t), TreeMenu(m), ProgressRing(r)]);
+const tokProps = {
+    line: { color: '@primary' },
+    table: { headerColor: '@primary', headerTextColor: '@primary', stripeColor: '@primary',
+             rowTextColor: '@primary', borderColor: '@primary', sortArrowColor: '@primary' },
+    tree: { textColor: '@primary', iconColor: '@primary', checkboxColor: '@primary',
+            hoverBackground: '@primary', arrowColor: '@primary' },
+    ring: { trackColor: '@primary', startColor: '@primary', endColor: '@primary' },
+};
+const lit = '#123456';
+const litProps = {
+    line: { color: lit },
+    table: { headerColor: lit, headerTextColor: lit, stripeColor: lit, rowTextColor: lit,
+             borderColor: lit, sortArrowColor: lit },
+    tree: { textColor: lit, iconColor: lit, checkboxColor: lit, hoverBackground: lit, arrowColor: lit },
+    ring: { trackColor: lit, startColor: lit, endColor: lit },
+};
+globalThis.__tcDefA = wrap(A, {}, {}, {}, {});
+globalThis.__tcDefB = wrap(B, {}, {}, {}, {});
+globalThis.__tcTokA = wrap(A, tokProps.line, tokProps.table, tokProps.tree, tokProps.ring);
+globalThis.__tcTokB = wrap(B, tokProps.line, tokProps.table, tokProps.tree, tokProps.ring);
+globalThis.__tcLitA = wrap(A, litProps.line, litProps.table, litProps.tree, litProps.ring);
+ export default null;
+)JS"));
+
+    // 主题 A/B 期望色值（与 fixture 同源）
+    constexpr Color aPrimary{0x11, 0x22, 0x33, 255};
+    constexpr Color aOnSurface{0x44, 0x55, 0x66, 255};
+    constexpr Color aSurfaceVariant{0x55, 0x66, 0x77, 255};
+    constexpr Color aOnSurfaceVariant{0x66, 0x77, 0x88, 255};
+    constexpr Color aOutline{0x99, 0xAA, 0xBB, 255};
+    constexpr Color aDivider{0xAA, 0xBB, 0xCC, 255};
+    constexpr Color bPrimary{0x10, 0x20, 0x30, 255};
+    constexpr Color bOnSurface{0x40, 0x50, 0x60, 255};
+    constexpr Color bSurfaceVariant{0x50, 0x60, 0x70, 255};
+    constexpr Color bOnSurfaceVariant{0x60, 0x70, 0x80, 255};
+    constexpr Color bOutline{0x90, 0xA0, 0xB0, 255};
+    constexpr Color bDivider{0xA0, 0xB0, 0xC0, 255};
+    constexpr Color lit{0x12, 0x34, 0x56, 255};
+
+    struct Four {
+        Line *line = nullptr;
+        Table *table = nullptr;
+        TreeMenu *tree = nullptr;
+        ProgressRing *ring = nullptr;
+    };
+    auto bindFour = [](View *root) {
+        Four f;
+        CHECK(root && root->children.size() == 4);
+        if (!root || root->children.size() != 4) return f;
+        f.line = dynamic_cast<Line *>(root->children[0].get());
+        f.table = dynamic_cast<Table *>(root->children[1].get());
+        f.tree = dynamic_cast<TreeMenu *>(root->children[2].get());
+        f.ring = dynamic_cast<ProgressRing *>(root->children[3].get());
+        CHECK(f.line && f.table && f.tree && f.ring);
+        return f;
+    };
+    auto parseGlobal = [&](const char *name) {
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue d = JS_GetPropertyStr(c, g, name);
+        JS_FreeValue(c, g);
+        auto tree = ElementParser::parse(c, d);
+        JS_FreeValue(c, d);
+        return tree;
+    };
+    auto checkDefaults = [&](const Four &f, Color primary, Color onSurface, Color surfaceVariant,
+                             Color onSurfaceVariant, Color outline, Color divider) {
+        CHECK(f.line->lineProps().color == divider);
+        CHECK(f.table->tableProps().headerColor == surfaceVariant);
+        CHECK(f.table->tableProps().headerTextColor == onSurface);
+        CHECK(f.table->tableProps().stripeColor == surfaceVariant);
+        CHECK(f.table->tableProps().rowTextColor == onSurface);
+        CHECK(f.table->tableProps().borderColor == divider);
+        CHECK(f.table->tableProps().sortArrowColor == onSurfaceVariant);
+        CHECK(f.tree->treeProps().textColor == onSurface);
+        CHECK(f.tree->treeProps().iconColor == onSurfaceVariant);
+        CHECK(f.tree->treeProps().checkboxColor == primary);
+        CHECK(f.tree->treeProps().hoverBackground == surfaceVariant);
+        CHECK(f.tree->treeProps().arrowColor == onSurfaceVariant);
+        CHECK(f.ring->progressRingProps().trackColor == outline);
+        CHECK(f.ring->progressRingProps().startColor == primary);
+        CHECK(f.ring->progressRingProps().endColor == primary);
+    };
+    auto checkAll = [&](const Four &f, Color want) {
+        CHECK(f.line->lineProps().color == want);
+        CHECK(f.table->tableProps().headerColor == want);
+        CHECK(f.table->tableProps().headerTextColor == want);
+        CHECK(f.table->tableProps().stripeColor == want);
+        CHECK(f.table->tableProps().rowTextColor == want);
+        CHECK(f.table->tableProps().borderColor == want);
+        CHECK(f.table->tableProps().sortArrowColor == want);
+        CHECK(f.tree->treeProps().textColor == want);
+        CHECK(f.tree->treeProps().iconColor == want);
+        CHECK(f.tree->treeProps().checkboxColor == want);
+        CHECK(f.tree->treeProps().hoverBackground == want);
+        CHECK(f.tree->treeProps().arrowColor == want);
+        CHECK(f.ring->progressRingProps().trackColor == want);
+        CHECK(f.ring->progressRingProps().startColor == want);
+        CHECK(f.ring->progressRingProps().endColor == want);
+    };
+
+    // ① 默认哨兵 → 主题语义色
+    {
+        auto tree = parseGlobal("__tcDefA");
+        auto f = bindFour(tree.get());
+        CHECK(f.line && f.table && f.tree && f.ring);
+        if (f.line && f.table && f.tree && f.ring)
+            checkDefaults(f, aPrimary, aOnSurface, aSurfaceVariant, aOnSurfaceVariant, aOutline, aDivider);
+    }
+
+    // ② 全颜色字段 @token 覆盖 + 字面色保留
+    {
+        auto tree = parseGlobal("__tcTokA");
+        auto f = bindFour(tree.get());
+        CHECK(f.line && f.table && f.tree && f.ring);
+        if (f.line && f.table && f.tree && f.ring) checkAll(f, aPrimary);
+    }
+    {
+        auto tree = parseGlobal("__tcLitA");
+        auto f = bindFour(tree.get());
+        CHECK(f.line && f.table && f.tree && f.ring);
+        if (f.line && f.table && f.tree && f.ring) checkAll(f, lit);
+    }
+
+    // ③ 运行时换肤：A→B reconcile 原位复用，默认哨兵与 @token 字段同步重解析
+    auto reconcileTo = [&](const char *fromName, const char *toName) {
+        auto oldTree = parseGlobal(fromName);
+        View *oldRoot = oldTree.get();
+        View *oldLine = (oldTree && oldTree->children.size() == 4) ? oldTree->children[0].get() : nullptr;
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue nextDesc = JS_GetPropertyStr(c, g, toName);
+        JS_FreeValue(c, g);
+        auto merged = ElementParser::reconcile(c, nextDesc, std::move(oldTree));
+        JS_FreeValue(c, nextDesc);
+        CHECK(merged.get() == oldRoot);
+        CHECK(merged && merged->children.size() == 4 && merged->children[0].get() == oldLine);
+        return merged;
+    };
+    {
+        auto switched = reconcileTo("__tcDefA", "__tcDefB");
+        auto f = bindFour(switched.get());
+        CHECK(f.line && f.table && f.tree && f.ring);
+        if (f.line && f.table && f.tree && f.ring)
+            checkDefaults(f, bPrimary, bOnSurface, bSurfaceVariant, bOnSurfaceVariant, bOutline, bDivider);
+    }
+    {
+        auto switched = reconcileTo("__tcTokA", "__tcTokB");
+        auto f = bindFour(switched.get());
+        CHECK(f.line && f.table && f.tree && f.ring);
+        if (f.line && f.table && f.tree && f.ring) checkAll(f, bPrimary);
+    }
+
+    teardown_callbacks();
+}
+
 #if defined(KWIK_TEST_VIDEO)
 // ── 行为锁: Video 流模式（V1 推流批 1）──
 // Video 描述符 {type:'Video', props:{id?, src, fit?, loop}, children:[]}（独立引用，调用方 Free）
@@ -4362,6 +4545,7 @@ int main() {
     test_focus_js_slots();               // 同上（storm 前保纯净 VM）
     test_prop_bus_typed_return();        // 同上
     test_reconcile_token_resolve();      // 同上（reconcile 新建 @token 解析；纯解析无 storm 面）
+    test_theme_component_coverage();     // 同上（四组件主题字段覆盖/哨兵回填/换肤；纯解析无 storm 面）
     test_reconcile_text_flush();         // 同上（reconcile 原地换文排版缓存作废；纯解析无 storm 面）
     test_textview_state_update_reconcile();    // 复现探针：textview demo 点击按钮后按钮消失
     test_data_only_binding_and_typed_setprop();

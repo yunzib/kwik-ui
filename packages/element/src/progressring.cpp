@@ -95,6 +95,33 @@ void ProgressRing::onDraw(Graphics &graphics) {
 }
 
 // ============================================================================
+// resolveThemeDefaults — 颜色主题解析
+//   token 优先（@xxx → 对应字段）；未给 token 且仍透明 → 语义主题回填：
+//   trackColor→outline（保持浅底可见的轨道轮廓）、startColor/endColor→primary
+//   （主题默认单色进度环；渐变显式传色或 @token）。字面色非透明不覆盖。
+// ============================================================================
+void ProgressRing::resolveThemeDefaults() {
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end()) {
+            if (auto tv = t.resolveToken(it->second)) {
+                v = *tv;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!c("trackColor", pp_.trackColor))
+        if (pp_.trackColor.isTransparent()) pp_.trackColor = t.colors.outline;
+    if (!c("startColor", pp_.startColor))
+        if (pp_.startColor.isTransparent()) pp_.startColor = t.colors.primary;
+    if (!c("endColor", pp_.endColor))
+        if (pp_.endColor.isTransparent()) pp_.endColor = t.colors.primary;
+}
+
+// ============================================================================
 // getProperty — getProp("ringId", "value") 支持
 // ============================================================================
 std::string ProgressRing::getProperty(const char *name) const {

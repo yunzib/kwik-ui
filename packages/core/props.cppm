@@ -386,7 +386,9 @@ export struct SwitchProps {
 export struct LineProps {
     std::string direction = "horizontal";    // "horizontal" | "vertical"
     float strokeWidth = 1.0f;                // 线宽 (像素)
-    Color color{224, 224, 224, 255};         // 线条颜色 (Grey 300)
+    // 颜色默认透明哨兵（对齐 Dropdown 惯例）：resolveThemeDefaults 回填主题
+    // divider（无 ThemeProvider 时取 defaultTheme.divider），显式字面色/显式 @token 不受影响
+    Color color{0, 0, 0, 0};                 // 线条颜色（透明 = 主题 divider 回填）
 };
 
 // ════════════════════════════════════════════════════════
@@ -430,12 +432,15 @@ export struct ColumnDef {
  */
 export struct TableProps {
     std::vector<ColumnDef> columns;
-    Color headerColor{240, 240, 240, 255};
-    Color headerTextColor{51, 51, 51, 255};
-    Color stripeColor{245, 245, 245, 255};
-    Color rowTextColor{51, 51, 51, 255};
-    Color borderColor{224, 224, 224, 255};
-    Color sortArrowColor{153, 153, 153, 255};
+    // 颜色默认透明哨兵（对齐 Dropdown 惯例）：resolveThemeDefaults 按语义 token
+    // 回填（surfaceVariant / onSurface / divider / onSurfaceVariant），主题运行时
+    // 切换随复用节点重解析；显式字面色与显式 @token 不被默认回填覆盖
+    Color headerColor{0, 0, 0, 0};       // 表头背景（透明 = surfaceVariant 回填）
+    Color headerTextColor{0, 0, 0, 0};   // 表头文字（透明 = onSurface 回填）
+    Color stripeColor{0, 0, 0, 0};       // 斑马纹背景（透明 = surfaceVariant 回填）
+    Color rowTextColor{0, 0, 0, 0};      // 行文字（透明 = onSurface 回填）
+    Color borderColor{0, 0, 0, 0};       // 边框/网格（透明 = divider 回填）
+    Color sortArrowColor{0, 0, 0, 0};    // 排序箭头（透明 = onSurfaceVariant 回填）
     float headerHeight = 36.0f;
     float rowHeight = 32.0f;
     float fontSize = 14.0f;
@@ -619,11 +624,14 @@ export struct TreeMenuProps {
     float indent = 16.0f;                         // 每级缩进 px
     bool showCheckbox = true;                     // 是否显示多选勾选框
     bool showIcon = true;                         // 是否显示节点图标字形
-    Color textColor{31, 41, 55, 255};             // 标签文字色（#1F2937）
-    Color iconColor{107, 114, 128, 255};          // 图标字形色（#6B7280）
-    Color checkboxColor{59, 130, 246, 255};       // 勾选框激活色（#3B82F6）
-    Color hoverBackground{243, 244, 246, 255};    // 行悬停背景（#F3F4F6）
-    Color arrowColor{107, 114, 128, 255};         // 展开箭头色（#6B7280）
+    // 颜色默认透明哨兵（对齐 Dropdown 惯例）：resolveThemeDefaults 按语义 token
+    // 回填（onSurface / onSurfaceVariant / primary / surfaceVariant）；显式字面色
+    // 与显式 @token 优先
+    Color textColor{0, 0, 0, 0};          // 标签文字色（透明 = onSurface 回填）
+    Color iconColor{0, 0, 0, 0};          // 图标字形色（透明 = onSurfaceVariant 回填）
+    Color checkboxColor{0, 0, 0, 0};      // 勾选框激活色（透明 = primary 回填）
+    Color hoverBackground{0, 0, 0, 0};    // 行悬停背景（透明 = surfaceVariant 回填）
+    Color arrowColor{0, 0, 0, 0};         // 展开箭头色（透明 = onSurfaceVariant 回填）
 
     // ── 受控键（受控优先 + onTreeExpand/onTreeSelect 通报族口径，对齐 Expansion open）──
     // 键存在即受控（值恒来自外部 State 镜像经 onTreeExpand/onTreeExpand 族回写）；
@@ -765,11 +773,14 @@ export struct ProgressRingProps {
     float value = 0;                         // 当前值（支持 ref 双向绑定）
     float min = 0;                           // 最小值
     float max = 100;                         // 最大值
-     Color trackColor{200, 200, 200, 255};    // 外环背景色（224→200，加深，与浅灰背景区分）
+    // 颜色默认透明哨兵（对齐 Dropdown 惯例）：resolveThemeDefaults 回填主题
+    // outline（轨道）/ primary（进度起止色，主题口径默认单色；渐变请显式传色
+    // 或 @token）；显式字面色与显式 @token 优先
+    Color trackColor{0, 0, 0, 0};            // 外环背景色（透明 = outline 回填）
     float trackThickness = 18.0f;            // 外环带宽度（14→18）
     float thickness = 8.0f;                  // 进度环带宽度（10→8，轨道每侧露出 5px）
-    Color startColor{33, 150, 243, 255};     // 渐变起点色 (Material Blue 500)
-    Color endColor{255, 152, 0, 255};        // 渐变终点色 (Material Orange 500)
+    Color startColor{0, 0, 0, 0};            // 渐变起点色（透明 = primary 回填）
+    Color endColor{0, 0, 0, 0};              // 渐变终点色（透明 = primary 回填）
     float startAngle = -90.0f;               // 起始角（度，-90 = 顶部）
     float sweep = 360.0f;                    // 扫过角度（度，360 = 全圆）
     bool roundCap = true;                    // 进度两端圆头（false → 平头 + 单色 startColor）

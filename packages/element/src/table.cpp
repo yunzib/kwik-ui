@@ -204,6 +204,41 @@ void Table::onDraw(Graphics &graphics) {
 }
 
 // ============================================================================
+// resolveThemeDefaults — 颜色主题解析
+//   token 优先（@xxx → 对应字段）；未给 token 且仍透明哨兵 → 语义主题回填：
+//   headerColor/stripeColor→surfaceVariant、headerTextColor/rowTextColor→onSurface、
+//   borderColor→divider、sortArrowColor→onSurfaceVariant。字面色非透明不覆盖；
+//   reconcile 每次 applyTableProps 重置为解析默认哨兵后由本函数重放，
+//   主题切换（含运行时换肤）即跟随。
+// ============================================================================
+void Table::resolveThemeDefaults() {
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end()) {
+            if (auto tv = t.resolveToken(it->second)) {
+                v = *tv;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!c("headerColor", tp_.headerColor))
+        if (tp_.headerColor.isTransparent()) tp_.headerColor = t.colors.surfaceVariant;
+    if (!c("headerTextColor", tp_.headerTextColor))
+        if (tp_.headerTextColor.isTransparent()) tp_.headerTextColor = t.colors.onSurface;
+    if (!c("stripeColor", tp_.stripeColor))
+        if (tp_.stripeColor.isTransparent()) tp_.stripeColor = t.colors.surfaceVariant;
+    if (!c("rowTextColor", tp_.rowTextColor))
+        if (tp_.rowTextColor.isTransparent()) tp_.rowTextColor = t.colors.onSurface;
+    if (!c("borderColor", tp_.borderColor))
+        if (tp_.borderColor.isTransparent()) tp_.borderColor = t.colors.divider;
+    if (!c("sortArrowColor", tp_.sortArrowColor))
+        if (tp_.sortArrowColor.isTransparent()) tp_.sortArrowColor = t.colors.onSurfaceVariant;
+}
+
+// ============================================================================
 // drawHeader — 绘制表头行（TextRenderPipeline 排版）
 // ============================================================================
 void Table::drawHeader(Graphics &g, float x, float y, float w, float h, const std::vector<float> &colWidths) {

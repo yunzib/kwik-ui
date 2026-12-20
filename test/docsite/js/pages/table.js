@@ -27,9 +27,9 @@ export const meta = {
             ['onRowClick', '(e) => {}', '-', { zh: '行点击 e={index,row}，随滚动偏移补偿', en: 'Row tap e={index,row}' }],
         ] },
         { title: { zh: '外观', en: 'Appearance' }, rows: [
-            ['headerColor / headerTextColor', '#rrggbb', '#F0F0F0 / #333333', { zh: '表头背景 / 文字', en: 'Header background / text' }],
-            ['stripeColor / rowTextColor', '#rrggbb', '#F5F5F5 / #333333', { zh: '斑马纹 / 行文字', en: 'Stripe / row text' }],
-            ['borderColor / borderWidth', '#rrggbb / number', '#E0E0E0 / 1', { zh: '边框颜色 / 线宽', en: 'Border color / width' }],
+            ['headerColor / headerTextColor', '#rrggbb | @token', 'transparent→surfaceVariant / onSurface', { zh: '表头背景 / 文字', en: 'Header background / text' }],
+            ['stripeColor / rowTextColor', '#rrggbb | @token', 'transparent→surfaceVariant / onSurface', { zh: '斑马纹 / 行文字', en: 'Stripe / row text' }],
+            ['borderColor / borderWidth', '#rrggbb | @token / number', 'transparent→divider / 1', { zh: '边框颜色 / 线宽', en: 'Border color / width' }],
             ['headerHeight / rowHeight / fontSize', 'number', '36 / 32 / 14', { zh: '表头高 / 行高 / 字号', en: 'Header height / row height / font' }],
             ['showHeader / striped / showScrollbar', 'boolean', 'true', { zh: '显示表头 / 斑马纹 / 滚动条', en: 'Header / stripes / scrollbar' }],
         ] },

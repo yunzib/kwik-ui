@@ -31,8 +31,8 @@ export const meta = {
             ['roundCap', 'boolean', 'true', { zh: '圆头（false = 平头，demo 取同色弧体）', en: 'Round caps (false = flat, demo uses a single color)' }],
         ] },
         { title: { zh: '颜色', en: 'Colors' }, rows: [
-            ['trackColor', '#rrggbb', '#C8C8C8', { zh: '外环轨道色', en: 'Track color' }],
-            ['startColor / endColor', '#rrggbb', '#2196F3 / #FF9800', { zh: '渐变起 / 止色（沿已填弧段铺开）', en: 'Gradient start / end (spans the filled arc)' }],
+            ['trackColor', '#rrggbb | @token', 'transparent→outline', { zh: '外环轨道色', en: 'Track color' }],
+            ['startColor / endColor', '#rrggbb | @token', 'transparent→primary', { zh: '渐变起 / 止色（主题默认单色，渐变显式传色）', en: 'Gradient start / end (theme default is primary; pass colors for a gradient)' }],
         ] },
     ],
 };
@@ -157,7 +157,7 @@ ProgressRing({
     width: 200, height: 200,
     startColor: [33, 150, 243, 255],
     endColor: [255, 152, 0, 255],
-    trackColor: [50, 50, 50, 255],   // 深灰轨道（默认 #C8C8C8）
+    trackColor: [50, 50, 50, 255],   // 深灰轨道（默认透明 → 主题 outline 回填）
     trackThickness: 30,              // 外环带宽
     thickness: 29,                   // 内环带宽
 }, [
