@@ -537,6 +537,22 @@ bool KwikRuntime::tick(bool hotReloadEnabled) {
             const auto mem = jsCtx_.memoryStats();
             renderThread_.updateGcStats(mem.heapBytes, mem.objectCount);
             lastGcSample_ = now;
+            // dev 模式（源码/热重载）每 5s 输出 JS 对象/堆趋势，便于长跑观察
+            // 对象或内存只增不减；生产字节码模式静默（零日志噪音）。
+            if (config_.enableHotReload &&
+                (lastJsStatsLog_ == std::chrono::steady_clock::time_point{} ||
+                 now - lastJsStatsLog_ >= std::chrono::seconds(5))) {
+                const std::int64_t objDelta = hasJsStatsLog_ ? mem.objectCount - lastJsObjectCount_ : 0;
+                const std::int64_t mallocDelta = hasJsStatsLog_ ? mem.mallocCount - lastJsMallocCount_ : 0;
+                const std::int64_t heapDelta = hasJsStatsLog_ ? mem.heapBytes - lastJsHeapBytes_ : 0;
+                Log::info("[dev:js] objects={} (delta={}) heapBytes={} (delta={}) mallocCount={} (delta={})",
+                          mem.objectCount, objDelta, mem.heapBytes, heapDelta, mem.mallocCount, mallocDelta);
+                lastJsObjectCount_ = mem.objectCount;
+                lastJsMallocCount_ = mem.mallocCount;
+                lastJsHeapBytes_ = mem.heapBytes;
+                lastJsStatsLog_ = now;
+                hasJsStatsLog_ = true;
+            }
         }
     }
     refreshInputSession();         // 焦点编辑器快照（光标/选区随事件更新）

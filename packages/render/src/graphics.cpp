@@ -38,17 +38,31 @@ import kwik.core.path;
 Graphics::~Graphics() = default;
 
 Graphics::Graphics(Graphics &&other) noexcept :
-    stateStack_(std::move(other.stateStack_)), currentState_(other.currentState_),
-    recording_(other.recording_) {
+    // 成员声明序：sinkStack_ -> stateStack_ -> currentState_ -> recording_ ->
+    // dirtyRectAccum_ -> baseScale_；新增成员必须同步搬移（移动赋值同口径）
+    sinkStack_(std::move(other.sinkStack_)), stateStack_(std::move(other.stateStack_)),
+    currentState_(other.currentState_), recording_(other.recording_),
+    dirtyRectAccum_(other.dirtyRectAccum_), baseScale_(other.baseScale_) {
+    other.sinkStack_.clear();
+    other.stateStack_.clear();
     other.recording_ = false;
+    other.dirtyRectAccum_ = nullptr;
+    other.baseScale_ = 1.0f;
 }
 
 Graphics &Graphics::operator=(Graphics &&other) noexcept {
     if (this != &other) {
+        sinkStack_ = std::move(other.sinkStack_);
         stateStack_ = std::move(other.stateStack_);
         currentState_ = other.currentState_;
         recording_ = other.recording_;
+        dirtyRectAccum_ = other.dirtyRectAccum_;
+        baseScale_ = other.baseScale_;
+        other.sinkStack_.clear();
+        other.stateStack_.clear();
         other.recording_ = false;
+        other.dirtyRectAccum_ = nullptr;
+        other.baseScale_ = 1.0f;
     }
     return *this;
 }

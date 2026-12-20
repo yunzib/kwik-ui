@@ -15,6 +15,8 @@ import kwik.core.prop_meta;
 import kwik.core.props;
 import kwik.core.constraints;
 import kwik.core.input_session;    // InputMode / TextInputTraits（观测面 {mode} 载荷锁）
+import kwik.core.binding;    // StateBinding（View 移动构造绑定状态行为锁）
+import kwik.element.typed_prop;    // PropType（View::setBinding 绑定类型）
 import kwik.core.keys;    // 语义键码契约（Key / keyName / keyCodeName / keyToAscii / 翻译槽）
 import kwik.core.log;     // Log::errorCount（StateBinding 写入失败日志行为锁）
 import kwik.core.scheduler;    // Scheduler 未初始化安全兜底行为锁
@@ -254,6 +256,139 @@ static void test_display_list() {
 
     list.clear();    // 全清（容量复用）
     CHECK(list.cmdCount() == 0 && list.bounds().isEmpty());
+}
+
+// ── 行为锁: View 移动构造补齐漏搬成员 ──
+// View 手写移动构造曾漏搬绑定/借根/树服务/清单缓存/脏标记/布局缓存等成员，
+// 移动后这些状态静默丢失。此锁覆盖可观测面：子节点 parent、服务槽、State
+// 绑定回声、发布清单、脏标记、测量缓存与借根标记。
+static void test_view_move_constructor() {
+    struct MockBinding final : StateBinding {
+        int floatWrites = 0;
+        std::string lastKey;
+        void setBool(const std::string &key, bool) override { lastKey = key; }
+        void setString(const std::string &key, const std::string &) override { lastKey = key; }
+        void setFloat(const std::string &key, float) override {
+            ++floatWrites;
+            lastKey = key;
+        }
+    };
+    struct LayerProbe final : View {
+        void setElsewhere(bool v) { drawnElsewhere_ = v; }
+    };
+    struct CountMeasureView final : View {
+        int measures = 0;
+        Size onMeasure(Constraints c) override {
+            ++measures;
+            return c.constrain(Size{30.0f, 20.0f});
+        }
+    };
+
+    View src;
+    src.props.width = 120.0f;
+    src.props.height = 40.0f;
+    auto child = std::make_unique<View>();
+    child->props.width = 20.0f;
+    child->props.height = 20.0f;
+    View *childRaw = child.get();
+    src.addChild(std::move(child));
+    int serviceMarker = 0;
+    src.setTreeService(View::kSvcClipboard, &serviceMarker);
+    auto binding = std::make_unique<MockBinding>();
+    MockBinding *mock = binding.get();
+    src.setBinding(std::move(binding), "stateWidth", "width", PropType::Float);
+    src.layout(Rect{0, 0, 120, 40});
+    {
+        Graphics g;
+        g.beginFrame();
+        src.draw(g);
+        g.endFrame();
+    }
+    auto published = src.publishedList();
+    CHECK(published != nullptr);
+    src.markDirty();    // 移动前置脏：验证 listDirty_/subtreeDirty_ 搬运
+
+    View moved(std::move(src));
+    CHECK(moved.children.size() == 1 && childRaw->parent() == &moved);
+    CHECK(moved.treeService(View::kSvcClipboard) == &serviceMarker);
+    CHECK(src.treeService(View::kSvcClipboard) == nullptr);    // 源槽清零
+    CHECK(moved.publishedList() == published);                 // 清单快照随迁
+    CHECK(moved.hasDirtySubtree());                            // 脏标记随迁
+    CHECK(!src.hasDirtySubtree());
+    CHECK(moved.setProperty("width", "240"));
+    CHECK(mock->floatWrites == 1 && mock->lastKey == "stateWidth");    // 绑定四件随迁
+    src.setProperty("width", "300");
+    CHECK(mock->floatWrites == 1);                                     // moved-from 不再回声
+
+    // 借根标记随迁
+    LayerProbe layerSrc;
+    layerSrc.setElsewhere(true);
+    LayerProbe layerMoved(std::move(layerSrc));
+    CHECK(layerMoved.isLayerNode());
+
+    // 测量缓存随迁：相同约束直接命中缓存，不再触发 onMeasure
+    CountMeasureView ms;
+    const Constraints mc = Constraints::loose(Size{100.0f, 100.0f});
+    (void)ms.measure(mc);
+    ms.layout(Rect{0, 0, 30, 20});    // layout 末段清 needsMeasure_，进入缓存命中态
+    const int measures0 = ms.measures;
+    CHECK(measures0 == 1);
+    CountMeasureView msMoved(std::move(ms));
+    Size cachedSize = msMoved.measure(mc);
+    CHECK(msMoved.measures == measures0);    // 命中缓存，未重新测量
+    CHECK(cachedSize.width == 30.0f && cachedSize.height == 20.0f);
+}
+
+// ── 行为锁: Graphics 移动构造/赋值补齐漏搬成员 ──
+// sinkStack_ / dirtyRectAccum_ / baseScale_ 曾漏搬：移动后绘制命令落空、
+// 伤害累加减不到目标、坐标域换算剥离倍率丢失。
+static void test_graphics_move_constructor() {
+    auto rectEq = [](const Rect &a, const Rect &b) {
+        return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+    };
+    {
+        Graphics g;
+        DisplayList sink;
+        Rect dirty{};
+        g.beginFrame();
+        g.pushSink(&sink);
+        g.setRenderScale(2.0f);
+        g.setDirtyRectAccum(&dirty);
+        const Rect before = g.transformRectAABBLogical(Rect{10, 20, 30, 40});
+
+        Graphics moved(std::move(g));
+        moved.drawRect(Rect{0, 0, 10, 10}, Color::red());
+        CHECK(sink.cmdCount() == 1);    // sinkStack_ 随迁，命令落入原清单
+        moved.accumulateDirtyRect(Rect{1, 2, 3, 4});
+        CHECK(rectEq(dirty, Rect{1, 2, 3, 4}));    // dirtyRectAccum_ 随迁
+        const Rect after = moved.transformRectAABBLogical(Rect{10, 20, 30, 40});
+        CHECK(rectEq(before, after));              // baseScale_ 随迁（逻辑域剥离一致）
+        moved.popSink();
+        moved.endFrame();
+        // 源对象已清空：再累加伤害不影响原目标（dirtyRectAccum_ 置空）
+        g.accumulateDirtyRect(Rect{9, 9, 9, 9});
+        CHECK(rectEq(dirty, Rect{1, 2, 3, 4}));
+    }
+    {
+        // 移动赋值同口径
+        Graphics a;
+        DisplayList sink;
+        Rect dirty{};
+        a.beginFrame();
+        a.pushSink(&sink);
+        a.setRenderScale(3.0f);
+        a.setDirtyRectAccum(&dirty);
+        const Rect before = a.transformRectAABBLogical(Rect{6, 12, 18, 24});
+        Graphics b;
+        b = std::move(a);
+        b.drawRect(Rect{0, 0, 5, 5}, Color::blue());
+        CHECK(sink.cmdCount() == 1);
+        b.accumulateDirtyRect(Rect{5, 6, 7, 8});
+        CHECK(rectEq(dirty, Rect{5, 6, 7, 8}));
+        CHECK(rectEq(before, b.transformRectAABBLogical(Rect{6, 12, 18, 24})));
+        b.popSink();
+        b.endFrame();
+    }
 }
 
 // ── 行为锁: WM_CHAR 代理对重组（路线图第 1 项 emoji 损坏修复的回归防线）──
@@ -6884,6 +7019,8 @@ int main() {
     test_frameless_hit_test();
     test_prop_meta_consistency();
     test_display_list();
+    test_view_move_constructor();
+    test_graphics_move_constructor();
     test_command_queue_wake_protocol();    // 渲染队列提交/停止唤醒协议（阻塞回归锁）
     test_surrogate_recombine();
     test_focus_process_append();

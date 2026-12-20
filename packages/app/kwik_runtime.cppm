@@ -43,7 +43,8 @@ public:
     /** @brief 运行配置（与 Application::RunConfig 的树相关字段同构，每运行时一份） */
     struct Config {
         std::string jsPath;                   // JS 入口文件
-        bool enableHotReload = true;          // true=文件系统+热重载，false=嵌入式字节码
+        // true=文件系统+热重载（开发模式，附带 JS 对象/堆趋势日志）；false=嵌入式字节码（生产）
+        bool enableHotReload = true;
         std::vector<std::string> fontDirs;    // 字体搜索目录
         int width = 800;                      // 窗口逻辑宽度
         int height = 600;                     // 窗口逻辑高度
@@ -222,6 +223,12 @@ private:
     std::unordered_map<std::string, std::filesystem::file_time_type> fileWatchCache_;    // HMR 文件时间戳缓存
     std::atomic<std::int64_t> dataStampNs_{0};    // 最近宿主数据写入时刻（ns；取走即清）
     std::chrono::steady_clock::time_point lastGcSample_{};    // GC 堆统计上次采样时刻
+    // dev 模式 JS 对象计数日志（5s 节流）上次输出时刻与快照基线
+    std::chrono::steady_clock::time_point lastJsStatsLog_{};
+    std::int64_t lastJsObjectCount_ = 0;
+    std::int64_t lastJsMallocCount_ = 0;
+    std::int64_t lastJsHeapBytes_ = 0;
+    bool hasJsStatsLog_ = false;
 
     // ── 流程（原 Application 私有方法平移）──
     void markDataWriteNs(std::int64_t ns);

@@ -1,5 +1,12 @@
 # 更新日志
 
+# 0.6.33 — 2026-12-20
+
+### 新增与修复
+- **开发模式 JS 对象/堆趋势日志**：`KwikRuntime` 在源码/热重载模式（`enableHotReload=true`）下每 5s 输出 `[dev:js] objects=<n> (delta=<n>) heapBytes=<n> (delta=<n>) mallocCount=<n> (delta=<n>)`，复用 500ms GC 采样快照；生产字节码模式不输出，便于长跑观察对象泄漏趋势。
+- **View 移动构造补齐漏搬成员**：搬移借根标记与 State 绑定四件（`binding_/bindKey_/boundPropName_/boundTypeHint_`）、焦点/保留式清单（`publishedList_/pendingList_/listDirty_`）、脏标记与上次绘制范围、增量测量缓存、树服务槽 `treeSvc_[]`、生命周期/交互态，并将源对象清为安全空壳；`fixChildrenParent` 容忍 reconcile 空槽。
+- **Graphics 移动构造/赋值补齐漏搬成员**：搬移 `sinkStack_`、`dirtyRectAccum_`、`baseScale_` 并清空源对象对应状态，移动后绘制 sink、伤害累加与逻辑域缩放换算保持一致。
+
 # 0.6.32 — 2026-12-20
 
 ### 工程与构建

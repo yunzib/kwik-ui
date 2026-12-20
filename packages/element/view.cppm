@@ -299,18 +299,64 @@ public:
     /**
      * @brief 移动构造
      *
-     * 移动所有成员后, 调用 fixChildrenParent() 将子节点的 parent_ 从 &other
-     * 更新为 this, 确保父指针一致性。
-     * 移动后 other.children 为空, other.parent_ 置 nullptr。
+     * 逐成员搬移绑定/渲染清单/脏标记/布局缓存/树服务槽/生命周期态，再调用
+     * fixChildrenParent() 将子节点的 parent_ 从 &other 更新为 this。
+     * 源对象指针/容器/状态清零，析构时不会重复释放或误触动画反注册。
+     * 注意：新增成员必须同步加入此处（移动赋值仍禁用）。
      */
     View(View &&other) noexcept :
         props(std::move(other.props)), children(std::move(other.children)), frame(other.frame),
         handlers(std::move(other.handlers)), propMeta(std::move(other.propMeta)),
+        // 借根标记 + State 反向绑定四件（缺失会导致移动后绑定/回声静默失效）
+        drawnElsewhere_(other.drawnElsewhere_), binding_(std::move(other.binding_)),
+        bindKey_(std::move(other.bindKey_)), boundPropName_(std::move(other.boundPropName_)),
+        boundTypeHint_(other.boundTypeHint_),
+        // 焦点/保留式清单缓存（publishedList_ 移入，pendingList_ 紧随其后）
+        keyboardFocused_(other.keyboardFocused_), publishedList_(std::move(other.publishedList_)),
+        pendingList_(std::move(other.pendingList_)), listDirty_(other.listDirty_),
+        // 节点级表达式状态
         propExprState_(std::move(other.propExprState_)), childExprState_(std::move(other.childExprState_)),
-        parent_(other.parent_), mounted_(other.mounted_), pendingMount_(other.pendingMount_),
+        parent_(other.parent_),
+        // 脏标记 + 上次编码范围 + 增量测量缓存
+        subtreeDirty_(other.subtreeDirty_), needsRelayout_(other.needsRelayout_),
+        subtreeLayout_(other.subtreeLayout_), lastPaintBounds_(other.lastPaintBounds_),
+        contentSize_(other.contentSize_), lastContentC_(other.lastContentC_), layoutSize_(other.layoutSize_),
+        lastLayoutC_(other.lastLayoutC_), needsMeasure_(other.needsMeasure_),
+        subtreeMeasure_(other.subtreeMeasure_),
+        // 生命周期 + 通用交互态
+        mounted_(other.mounted_), pendingMount_(other.pendingMount_),
         interactionHovered_(other.interactionHovered_), interactionPressed_(other.interactionPressed_) {
+        // treeSvc_ 为裸数组不能 std::move，逐槽搬运并清空源槽（根节点服务面）
+        for (int i = 0; i < kSvcSlotCount; ++i) {
+            treeSvc_[i] = other.treeSvc_[i];
+            other.treeSvc_[i] = nullptr;
+        }
         fixChildrenParent();
+        // 源对象收口为安全的空壳：容器/智能指针已移空，这里显式清状态标量
+        // 与键名，避免 moved-from 仍表现为已挂载/已脏/已聚焦或残留绑定键。
+        other.children.clear();
+        other.binding_.reset();
+        other.propExprState_.reset();
+        other.childExprState_.reset();
+        other.publishedList_.reset();
+        other.pendingList_.reset();
         other.parent_ = nullptr;
+        other.drawnElsewhere_ = false;
+        other.bindKey_.clear();
+        other.boundPropName_.clear();
+        other.boundTypeHint_ = PropType::Unknown;
+        other.keyboardFocused_ = false;
+        other.listDirty_ = false;
+        other.subtreeDirty_ = false;
+        other.needsRelayout_ = false;
+        other.subtreeLayout_ = false;
+        other.lastPaintBounds_ = {};
+        other.needsMeasure_ = false;
+        other.subtreeMeasure_ = false;
+        other.mounted_ = false;
+        other.pendingMount_ = false;
+        other.interactionHovered_ = false;
+        other.interactionPressed_ = false;
     }
 
     /**
@@ -891,6 +937,8 @@ private:
      * 遍历所有子节点, 将 parent_ 更新为 this。
      */
     void fixChildrenParent() {
-        for (auto &child : children) { child->parent_ = this; }
+        for (auto &child : children) {
+            if (child) child->parent_ = this;    // reconcile 窗口可能有已移出空槽
+        }
     }
 };
