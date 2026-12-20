@@ -25,7 +25,7 @@ set(CMAKE_EXPERIMENTAL_MAPPED_PACKAGE_INFO "ababa1b5-7099-495f-a9cd-e22d38f274f2
 set(CMAKE_EXPERIMENTAL_GENERATE_SBOM "ca494ed3-b261-4205-a01f-603c95e4cae0")
 
 # 版本语义自 v0.1.0 启动（定版锚点，回滚/分界用）
-project(KwiKUI VERSION 0.6.31 LANGUAGES C CXX)
+project(KwiKUI VERSION 0.6.32 LANGUAGES C CXX)
 
 # ── 安装前缀（默认 <构建树>/install：哪里构建，就安装哪里）──
 # 必须在 project() 之后用 INITIALIZED_TO_DEFAULT 门控：GNUInstallDirs
@@ -208,8 +208,9 @@ add_subdirectory(packages)
 # 消费侧 JS 字节码函数（kwik_js）——随 SDK 安装给独立工程用（examples/external 式）
 include(cmake/Bytecode.cmake)
 
-# 构建选项
+# 构建选项：示例与测试目录解耦，可独立开关（golden/perf 另需 example 目标）
 option(KWIK_BUILD_EXAMPLES "Build examples" ON)
+option(KWIK_BUILD_TESTS "Build test targets (unit tests/probes/golden/perf)" ON)
 
 option(KWIK_ENABLE_VALIDATION "Enable Vulkan validation layer" OFF)
 if(KWIK_ENABLE_VALIDATION)
@@ -237,9 +238,11 @@ foreach(_ext kwik_ext_video kwik_ext_chart kwik_ext_gauge kwik_ext_g3d kwik_ext_
     endif()
 endforeach()
 
-# 示例程序
-if(KWIK_BUILD_EXAMPLES)
-    enable_testing()    # 须在顶层（或 add_subdirectory 之前）调用，ctest 才能发现子目录用例
+# 示例 / 测试目录（任一项开启即进入 test/，内部再按选项分派目标）
+if(KWIK_BUILD_EXAMPLES OR KWIK_BUILD_TESTS)
+    # 须在顶层（或 add_subdirectory 之前）调用，ctest 才能发现子目录用例；
+    # 始终调用以保证同一构建树从 TESTS=ON 切到 OFF 时刷新/清空旧 CTestTestfile
+    enable_testing()
     add_subdirectory(test)
 endif()
 
@@ -259,6 +262,7 @@ message(STATUS "  - OpenGL/GLES: OFF（按需项 146；桌面仅 Vulkan）")
 message(STATUS "引擎模块: kwik_engine")
 message(STATUS "聚合库: kwik")
 message(STATUS "Examples: ${KWIK_BUILD_EXAMPLES}")
+message(STATUS "Tests: ${KWIK_BUILD_TESTS}")
 message(STATUS "========================================")
 
 # ==================== 安装 / 导出 ====================

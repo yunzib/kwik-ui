@@ -1,5 +1,14 @@
 # 更新日志
 
+# 0.6.32 — 2026-12-20
+
+### 工程与构建
+- **测试目标与示例解耦**：新增 `KWIK_BUILD_TESTS`（默认 ON）独立控制单测、探针、golden/perf；`KWIK_BUILD_EXAMPLES` 仅控制 `example` 窗口示例。顶层在任一选项开启时进入 `test/`，golden/perf 另需 `example` 目标存在；`KWIK_BUILD_EXAMPLES=OFF -DKWIK_BUILD_TESTS=ON` 可独立构建并运行 6 项 headless 测试。
+
+### 修复
+- **常驻编译警告清理**：`quickjs` 引入期间临时摘除父目录 Windows 版本宏，消除其目标的 `_WIN32_WINNT redefined` 警告；`QuickJSContext::callFunction` 与 `JSValue` 默认初始化移入实现单元，消除导出模块的 `-Wexpose-global-module-tu-local` 警告。
+- **健壮性补丁**：`JSStateBinding` 检查 `JS_SetPropertyStr` 返回值并记录异常（键名 + 异常文本/栈）；`Scheduler` 未初始化时使用惰性默认资源并告警一次，`Application::run` 提前完成初始化；`Graphics` 清理状态更新的无害死分支；`Utf8ToWide` 校验两次 `MultiByteToWideChar` 返回值和长度溢出。
+
 # 0.6.31 — 2026-12-20
 
 ### 新增（统一交互态）

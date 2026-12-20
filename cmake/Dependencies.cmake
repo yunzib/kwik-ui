@@ -28,7 +28,22 @@ endforeach()
 
 # ── quickjs：JS 引擎（target: qjs / qjs-libc，被 App/Bridge/Engine 引用）──
 set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+# quickjs 上游 CMake 对每个 target 追加 _WIN32_WINNT=0x0601；根目录全局注入的
+# _WIN32_WINNT=0x0A00 会与它同时出现在命令行，触发每条编译命令 redefined 警告。
+# 引入前临时摘掉父目录 Windows 版本宏、子目录结束立即恢复：quickjs 维持自身
+# Win7 基线，第一方目标继续继承根目录的 Win10 基线。
+if(WIN32)
+    get_directory_property(_kwik_saved_compile_defs COMPILE_DEFINITIONS)
+    set(_kwik_qjs_compile_defs ${_kwik_saved_compile_defs})
+    list(FILTER _kwik_qjs_compile_defs EXCLUDE REGEX "^(_WIN32_WINNT|WINVER)=")
+    set_property(DIRECTORY PROPERTY COMPILE_DEFINITIONS ${_kwik_qjs_compile_defs})
+endif()
 add_subdirectory(third_party/quickjs)
+if(WIN32)
+    set_property(DIRECTORY PROPERTY COMPILE_DEFINITIONS ${_kwik_saved_compile_defs})
+    unset(_kwik_saved_compile_defs)
+    unset(_kwik_qjs_compile_defs)
+endif()
 
 # ── freetype：字体光栅化（裁剪全部可选外部依赖，harfbuzz 由下方接线）──
 set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "")

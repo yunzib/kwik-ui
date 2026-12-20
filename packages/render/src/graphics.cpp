@@ -123,9 +123,9 @@ std::size_t Graphics::appendMeshVerts(const Vertex3D *v, std::size_t n) {
 // ════════════════════════════════════════════
 
 void Graphics::save() {
+    // 状态栈维护是纯 CPU 行为，与 recording_（是否追加绘制命令）无关
     stateStack_.push_back(currentState_);
     currentState_.pushes = 0;
-    if (!recording_) return;
 }
 
 void Graphics::restore() {
@@ -151,7 +151,6 @@ void Graphics::translate(float dx, float dy) {
     // M = M * T(dx,dy)
     currentState_.m.m02 += currentState_.m.m00 * dx + currentState_.m.m01 * dy;
     currentState_.m.m12 += currentState_.m.m10 * dx + currentState_.m.m11 * dy;
-    if (!recording_) return;
 }
 
 void Graphics::scale(float sx, float sy) {
@@ -160,7 +159,6 @@ void Graphics::scale(float sx, float sy) {
     currentState_.m.m01 *= sy;
     currentState_.m.m10 *= sx;
     currentState_.m.m11 *= sy;
-    if (!recording_) return;
 }
 
 void Graphics::rotate(float angleDeg) {
@@ -175,12 +173,10 @@ void Graphics::rotate(float angleDeg) {
     currentState_.m.m01 = n01;
     currentState_.m.m10 = n10;
     currentState_.m.m11 = n11;
-    if (!recording_) return;
 }
 
 void Graphics::setOpacity(float opacity) {
     currentState_.opacity = std::clamp(opacity, 0.0f, 1.0f);
-    if (!recording_) return;
 }
 
 // ════════════════════════════════════════════

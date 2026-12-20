@@ -128,8 +128,11 @@ public:
      * @brief 以 undefined 为 this 调用 JS 函数
      * @param func 函数值
      * @return 调用结果 JS 值, 调用方负责释放
+     *
+     * 定义在实现单元：JS_UNDEFINED 展开为 TU-local 的 JS_MKVAL，不能出现在
+     * 导出模块接口的内联函数体（否则触发 -Wexpose-global-module-tu-local）。
      */
-    JSValue callFunction(JSValue func) const { return JS_Call(context, func, JS_UNDEFINED, 0, nullptr); }
+    JSValue callFunction(JSValue func) const;
 
     /**
      * @brief 处理 JS 微任务队列（Promise.then / async 函数恢复）
@@ -188,12 +191,14 @@ private:
     std::shared_ptr<QuickJSRuntime> runtime;    ///< 共享的 JSRuntime 实例
     JSContext *context;                         ///< QuickJS 执行上下文
     // ── 组件树 / 脏标记 ──────────────────────────────────────────
-    JSValue rootView = JS_NULL;    ///< 根组件对象，保存最新组件树
+    // JSValue 默认值在实现单元构造函数里以 JS_NULL 初始化（JS_NULL 宏展开
+    // 为 TU-local JS_MKVAL，放在导出类成员默认初始化器会触发模块 TU-local 警告）
+    JSValue rootView;              ///< 根组件对象，保存最新组件树
     bool needRender = false;       ///< 脏标记，为 true 时下次渲染
     std::string baseDir_;          // evalFile 时记录的基础目录，用于相对路径解析
     JSModuleDef *kwikuiModule_ = nullptr;
     void *userPtr_ = nullptr;          // 用户自定义指针 (由 Application 注入树根)
-    JSValue expandedRoot = JS_NULL;    ///< 展开后的对象树 (每次 rebuild 更新)
+    JSValue expandedRoot;          ///< 展开后的对象树 (每次 rebuild 更新)
 
     // ── rAF 队列 ─────────────────────────────────────────────────
     // 每树一份随 ctx 生死；reload() 必须在销毁旧 runtime 前清空

@@ -1,65 +1,14 @@
-# # 假设当前目录是 examples，根目录已包含 QuickJS
-# add_executable(test_view view/view.cpp)
-
-# target_link_libraries(test_view PRIVATE
-#     quickjs          # 静态库
-#     skia
-#     core_mod
-#     element_mod
-#     render_mod
-#     engine_mod
-# )
-
-# if(Vulkan_FOUND)
-#     target_link_libraries(test_view PRIVATE Vulkan::Vulkan)
-# endif()
-# if(OpenGL_FOUND)
-#     target_link_libraries(test_view PRIVATE OpenGL::GL)
-# endif()
-
-# # 包含其他必要头文件（QuickJS 的已由目标自动传递）
-# target_include_directories(test_view PRIVATE
-#     ${PROJECT_SOURCE_DIR}/include
-#     ${PROJECT_SOURCE_DIR}/third_party/skia/include
-#     ${Vulkan_INCLUDE_DIRS}
-#     ${OpenGL_INCLUDE_DIRS}
-# )
-
-# # C++ 标准
-# if(MSVC)
-#     target_compile_options(test_view PRIVATE /std:c++latest /utf-8)
-# else()
-#     target_compile_options(test_view PRIVATE -std=c++26)
-# endif()
-
+# test/CMakeLists.txt — 示例与测试目标（解耦）
+#
+# KWIK_BUILD_EXAMPLES: 构建 example 窗口示例（依赖完整平台/渲染）
+# KWIK_BUILD_TESTS:    构建单测/探针（纯逻辑目标可独立于 example 构建）；
+#                      golden/perf 另需 example 目标存在（TARGET example）。
+# 顶层 CMakeLists 在任一选项开启时 add_subdirectory(test)，并在 TESTS 开启时
+# enable_testing()。
 
 # ==================== 示例程序配置 ====================
 if(KWIK_BUILD_EXAMPLES)
-    # 窗口示例
-    # add_executable(example_window examples/window_example.cpp)
-    # target_link_libraries(example_window PRIVATE kwik_mod)
-    
-    # # 添加平台定义
-    # target_compile_definitions(example_window
-    #     PRIVATE
-    #         $<$<BOOL:${KWIK_USE_VULKAN}>:KWIK_USE_VULKAN>
-    #         $<$<BOOL:${KWIK_USE_SOFTWARE}>:KWIK_USE_SOFTWARE>
-    # )
-    
-    # # 复制资源文件（如果存在）
-    # if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/examples/resources)
-    #     file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/examples/resources
-    #          DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/examples)
-    # endif()
-
-    # win32 window example
-    # add_executable(win32_window_example ${PROJECT_SOURCE_DIR}/examples/win32_window_example.cpp)
-    # target_link_libraries(win32_window_example PRIVATE kwik)
-
-    # add_executable(vk_resize_test ${PROJECT_SOURCE_DIR}/examples/vk_resize_test.cpp)
-    # target_link_libraries(vk_resize_test PRIVATE kwik)
-
-    # example
+    # example — 窗口示例（test/example.cpp）
     add_executable(example ${PROJECT_SOURCE_DIR}/test/example.cpp)
     target_link_libraries(example PRIVATE kwik)
     # 图表扩展开启时启用示例的 chart/gauge demo 分支（KWIK_ENABLE_CHART=OFF 时不编译）
@@ -80,13 +29,16 @@ if(KWIK_BUILD_EXAMPLES)
     if(TARGET kwik_ext_trend)
         target_compile_definitions(example PRIVATE KWIK_HAVE_TREND)
     endif()
+endif()
 
+# ==================== 测试目标 ====================
+if(KWIK_BUILD_TESTS)
     # kwik_unit_tests — 纯逻辑单测（不依赖窗口/GPU）：Rect / PropMeta 一致性 / DisplayList / 事件代理对重组
     # enable_testing() 在顶层 CMakeLists（ctest 只发现顶层注册的用例）
     add_executable(kwik_unit_tests unit/core_tests.cpp)
     # kwik_bridge/kwik_engine：State 嵌套 Proxy 行为锁需要 QuickJSContext
     # 与 register_kwikui_module；仍不创建窗口/GPU。
-    target_link_libraries(kwik_unit_tests PRIVATE kwik_element kwik_core kwik_event kwik_bridge kwik_engine)
+    target_link_libraries(kwik_unit_tests PRIVATE kwik_element kwik_core kwik_event kwik_bridge kwik_engine qjs qjs-libc)
     # 平台键码翻译头（input_evdev.h / input_harmony.h / input_android.h）行为锁直驱
     target_include_directories(kwik_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/packages/platform/src)
     add_test(NAME core_tests COMMAND kwik_unit_tests)
@@ -94,18 +46,18 @@ if(KWIK_BUILD_EXAMPLES)
     # chart_hit_probe — Chart 命中几何探针（无窗口/GPU）：renderer hitTest 的
     # frame 域坐标口径锁（D 批次悬停错位回归）。依赖为 PRIVATE 链接不下发，
     # 模块 BMI 可达性需显式补齐（同 kwik_js_tests 口径）。
-    add_executable(chart_hit_probe unit/chart_hit_probe.cpp)
-    target_link_libraries(chart_hit_probe PRIVATE kwik_ext_chart kwik_element kwik_core kwik_event kwik_render)
-    add_test(NAME chart_hit_probe COMMAND chart_hit_probe)
+    if(TARGET kwik_ext_chart)
+        add_executable(chart_hit_probe unit/chart_hit_probe.cpp)
+        target_link_libraries(chart_hit_probe PRIVATE kwik_ext_chart kwik_element kwik_core kwik_event kwik_render)
+        add_test(NAME chart_hit_probe COMMAND chart_hit_probe)
+    endif()
 
-    # path_fill_probe — triangulateFill ear clipping 剖分探针（无窗口/GPU）：
-    # 凹多边形/星形/CW 环绕/圆弧/共线点/多轮廓的面积守恒 + edgeMask 轮廓边计数锁
+    # path_fill_probe — triangulateFill ear clipping 剖分探针（无窗口/GPU）：凹多边形/星形/CW 环绕/圆弧/共线点/多轮廓的面积守恒 + edgeMask 轮廓边计数锁
     add_executable(path_fill_probe unit/path_fill_probe.cpp)
     target_link_libraries(path_fill_probe PRIVATE kwik_core)
     add_test(NAME path_fill_probe COMMAND path_fill_probe)
 
-    # sector_fill_probe — 饼图扇形覆盖缺口探针（无窗口/GPU）：
-    # 示例④ moveTo圆心→arc→closePath→fill 的软件栅格化覆盖锁
+    # sector_fill_probe — 饼图扇形覆盖缺口探针（无窗口/GPU）：示例④ moveTo圆心→arc→closePath→fill 的软件栅格化覆盖锁
     add_executable(sector_fill_probe unit/sector_fill_probe.cpp)
     target_link_libraries(sector_fill_probe PRIVATE kwik_core)
     add_test(NAME sector_fill_probe COMMAND sector_fill_probe)
@@ -151,8 +103,9 @@ if(KWIK_BUILD_EXAMPLES)
     # golden image 回归（任务 122）：example 隐藏窗 + Vulkan 回读 → 与
     # test/golden/*.png 基线比像素。需要桌面会话/Vulkan（Linux 需 wayland
     # 合成器，CI 用 weston headless + lavapipe）；用 ctest -L golden 单独跑。
+    # 依赖 example 目标：仅 TESTS=ON/EXAMPLES=OFF 时自动跳过。
     option(KWIK_GOLDEN_TESTS "Register golden image regression (needs Vulkan + window system)" ON)
-    if(KWIK_GOLDEN_TESTS AND KWIK_RENDER_VULKAN)
+    if(KWIK_GOLDEN_TESTS AND KWIK_RENDER_VULKAN AND TARGET example)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
             add_test(NAME golden_images
@@ -166,9 +119,9 @@ if(KWIK_BUILD_EXAMPLES)
     endif()
 
     # 性能门禁：10/20/60Hz 分阶段压测 + frameStats 扩展阈值。
-    # 需要桌面会话/Vulkan（与 golden 同前提）；可用 ctest -L perf 单独跑。
+    # 需要桌面会话/Vulkan（与 golden 同前提）+ example 目标；可用 ctest -L perf 单独跑。
     option(KWIK_PERF_TESTS "Register 10/20/60Hz performance gate (needs Vulkan + window system)" ON)
-    if(KWIK_PERF_TESTS AND KWIK_RENDER_VULKAN)
+    if(KWIK_PERF_TESTS AND KWIK_RENDER_VULKAN AND TARGET example)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
             add_test(NAME perf_gate
@@ -185,7 +138,7 @@ if(KWIK_BUILD_EXAMPLES)
     add_executable(shaper_probe unit/shaper_probe.cpp)
     target_link_libraries(shaper_probe PRIVATE kwik_render kwik_core)
 
-     # vk_smoke — 裸 Vulkan 内存冒烟测试（诊断工具, 不链接 kwik, 仅 Win32）
+    # vk_smoke — 裸 Vulkan 内存冒烟测试（诊断工具, 不链接 kwik, 仅 Win32）
     if(WIN32)
         add_executable(vk_smoke ${CMAKE_CURRENT_SOURCE_DIR}/vk_smoke.cpp)
         find_package(Vulkan REQUIRED)          # 本地查找, 不依赖 Render.cmake 的启用状态
@@ -204,5 +157,4 @@ if(KWIK_BUILD_EXAMPLES)
         target_link_libraries(vk_smoke_linux PRIVATE Vulkan::Vulkan
                               PkgConfig::VKSMOKE_WAYLAND PkgConfig::VKSMOKE_LIBDECOR)
     endif()
-
 endif()

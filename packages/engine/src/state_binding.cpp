@@ -10,6 +10,23 @@ module;
 
 module kwik.engine.state_binding;
 
+import kwik.core.log;
+import kwik.engine.js_value;    // js_exception_report（统一异常栈文本）
+
+import std;
+
+namespace {
+// QuickJS 写入 State exotic 失败时取出并清空 pending exception，带上操作名与
+// 键名记错误日志——此前全量忽略 JS_SetPropertyStr 返回值，C++/JS 失同步静默。
+void reportSetFailure(JSContext *ctx, const char *op, const std::string &key, int rc) {
+    if (rc >= 0) return;
+    JSValue exc = JS_GetException(ctx);
+    std::string report = js_exception_report(ctx, exc);
+    JS_FreeValue(ctx, exc);
+    Log::error("[StateBinding] {}('{}') 写 State 失败: {}", op, key, report);
+}
+}    // namespace
+
 /**
  * @brief JS 状态绑定实现
  *
@@ -66,8 +83,9 @@ public:
      */
     void setBool(const std::string &key, bool value) override {
         JSValue newBool = JS_NewBool(ctx_, value);
-        JS_SetPropertyStr(ctx_, stateObj_, key.c_str(), newBool);
-        // JS_SetPropertyStr 消费 newBool 的引用
+        // JS_SetPropertyStr 消费 newBool 的引用（成功/失败均如此）
+        int rc = JS_SetPropertyStr(ctx_, stateObj_, key.c_str(), newBool);
+        reportSetFailure(ctx_, "setBool", key, rc);
     }
 
     /**
@@ -80,12 +98,14 @@ public:
      */
     void setString(const std::string &key, const std::string &value) override {
         JSValue newStr = JS_NewString(ctx_, value.c_str());
-        JS_SetPropertyStr(ctx_, stateObj_, key.c_str(), newStr);
+        int rc = JS_SetPropertyStr(ctx_, stateObj_, key.c_str(), newStr);
+        reportSetFailure(ctx_, "setString", key, rc);
     }
 
     void setFloat(const std::string &key, float value) override {
         JSValue newFloat = JS_NewFloat64(ctx_, value);
-        JS_SetPropertyStr(ctx_, stateObj_, key.c_str(), newFloat);
+        int rc = JS_SetPropertyStr(ctx_, stateObj_, key.c_str(), newFloat);
+        reportSetFailure(ctx_, "setFloat", key, rc);
     }
 };
 

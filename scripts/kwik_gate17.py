@@ -176,7 +176,8 @@ def step_install_diff(args):
     base_tree, cur_tree = tmp / "base", tmp / "cur"
     try:
         rc, out = run(["cmake", "-G", "Ninja", "-B", BASELINE / "build",
-                       "-DCMAKE_BUILD_TYPE=Debug", "-DKWIK_BUILD_EXAMPLES=OFF"],
+                       "-DCMAKE_BUILD_TYPE=Debug", "-DKWIK_BUILD_EXAMPLES=OFF",
+                       "-DKWIK_BUILD_TESTS=OFF"],
                       cwd=BASELINE)
         if rc != 0:
             fail(f"基线 configure 失败\n{out[-1000:]}")

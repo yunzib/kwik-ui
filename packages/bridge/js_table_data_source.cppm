@@ -51,7 +51,9 @@ public:
 
 private:
 	JSContext *ctx_ = nullptr;    ///< QuickJS 上下文
-	JSValue data_{JS_UNDEFINED};  ///< data 数组 (dup 持有)
+	// JS_UNDEFINED/JS_NULL 宏展开为 TU-local JS_MKVAL，放导出类成员默认初始化
+	// 会触发模块 TU-local 警告；data_ 由构造函数初始化。
+	JSValue data_;                ///< data 数组 (dup 持有，构造期赋值)
 };
 
 /**

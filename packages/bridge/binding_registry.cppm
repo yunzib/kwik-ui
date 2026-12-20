@@ -272,7 +272,9 @@ protected:
     JSValue evalTracked(bool &ok);
 
     JSContext *ctx_ = nullptr;
-    JSValue fn_ = JS_UNDEFINED;
+    // JS_UNDEFINED 宏展开为 TU-local JS_MKVAL，放导出类成员默认初始化器会触发
+    // 模块 TU-local 警告；fn_ 由 ReactiveSlot 构造函数赋值。
+    JSValue fn_;
     std::vector<ExprDep> deps_;
 
 private:

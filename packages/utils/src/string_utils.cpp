@@ -21,13 +21,21 @@ module;
 
 module kwik.utils.string_utils;
 
+import std;
+
 #if defined(_WIN32)
 std::wstring Utf8ToWide(const std::string &utf8) {
     if (utf8.empty()) return L"";
-    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-    std::vector<wchar_t> buffer(len + 1);
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), buffer.data(), len);
-    buffer[len] = 0;
-    return buffer.data(); // 隐式转换为 std::wstring
+    // int 长度溢出防护：超过 MultiByteToWideChar 输入上限直接失败
+    if (utf8.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) return L"";
+    const int srcLen = static_cast<int>(utf8.size());
+    // 第一次只测所需宽字符数；<=0 表示转换失败（返回空串，由调用方降级）
+    const int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), srcLen, nullptr, 0);
+    if (len <= 0) return L"";
+    std::vector<wchar_t> buffer(static_cast<std::size_t>(len));
+    // 第二次真正写入；返回值必须等于 len，否则按失败处理，不返回未完成缓冲
+    const int written = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), srcLen, buffer.data(), len);
+    if (written <= 0 || written != len) return L"";
+    return std::wstring(buffer.data(), static_cast<std::size_t>(written));
 }
 #endif

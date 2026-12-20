@@ -6,11 +6,6 @@ module;
 // memcpy/strcmp 族 std 模块不导出（using 声明不可导出），文本 string.h 提供全局名（无 C++ 包装，与 std 模块无冲突）
 #include <string.h>
 
-extern "C" JSCFunction *kwik_prop_get_fn();
-extern "C" JSCFunction *kwik_prop_set_fn();
-extern "C" JSCFunction *kwik_prop_set_number_fn();
-extern "C" JSCFunction *kwik_prop_set_bool_fn();
-
 module kwik.bridge.bindings;
 
 import kwik.core.log;
@@ -52,6 +47,14 @@ import kwik.bridge.host_lazy_list_source;    // createValueLazyListSource（工�
 import std;
 
 #include "kwik/compat.h"    // kwik::format/println（须在 import std 之后）
+
+// prop_bus.cpp 的 C 入口声明：须放在全部 import 之后的模块 purview（放
+// global module fragment 会触发 -Wglobal-module；提前到 import 之前会截断
+// 后续 import 声明）
+extern "C" JSCFunction *kwik_prop_get_fn();
+extern "C" JSCFunction *kwik_prop_set_fn();
+extern "C" JSCFunction *kwik_prop_set_number_fn();
+extern "C" JSCFunction *kwik_prop_set_bool_fn();
 
 // ---------- 内部静态数据 ----------
 static JSClassID state_class_id = 0;

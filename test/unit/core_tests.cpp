@@ -5,6 +5,7 @@
 // 平台键码翻译头（纯头，桌面可验证；置于 import std 之前避免标准头/模块 std 重定义）
 #include "input_evdev.h"    // Linux evdev → 语义键码翻译槽
 #include "input_harmony.h"  // 鸿蒙 XComponent KeyCode → 语义键码
+#include "quickjs.h"        // StateBinding 失败写行为锁（Object.freeze 触发写入失败）
 #if defined(__ANDROID__)
 #include "input_android.h"    // Android AKEYCODE 映射（仅 Android 工具链有 NDK 头）
 #endif
@@ -15,6 +16,9 @@ import kwik.core.props;
 import kwik.core.constraints;
 import kwik.core.input_session;    // InputMode / TextInputTraits（观测面 {mode} 载荷锁）
 import kwik.core.keys;    // 语义键码契约（Key / keyName / keyCodeName / keyToAscii / 翻译槽）
+import kwik.core.log;     // Log::errorCount（StateBinding 写入失败日志行为锁）
+import kwik.core.scheduler;    // Scheduler 未初始化安全兜底行为锁
+import kwik.engine.state_binding;    // createJSBinding（写入失败日志行为锁）
 import kwik.core.timer;    // CoreTimer::tick（onScroll.inertia 物理帧行为锁直驱）
 import kwik.core.path;    // AAVertex / SweepGrad（fillTriangles 桩签名需要）
 import kwik.animation.engine;
@@ -82,6 +86,40 @@ static int g_total = 0;
             kwik::println("FAIL {}:{}  {}", __FILE__, __LINE__, #cond);                                                 \
         }                                                                                                              \
     } while (0)
+
+// ── 行为锁: Scheduler 未 init 时不空解引用 ──
+// getPool/getQueue 在 Application::run/显式 init 之前误用会直接解引用空指针；
+// 修复后返回惰性默认资源并告警一次，postWorker 任务仍可执行、postMain 不崩。
+static void test_scheduler_uninit_safe() {
+    std::atomic<bool> workerRan{false};
+    Scheduler::postMain([] {});
+    Scheduler::postWorker([&workerRan] { workerRan.store(true, std::memory_order_release); });
+    for (int i = 0; i < 500 && !workerRan.load(std::memory_order_acquire); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(workerRan.load(std::memory_order_acquire));
+}
+
+// ── 行为锁: JSStateBinding 写入失败上报日志 ──
+// JS_SetPropertyStr 写冻结 State 返回 -1 并留 pending exception；此前全量忽略
+// 返回值导致 C++/JS 失同步静默。修复后三个 setter 均记 Log::error 并清异常。
+static void test_state_binding_write_failure_logs() {
+    QuickJSContext q;
+    CHECK(q.evalScript("globalThis.frozenState = Object.freeze({});"));
+    JSContext *ctx = q.getPtr();
+    CHECK(ctx != nullptr);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue frozen = JS_GetPropertyStr(ctx, global, "frozenState");
+    JS_FreeValue(ctx, global);
+    CHECK(JS_IsObject(frozen));
+    auto binding = createJSBinding(ctx, frozen);
+    JS_FreeValue(ctx, frozen);
+    const int before = Log::errorCount();
+    binding->setBool("flag", true);
+    binding->setString("name", "x");
+    binding->setFloat("number", 1.0f);
+    CHECK(Log::errorCount() == before + 3);    // 三次失败均出声，且异常已清不污染后续
+}
 
 // ── 行为锁: 无边框窗口命中测试（边缘优先 / 四角 / 拖拽区 / 边界）──
 // Win32 WM_NCHITTEST 的跨平台纯几何：边缘缩放带优先于拖拽区（拖拽区不吞
@@ -6835,6 +6873,8 @@ static void test_unified_interaction_state() {
 }
 
 int main() {
+    test_scheduler_uninit_safe();
+    test_state_binding_write_failure_logs();
     test_t07a_event_focus();
     test_disabled_state();
     test_text_layout_wrap_rules();
