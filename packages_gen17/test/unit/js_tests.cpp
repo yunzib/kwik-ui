@@ -3844,6 +3844,84 @@ globalThis.__tcLitA = wrap(A, litProps.line, litProps.table, litProps.tree, litP
     teardown_callbacks();
 }
 
+// ── 行为锁: 通用交互态样式（hover / pressed 嵌套对象）解析与状态机 ──
+// 锁：
+//  ① 嵌套样式解析 + @token（resolveViewPropTokens）+ shadow/scale/显式透明让位；
+//  ② 状态机 HoverEnter→Hovered / PointerDown→Pressed / PointerCancel→Idle；
+//  ③ 与组件子区域同名属性隔离：Button 旧 7 键仍进 ButtonStateProps，
+//     Dropdown.hoverBackground 仍只作用于菜单项，均不被通用 hover/pressed 抢解析。
+static void test_interaction_style_parse() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    CHECK(eval_module("interaction_style_fixture.mjs", R"JS(
+import { theme, ThemeProvider, View, Button, Dropdown } from 'kwikui';
+const th = theme({ colors: { primary: '#123456', surfaceVariant: '#654321' } });
+globalThis.__isTree = ThemeProvider({ theme: th }, [
+    View({ id: 'box',
+           hover: { background: '@primary', borderColor: '#010203', shadow: '0 2 4 #00000033' },
+           pressed: { background: '#111213', borderColor: '@primary', shadow: '0 1 2 #00000066', scale: 0.9 } }),
+    View({ id: 'clear', hover: { background: 'transparent' } }),
+    Button({ id: 'btn', background: '#FF0000', hoverBackground: '#00FF00', pressedBackground: '#0000FF',
+             pressedScale: 0.88, hover: { borderColor: '#ABCDEF' } }),
+    Dropdown({ id: 'dd', items: ['a', 'b'], hoverBackground: '#ABCDEF' }),
+]);
+ export default null;
+)JS"));
+    JSValue global = JS_GetGlobalObject(c);
+    JSValue desc = JS_GetPropertyStr(c, global, "__isTree");
+    JS_FreeValue(c, global);
+    auto tree = ElementParser::parse(c, desc);
+    JS_FreeValue(c, desc);
+    CHECK(tree && tree->children.size() == 4);
+    if (!tree || tree->children.size() != 4) {
+        teardown_callbacks();
+        return;
+    }
+
+    auto *box = dynamic_cast<View *>(tree->children[0].get());
+    auto *clear = dynamic_cast<View *>(tree->children[1].get());
+    auto *btn = dynamic_cast<Button *>(tree->children[2].get());
+    auto *dd = dynamic_cast<Dropdown *>(tree->children[3].get());
+    CHECK(box && clear && btn && dd);
+    if (box && clear && btn && dd) {
+        // ① 嵌套样式 + @token + shadow/scale
+        CHECK(box->props.hover.hasBackground && box->props.hover.background == Color(0x12, 0x34, 0x56, 255));
+        CHECK(box->props.hover.hasBorderColor && box->props.hover.borderColor == Color(1, 2, 3, 255));
+        CHECK(box->props.hover.shadow.has_value());
+        CHECK(box->props.pressed.hasBackground && box->props.pressed.background == Color(0x11, 0x12, 0x13, 255));
+        CHECK(box->props.pressed.hasBorderColor && box->props.pressed.borderColor == Color(0x12, 0x34, 0x56, 255));
+        CHECK(box->props.pressed.shadow.has_value());
+        CHECK(std::abs(box->props.pressed.scale - 0.9f) < 1e-6f);
+        CHECK(clear->props.hover.hasBackground && clear->props.hover.background.isTransparent());
+
+        // ② 统一状态机
+        auto send = [&](DispatchEvent::Type t, float gx = 0, float gy = 0) {
+            DispatchEvent e;
+            e.type = t;
+            e.globalX = gx;
+            e.globalY = gy;
+            box->onEvent(e);
+        };
+        send(DispatchEvent::Type::HoverEnter);
+        CHECK(box->interactionState() == InteractionState::Hovered);
+        send(DispatchEvent::Type::PointerDown);
+        CHECK(box->interactionState() == InteractionState::Pressed);
+        send(DispatchEvent::Type::PointerCancel);
+        CHECK(box->interactionState() == InteractionState::Idle);
+
+        // ③ 子区域同名属性隔离
+        CHECK(btn->buttonState().hoverBackground == Color(0, 255, 0, 255));
+        CHECK(btn->buttonState().pressedBackground == Color(0, 0, 255, 255));
+        CHECK(std::abs(btn->buttonState().pressedScale - 0.88f) < 1e-6f);
+        CHECK(btn->props.hover.hasBorderColor && btn->props.hover.borderColor == Color(0xAB, 0xCD, 0xEF, 255));
+        CHECK(!btn->props.hover.hasBackground);
+        CHECK(dd->dropdownProps().hoverBackground == Color(0xAB, 0xCD, 0xEF, 255));
+        CHECK(!dd->props.hover.hasBackground && !dd->props.hover.hasBorderColor);
+    }
+
+    teardown_callbacks();
+}
+
 #if defined(KWIK_TEST_VIDEO)
 // ── 行为锁: Video 流模式（V1 推流批 1）──
 // Video 描述符 {type:'Video', props:{id?, src, fit?, loop}, children:[]}（独立引用，调用方 Free）
@@ -4546,6 +4624,7 @@ int main() {
     test_prop_bus_typed_return();        // 同上
     test_reconcile_token_resolve();      // 同上（reconcile 新建 @token 解析；纯解析无 storm 面）
     test_theme_component_coverage();     // 同上（四组件主题字段覆盖/哨兵回填/换肤；纯解析无 storm 面）
+    test_interaction_style_parse();      // 同上（通用 hover/pressed 嵌套样式/状态机/子区域隔离）
     test_reconcile_text_flush();         // 同上（reconcile 原地换文排版缓存作废；纯解析无 storm 面）
     test_textview_state_update_reconcile();    // 复现探针：textview demo 点击按钮后按钮消失
     test_data_only_binding_and_typed_setprop();

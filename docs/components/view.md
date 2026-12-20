@@ -47,6 +47,8 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
     "rotate": "number",                // 独立旋转度数(绕中心, 可 ref 绑定自动补间)
     "translateY": "number",            // 独立垂直位移 px (可 ref 绑定自动补间)
     "transform": "tx,ty,rot,scale",    // 统一变换: 位移X,位移Y,旋转度,缩放倍率 (均绕中心)
+    "hover": "{ background, borderColor, shadow }",        // 通用悬停态覆盖（独立嵌套对象；颜色支持 @token）
+    "pressed": "{ background, borderColor, shadow, scale }", // 通用按下态覆盖（scale 默认 1=不缩放）
     "shadow": "\"0 3px 12px rgba(0,0,0,0.4)\" | null",  // 阴影
     "backdropBlur": "number",          // 液态玻璃背板高斯模糊 σ（px, 默认 0=关闭; >0 就地模糊下层内容作底色）
     "backdropRefraction": "number",    // 液态玻璃边缘折射偏移（px, 默认 0=关闭; 边缘带按法线弯折采样原始内容）
@@ -161,6 +163,51 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
 单边阴影要点：`offsetY > |spread|`（否则底边也收没了），且 `|spread|` 要够大
 （≈ blur 量级）才能把上/左/右三边的高斯尾压到不可见；负 spread 同时收缩
 圆角（radius − |spread|，钳 0）。
+
+## hover / pressed 交互态
+
+`View` 基类统一维护 hovered / pressed 状态（HoverEnter/HoverLeave、PointerDown/
+PointerUp/PointerCancel；PointerUp 按滚动补偿后的指针位置回收 hovered，取消/禁用
+清态），并支持通用嵌套样式对象：
+
+```json
+{
+    "hover": {
+        "background": "#rrggbb | @token",   // 悬停背景覆盖（显式 "transparent" 也是显式值）
+        "borderColor": "#rrggbb | @token",  // 悬停边框色覆盖
+        "shadow": "string"                  // 悬停阴影（同 View shadow 格式）
+    },
+    "pressed": {
+        "background": "#rrggbb | @token",
+        "borderColor": "#rrggbb | @token",
+        "shadow": "string",
+        "scale": 0.95                       // 按下缩放（仅 pressed 生效；默认 1=不缩放）
+    }
+}
+```
+
+- 通用交互样式走独立嵌套对象，**不复用**子区域同名键：Dropdown / DateTimePicker /
+  Expansion / TreeMenu / SpinBox / ScrollView / Keyboard 等组件已有的
+  `hoverBackground` 等仍只表示各自子区域（菜单项/日历格/头行带/树行/箭头/滚动条/
+  按键），互不抢占。
+- 普通容器与文本输入**默认不启用** hover/pressed 视觉（默认样式为空、默认状态层
+  透明）；显式声明 `hover` / `pressed` 后才产生背景/边框/阴影/缩放变化。
+- 交互控件自带轻量默认反馈：Checkbox / RadioButton 低透明状态层，Switch 轨道与
+  Slider 激活段色阶，Tabs 标签子区域态层，Dropdown / DateTimePicker 触发区状态层，
+  Expansion 头行带（`hoverBackground` 非透明时按下再压暗）、TreeMenu 行、SpinBox
+  箭头、Dropdown 菜单项与 DateTimePicker 日历格的子区域 pressed 态，以及滚动条拖拽
+  中的滑块压暗；Keyboard 多键独立按下与文本选区仍按各自子区域特例处理。
+- `Button` 旧 7 键（`hoverBackground` / `pressedBackground` / `pressedScale` /
+  `hoverBorderColor` / `pressedBorderColor` / `hoverShadow` / `pressedShadow`）继续
+  兼容并保持零回归，由 Button 并入通用交互样式（显式嵌套 `hover`/`pressed` 字段优先）。
+
+```js
+View({
+    width: 120, height: 40, background: "#2563EB", borderRadius: 8,
+    hover: { background: "#1D4ED8" },
+    pressed: { background: "#1E3A8A", scale: 0.97 },
+})
+```
 
 ## pointerEvents 指针命中
 

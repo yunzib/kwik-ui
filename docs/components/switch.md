@@ -33,6 +33,7 @@ Switch 自身不渲染文字标签：需要标签文字时，由外部
 - 点击切换 checked；Tap 被消费不冒泡；不响应拖拽；Tab 聚焦后 Enter/Space 也可翻转
   （键盘聚焦显示胶囊焦点环，鼠标点击不显示焦点框）
 - **ref 双向绑定**：`checked: ref(state, key)`——点击即时写回 State（增量更新）
+- 悬停/按下默认使轨道色阶轻微压暗（统一交互态契约见 [view.md](view.md#hover--pressed-交互态)）
 - 状态变更回调 `onChange`，事件形状 `e={checked: bool}`（与绑定可单独/并用）
 - **命令式读写**：`getProp(id, 'checked')` → 原生布尔 `true/false`（bool
   属性类型化返回，勿与 `"true"` 字符串比较——恒不等）；`setProp(id,

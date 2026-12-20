@@ -375,8 +375,7 @@ Rect View::paintBounds() const {
 Rect View::effectBounds() const {
     Rect b = paintBounds();
     float padL = 1.0f, padT = 1.0f, padR = 1.0f, padB = 1.0f;    // AA 外扩基线（见函数头注释）
-    if (props.shadow.has_value()) {
-        const auto &sh = *props.shadow;
+    auto applyShadow = [&](const Shadow &sh) {
         // 与 RectRenderer::drawShadow 的 quad 扩边量对齐（1.5·blur +
         // max(spread,0) + 1，覆盖 3σ 高斯尾与正 spread 外扩轮廓）：
         // 伤害域小于绘制 quad 会在增量重绘时剪掉阴影边缘留残迹
@@ -386,7 +385,12 @@ Rect View::effectBounds() const {
         padT = std::max(padT, shadowPad - sh.offsetY);
         padR = std::max(padR, shadowPad + sh.offsetX);
         padB = std::max(padB, shadowPad + sh.offsetY);
-    }
+    };
+    if (props.shadow.has_value()) applyShadow(*props.shadow);
+    // 通用 hover/pressed 样式阴影（Button 旧 hoverShadow/pressedShadow 经
+    // interactionStyleFor 并入；三态并集保障伤害带覆盖完整外延防截断残影）
+    if (auto hs = interactionStyleFor(false).shadow) applyShadow(*hs);
+    if (auto ps = interactionStyleFor(true).shadow) applyShadow(*ps);
     if (props.borderWidth > 0.0f) {
         padL = std::max(padL, props.borderWidth);
         padT = std::max(padT, props.borderWidth);
@@ -394,6 +398,110 @@ Rect View::effectBounds() const {
         padB = std::max(padB, props.borderWidth);
     }
     return {b.x - padL, b.y - padT, b.width + padL + padR, b.height + padT + padB};
+}
+
+// ============================================================================
+// 通用交互态（hover / pressed）—— 状态跟踪 + 样式解析 + 默认状态层
+//
+// 语义契约：
+//   - 状态：HoverEnter/Leave、PointerDown 置 pressed、PointerUp/Cancel 清 pressed；
+//     PointerUp 时按滚差补偿后的指针位置重算 hovered（与 Button 旧语义一致）；
+//     cancelled/disabled 一律清态。仅状态变化 markDirty。
+//   - 样式：ViewProps.hover / pressed 嵌套对象（独立命名空间，不抢组件子区域
+//     hoverBackground 等键）；字段显式配置才覆盖基础样式，默认空样式对普通
+//     容器/文本输入零视觉影响。
+//   - 默认反馈：交互控件覆写 defaultStateAccent 提供轻量状态层（hover 8% /
+//     pressed 16% 强调色），未显式配样式时由 drawSelfContent 或自绘组件手动
+//     调用 drawStateLayer 叠加；普通容器/文本输入/Button 保持透明不叠。
+// ============================================================================
+InteractionState View::interactionState() const {
+    if (interactionPressed_) return InteractionState::Pressed;
+    if (interactionHovered_) return InteractionState::Hovered;
+    return InteractionState::Idle;
+}
+
+InteractionStyle View::interactionStyleFor(bool pressed) const {
+    return pressed ? props.pressed : props.hover;
+}
+
+std::optional<InteractionStyle> View::activeInteractionStyle() const {
+    if (interactionPressed_) return interactionStyleFor(true);
+    if (interactionHovered_) return interactionStyleFor(false);
+    return std::nullopt;
+}
+
+Color View::interactionBackground(const Color &fallback) const {
+    if (auto st = activeInteractionStyle(); st && st->hasBackground) return st->background;
+    return fallback;
+}
+
+Color View::interactionBorderColor(const Color &fallback) const {
+    if (auto st = activeInteractionStyle(); st && st->hasBorderColor) return st->borderColor;
+    return fallback;
+}
+
+std::optional<Shadow> View::interactionShadow(const std::optional<Shadow> &fallback) const {
+    if (auto st = activeInteractionStyle(); st && st->shadow.has_value()) return st->shadow;
+    return fallback;
+}
+
+bool View::updateInteractionState(const DispatchEvent &event) {
+    const bool wasHovered = interactionHovered_;
+    const bool wasPressed = interactionPressed_;
+    if (!isEnabled()) {
+        interactionHovered_ = false;
+        interactionPressed_ = false;
+    } else {
+        switch (event.type) {
+        case DispatchEvent::Type::HoverEnter: interactionHovered_ = true; break;
+        case DispatchEvent::Type::HoverLeave: interactionHovered_ = false; break;
+        case DispatchEvent::Type::PointerDown: interactionPressed_ = true; break;
+        case DispatchEvent::Type::PointerUp: {
+            interactionPressed_ = false;
+            Point comp = scrollCompensationOf(*this);
+            float x = event.globalX + comp.x;
+            float y = event.globalY + comp.y;
+            interactionHovered_ =
+                x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height;
+            break;
+        }
+        case DispatchEvent::Type::PointerCancel:
+            // 捕获被夺/系统取消：清按下态并兜底清悬停，防悬空按压视觉
+            interactionPressed_ = false;
+            interactionHovered_ = false;
+            break;
+        default: break;
+        }
+    }
+    if (wasHovered != interactionHovered_ || wasPressed != interactionPressed_) {
+        markDirty();
+        return true;
+    }
+    return false;
+}
+
+float View::stateLayerRadius() const {
+    return std::max(0.0f, props.borderRadius);
+}
+
+void View::drawStateLayer(Graphics &graphics) const {
+    if (!interactionHovered_ && !interactionPressed_) return;
+    if (!isEnabled()) return;
+    if (auto st = activeInteractionStyle(); st && (st->hasBackground || st->hasBorderColor || st->shadow.has_value()))
+        return;    // 显式态样式优先：不再叠默认状态层
+    Color accent = defaultStateAccent();
+    if (!accent.isVisible()) return;
+    // Material 风格轻量态层：hover ≈8%、pressed ≈16% 强调色
+    float a = static_cast<float>(accent.a) * (interactionPressed_ ? 0.16f : 0.08f);
+    accent.a = static_cast<std::uint8_t>(std::clamp(a, 0.0f, 255.0f));
+    if (accent.a == 0) return;
+    graphics.drawRoundedRect(frame, stateLayerRadius(), accent);
+}
+
+float View::activeScale() const {
+    if (!interactionPressed_) return 1.0f;
+    InteractionStyle st = interactionStyleFor(true);
+    return (st.scale > 0.0f && std::isfinite(st.scale)) ? st.scale : 1.0f;
 }
 
 // ============================================================================
@@ -433,16 +541,24 @@ void View::drawSelfContent(Graphics &graphics) {
     Rect drawRect = frame;
 
     drawBackdropStage(graphics);    // 液态玻璃：就地捕获下层（置于 transform 之后，matrix 含自身变换）
-    
-    if (props.shadow.has_value()) { graphics.drawShadow(drawRect, props.borderRadius, *props.shadow); }
-    if (props.gradient && props.gradient->type != GradientType::None) {
+
+    // 当前交互态（hover/pressed）样式：显式态背景/边框/阴影覆盖基础值
+    auto activeStyle = activeInteractionStyle();
+    auto shadow = (activeStyle && activeStyle->shadow.has_value()) ? activeStyle->shadow : props.shadow;
+    if (shadow.has_value()) { graphics.drawShadow(drawRect, props.borderRadius, *shadow); }
+    if (activeStyle && activeStyle->hasBackground) {
+        if (activeStyle->background.isVisible())
+            graphics.drawRoundedRect(drawRect, props.borderRadius, activeStyle->background);
+    } else if (props.gradient && props.gradient->type != GradientType::None) {
         // 渐变背景优先于纯色 background；border 由下一条 stroke 叠加
         graphics.drawRoundedRectGradient(drawRect, props.borderRadius, *props.gradient);
     } else if (props.background.isVisible()) {
         graphics.drawRoundedRect(drawRect, props.borderRadius, props.background);
     }
+    drawStateLayer(graphics);    // 默认交互态层（显式态样式/普通容器/文本输入自动让位）
     if (props.borderWidth > 0 && props.borderStyle != BorderStyle::None) {
-        graphics.drawRoundedRectStroke(drawRect, props.borderRadius, props.borderColor, props.borderWidth);
+        Color borderColor = (activeStyle && activeStyle->hasBorderColor) ? activeStyle->borderColor : props.borderColor;
+        graphics.drawRoundedRectStroke(drawRect, props.borderRadius, borderColor, props.borderWidth);
     }
     Rect contentRect = {frame.x + props.padding.left, frame.y + props.padding.top,
                         frame.width - props.padding.horizontal(), frame.height - props.padding.vertical()};
@@ -945,6 +1061,9 @@ FocusArgs focusArgsOf(const View &v) {
 bool View::onEvent(const DispatchEvent &event) {
     // disabled：自身或祖先禁用时拒绝交互事件；FocusLost 例外（清焦点环/键盘态）
     if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    // 通用 hover/pressed 状态跟踪（组件若提前消费事件已在入口自行调用，
+    // 此处对落基类的路径兜底；幂等无副作用）
+    updateInteractionState(event);
     // 键盘事件: 使用 keyCode/charCode 而非坐标；Enter/Space 先走控件激活
     //（Button 点击 / 勾选翻转 / 选中切换），未响应再落普通处理器链
     if (event.type == DispatchEvent::Type::KeyAction) {

@@ -43,7 +43,8 @@ public:
     void markUnused() {
         used_ = false;
         hovered_ = false;
-    }    // 重建时清悬停，杜绝残留
+        pressed_ = false;
+    }    // 重建时清悬停/按下，杜绝残留
     bool isHovered() const { return hovered_; }    // 供 TreeMenu 集中仲裁扫描
     void applyRow(int idx, int depth) {
         used_ = true;
@@ -55,7 +56,8 @@ public:
         if (!used_) {
             props.visible = false;
             hovered_ = false;
-        }    // 隐藏行也清悬停（双保险）
+            pressed_ = false;
+        }    // 隐藏行也清悬停/按下（双保险）
     }
 
 protected:
@@ -105,6 +107,19 @@ protected:
                 markDirty();
             }
             return false;
+        case DispatchEvent::Type::PointerDown:
+            if (!pressed_) {
+                pressed_ = true;
+                markDirty();
+            }
+            break;
+        case DispatchEvent::Type::PointerUp:
+        case DispatchEvent::Type::PointerCancel:
+            if (pressed_) {
+                pressed_ = false;
+                markDirty();
+            }
+            break;
         default: break;
         }
         return View::onEvent(event);
@@ -120,10 +135,13 @@ protected:
         float indentW = float(depth_) * tp.indent;
         const bool focusedRow = owner_.isNodeFocused(node_);
 
-        // ① 焦点行/悬停高亮（整行）：焦点行优先（checkboxColor 低透明底，底部统一描 2px 焦点环）
+        // ① 焦点行/悬停/按下高亮（整行）：焦点行优先（checkboxColor 低透明底，底部统一描 2px 焦点环）；
+        //    按下态在 hoverBackground 上压暗（透明=关 opt-in 保持）
         if (focusedRow) {
             Color focusBg{tp.checkboxColor.r, tp.checkboxColor.g, tp.checkboxColor.b, 44};
             g.drawRoundedRect(frame, 4.0f, focusBg);
+        } else if (pressed_ && tp.hoverBackground.isVisible()) {
+            g.drawRoundedRect(frame, 0.0f, interactionTone(tp.hoverBackground, 0.80f));
         } else if (hovered_ && tp.hoverBackground.isVisible()) {
             g.drawRoundedRect(frame, 0.0f, tp.hoverBackground);
         }
@@ -215,6 +233,7 @@ private:
     TreeNodeData *node_;      // 指向 TreeMenu::nodes_ 内的节点（非拥有）
     int depth_ = 0;           // 缩进级数
     bool hovered_ = false;    // 悬停高亮
+    bool pressed_ = false;    // 行按下态（子区域 pressed，PointerDown→Up/Cancel 清位）
     bool used_ = false;
 };
 
@@ -498,6 +517,7 @@ bool TreeMenu::handleKeyAction(std::uint32_t key) {
 // 其余事件（滚动条拖拽等）委托 ScrollView::onEvent，行为不变。
 // ════════════════════════════════════════════════════════
 bool TreeMenu::onEvent(const DispatchEvent &event) {
+    updateInteractionState(event);    // 容器级通用态跟踪（显式 hover/pressed 样式可用）
     if (event.type == DispatchEvent::Type::FocusGained) {
         focused_ = true;
         normalizeActiveRow();    // 记忆活动行仍可见则保留；否则回落可见祖先/首行

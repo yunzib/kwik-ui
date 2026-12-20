@@ -15,6 +15,17 @@
 
 #include "kwik/element/element_type.h"
 
+/** @brief 通用交互态（hover / pressed；普通容器默认不启用视觉，仅状态跟踪 + 显式样式生效） */
+enum class InteractionState : std::uint8_t { Idle, Hovered, Pressed };
+
+/** @brief 交互态默认色阶派生：保留 alpha 的乘法压暗（组件默认 hover/pressed 反馈共用口径） */
+constexpr Color interactionTone(Color base, float factor) {
+    auto conv = [factor](std::uint8_t v) {
+        return static_cast<std::uint8_t>(std::clamp(static_cast<float>(v) * factor, 0.0f, 255.0f) + 0.5f);
+    };
+    return Color{conv(base.r), conv(base.g), conv(base.b), base.a};
+}
+
 // ============================================================================
 // 事件参数与处理器 —— 引擎中立的事件封装
 // ============================================================================
@@ -297,7 +308,8 @@ public:
         props(std::move(other.props)), children(std::move(other.children)), frame(other.frame),
         handlers(std::move(other.handlers)), propMeta(std::move(other.propMeta)),
         propExprState_(std::move(other.propExprState_)), childExprState_(std::move(other.childExprState_)),
-        parent_(other.parent_), mounted_(other.mounted_), pendingMount_(other.pendingMount_) {
+        parent_(other.parent_), mounted_(other.mounted_), pendingMount_(other.pendingMount_),
+        interactionHovered_(other.interactionHovered_), interactionPressed_(other.interactionPressed_) {
         fixChildrenParent();
         other.parent_ = nullptr;
     }
@@ -454,6 +466,19 @@ public:
      * @return 类型枚举
      */
     virtual ElementType type() const { return ElementType::View; }
+
+    // ── 通用交互态（hover / pressed）──
+    /**
+     * @brief 当前交互态（Pressed 优先于 Hovered；Idle 无态）
+     *
+     * 状态由 updateInteractionState 在 HoverEnter/Leave、PointerDown/Up/Cancel
+     * 时统一维护（组件 onEvent 入口调用；View::onEvent 也兜底调用）。普通容器/
+     * 文本输入默认无视觉反馈，仅显式 hover/pressed 样式或组件 defaultStateAccent
+     * 才产生视觉变化。
+     */
+    InteractionState interactionState() const;
+    bool isInteractionHovered() const { return interactionHovered_; }
+    bool isInteractionPressed() const { return interactionPressed_; }
 
     // ── EventTarget 接口实现 ──
     bool onEvent(const DispatchEvent &event) override;
@@ -723,13 +748,37 @@ protected:
      */
     virtual void onDraw(Graphics &graphics);
 
+    // ── 通用交互态实现（子类 onEvent 入口调用 updateInteractionState；Button 覆写样式合并）──
+    /** @brief 更新 hover/pressed 态（HoverEnter/Leave、PointerDown/Up/Cancel）；
+     *  仅状态变化时 markDirty；disabled 时清零。返回是否变化。 */
+    bool updateInteractionState(const DispatchEvent &event);
+
+    /** @brief 解析指定状态样式（默认取 ViewProps.hover / pressed；Button 覆写并入旧 7 键） */
+    virtual InteractionStyle interactionStyleFor(bool pressed) const;
+
+    /** @brief 当前生效的交互态样式；Idle 返回 nullopt */
+    std::optional<InteractionStyle> activeInteractionStyle() const;
+
+    /** @brief 当前态背景/边框/阴影（无显式覆盖回退 fallback；供组件自绘复用） */
+    Color interactionBackground(const Color &fallback) const;
+    Color interactionBorderColor(const Color &fallback) const;
+    std::optional<Shadow> interactionShadow(const std::optional<Shadow> &fallback) const;
+
+    /** @brief 默认状态层强调色（透明=无默认反馈：普通容器/文本输入/Button 保持透明） */
+    virtual Color defaultStateAccent() const { return Color::transparent(); }
+    /** @brief 默认状态层圆角（默认跟随 props.borderRadius；胶囊型控件覆写） */
+    virtual float stateLayerRadius() const;
+    /** @brief 叠加默认 hover/pressed 状态层（显式样式已覆盖背景/边框/阴影时让位） */
+    void drawStateLayer(Graphics &graphics) const;
+
     /**
      * @brief 按压/激活缩放（绕布局中心；1.0 = 无）
      *
-     * 纯绘制期变换，不影响布局与命中。作用域覆盖 onDraw 与统一焦点环，
-     * 两者同步内缩——否则按钮按下缩小、焦点环留在原外框（左右露空白）。
+     * 基类取 pressed 样式 scale（默认 1=无缩放）；Button 旧 pressedScale 经
+     * interactionStyleFor 并入。纯绘制期变换，不影响布局与命中；作用域覆盖
+     * onDraw 与统一焦点环，两者同步内缩。
      */
-    virtual float activeScale() const { return 1.0f; }
+    virtual float activeScale() const;
 
     // ── 保留式显示清单（清单挂载阶段）──
     //
@@ -830,6 +879,8 @@ private:
     bool subtreeMeasure_ = false;    ///< 子树中有节点需重新测量 (requestLayout 冒泡)
     bool mounted_ = false;           ///< 生命周期: 已挂树（firePendingMounts 置位）
     bool pendingMount_ = true;       ///< 生命周期: 新建待挂载通知（构造即 true，fire 或拆除后消亡）
+    bool interactionHovered_ = false; ///< 通用悬停态（updateInteractionState 维护）
+    bool interactionPressed_ = false; ///< 通用按下态（PointerDown 置位；Up/Cancel/失焦清位）
     static bool sLayoutPhase;        ///< 当前测量相位 (内容/布局)
 
     /** @brief 布局位移标记: 子视图位移导致相邻区域重叠, 下一帧父级做整片区域一次性重绘 */

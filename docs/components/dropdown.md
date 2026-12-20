@@ -67,6 +67,8 @@ LayerStack 的注册/绘制序/命中序语义见 [layer.md](layer.md)。
   `menuBackground` / `hoverBackground` / `selectedBackground` 可用
   `@onSurface` / `@surfaceVariant` / `@surface` 引用（需 ThemeProvider
   祖先，见 [主题系统](../6.%20主题系统.md)）
+- **交互态**：触发区默认 hover/pressed 浅色状态层；菜单项 hoverBackground 高亮并
+  补 pressed 压暗（子区域独立状态，不走全局同名解析；契约见 [view.md](view.md#hover--pressed-交互态)）
 
 ## 关联
 

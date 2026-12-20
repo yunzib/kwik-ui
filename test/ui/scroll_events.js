@@ -5,7 +5,7 @@
 // 120ms 后按脚本驱动 setProp("scrollY") 并断言回调次数/载荷/触底重武装，
 // 失败走 console.error（冒烟按 error 计数判 FAIL），成功打印 all checks passed。
 // ============================================================================
-import { View, Text, Root, ScrollView, LazyList, setProp, refreshItems, setTimeout } from 'kwikui';
+import { View, Flex, Text, Root, ScrollView, LazyList, setProp, refreshItems, setTimeout } from 'kwikui';
 
 const fails = [];
 const check = (cond, msg) => {
@@ -20,6 +20,15 @@ let llScrolls = 0, llEnds = 0, llLast = null;
 
 const rows = [];
 for (let i = 0; i < 40; i++) rows.push({ id: i, label: "行 " + i });
+
+// 左侧 ScrollView 内容：40 行 × 50 = 2000（与自检断言 contentHeight=2000 对齐），
+// 补齐行文字使滚动位移可见（原内容仅一块无字色块）。
+const svRows = [];
+for (let i = 0; i < 40; i++) {
+    svRows.push(View({ width: 392, height: 50, background: "#e8f0ff" }, [
+        Text({ text: "ScrollView 行 " + i, x: 12, y: 16, fontSize: 14, color: "#1f2937" }),
+    ]));
+}
 
 let started = false;
 const runSelfTest = () => {
@@ -76,7 +85,7 @@ export default () => {
                 direction: "vertical",
                 onScroll: (e) => { svScrolls++; svLast = e; },
                 onReachEnd: (e) => { svEnds++; },
-            }, [View({ width: 100, height: 2000, background: "#e8f0ff" })]),
+            }, [Flex({ direction: "column", gap: 0, padding: 0, alignItems: "stretch" }, svRows)]),
             LazyList({
                 id: "ll", x: 440, y: 44, width: 400, height: 540, background: "#ffffff",
                 itemHeight: 50, dividerHeight: 1, dividerColor: "#eeeeee",

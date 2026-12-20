@@ -37,6 +37,8 @@ Expansion({ open: s.open, onToggle: (e) => s.open = e.open }, [
 - **悬停反馈**：`hoverBackground` 非透明即开——悬停头行带时替换带底色并
   合成 `onHoverEnter`/`onHoverLeave`（通用 hover 槽位，坐标口径与常规
   hover 元件一致）；默认透明 = 关，存量用法零影响
+- **按下反馈**：头行带按下时在 `hoverBackground` 上再压暗（同样受透明=关
+  opt-in 约束；PointerDown 置位、PointerUp/Cancel/Tap 清位）
 - 空子级数组 = 无头行（无点击区，仅编程开合的边界形态）
 - `headerHeight` 固定带高，头行内容超高不被裁剪——带高应容纳头行内容
 

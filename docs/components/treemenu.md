@@ -49,7 +49,7 @@ docsite: treemenu（三节：级联多选树 / 事件面通报 onTreeExpand·onT
 
 - 勾选框热区：Tap = 级联勾选并通报 onChange（父→全子树，子→反推父全选/半选）
 - 行其余区域 / 展开箭头：Tap = 展开/折叠（叶节点无效果）+ onTreeExpand/onTreeSelect 通报
-- 行悬停高亮；滚动 / 滚动条 / 滚轮沿用 ScrollView
+- 行悬停高亮；行按下在悬停底色上再压暗（子区域 pressed 态）；滚动 / 滚动条 / 滚轮沿用 ScrollView
 - **键盘导航**：TreeMenu 可聚焦（进入 Tab 焦序）；聚焦后高亮活动行（checkboxColor
   低透明底 + 行内 2px `#4285F4` 描边）并自动滚动 reveal。键位：
   - `↑` / `↓`：上一/下一可见行（首尾夹紧）

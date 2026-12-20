@@ -1,5 +1,36 @@
 # 更新日志
 
+# 0.6.31 — 2026-12-20
+
+### 新增（统一交互态）
+- **通用 hover / pressed 状态机**：`View` 基类统一维护 hovered / pressed 状态
+  （HoverEnter/HoverLeave、PointerDown、PointerUp 滚差命中回收 hovered、
+  PointerCancel/禁用清态），新增独立嵌套样式 `hover` / `pressed`
+  （`background` / `borderColor` / `shadow` / `scale`，颜色支持 `@token`），
+  由 `drawSelfContent` / `activeScale` / `effectBounds` 统一消费；普通容器与
+  文本输入默认不启用 pressed 视觉。
+- **Button 迁移统一交互态**：Button 状态机改用 `View` 基类状态跟踪，旧 7 键
+  （`hoverBackground` 等）、`ButtonStateProps` / `buttonState()` 与
+  `pressedScale` 兼容保留，视觉与默认值零回归；显式嵌套 `hover` / `pressed`
+  样式优先于旧键。
+- **交互控件默认反馈**：Checkbox / RadioButton 低透明主题色状态层；Switch 轨道、
+  Slider 激活段与滑块描边色阶；Tabs 标签 hover/pressed 子区域态层；Dropdown /
+  DateTimePicker 触发区状态层与菜单项/日历格 pressed 态；Expansion 头行带
+  （`hoverBackground` 非透明时按下再压暗）、TreeMenu 行、SpinBox 箭头与滚动条
+  拖拽滑块补 pressed 反馈；Keyboard 多键独立按下与文本选区保持子区域特例。
+- **文档**：View / Button / Checkbox / RadioButton / Switch / Slider / Tabs /
+  Dropdown / Expansion / SpinBox / ScrollView / TreeMenu / Table 组件文档与
+  主题系统文档补充统一交互态契约。
+
+### 修复
+- **LazyList 命令式 scrollY 越界后整列空白**：`updateWindow` 先按夹紧后的
+  滚动偏移计算可见窗口；此前直接用未夹紧的 `99999` 选窗口只建末行，随后才
+  夹回合法末端，导致 `scroll_events` 自检脚本滚动后列表只剩末行（其余行空白）。
+- **滚动容器橡皮筋越界期滑块探出轨道**：上托/下拉越过内容边界时显示偏移
+  经阻尼可超出 `[0,max]`，`ScrollView::updateThumbs` 与 `Table::onDraw` 的
+  滑块比例现夹回 `[0,1]`，滑块停在轨道两端不再探出视口/表格底部；同步补充
+  `scroll_events` 左侧内容行文字（原为无字色块，滚动反馈不可见）。
+
 # 0.6.30 — 2026-12-20
 
 ### 新增（主题系统）

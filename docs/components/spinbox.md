@@ -33,7 +33,7 @@ docsite: spinbox（四节：绑定与输入 / 约束与只读 / 外观定制 / o
 ## 行为
 
 - 箭头步进：value ± step（未设 step 则 ±1），自动 clamp 到已设 [min,max]；
-  箭头 hover 各半区高亮（`arrowHoverColor`）
+  箭头 hover 各半区高亮（`arrowHoverColor`），按下半区在 hover 色上再压暗
 - 文本编辑复用 [Input](input.md) 数字模式：数字白名单过滤；失焦/回车提交时
   clamp + 按 step 对齐
 - 输入过程实时解析并同步 State（float），不打断输入、不强制重写；

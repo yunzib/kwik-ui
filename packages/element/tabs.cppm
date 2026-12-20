@@ -55,6 +55,9 @@ public:
     const TabsProps &tabsProps() const { return tp_; }
     int selectedIndex() const { return tp_.selectedIndex; }
     void setSelectedIndex(int index);
+    /// @brief 当前悬停 / 按下的标签索引（-1=无；交互态子区域，供测试与观测）
+    int hoveredTab() const { return hoveredTab_; }
+    int pressedTab() const { return pressedTab_; }
 
     void resolveThemeDefaults() override;
 
@@ -67,6 +70,8 @@ protected:
 private:
     TabsProps tp_;
     int lastParsedIndex_ = 0;    // 上一轮解析的 selectedIndex（applyTabsProps 门控基准；显式构造时对齐 tp_.selectedIndex，同 StackIndex.lastParsedIndex_ 初始化）
+    int hoveredTab_ = -1;        // 悬停标签索引（HoverMove/HoverLeave 子区域跟踪）
+    int pressedTab_ = -1;        // 按下标签索引（PointerDown→Up/Cancel/Tap 清位）
 
     /// 每个标签的排版结果缓存 (TextRenderPipeline::layoutText 产出)
     std::vector<std::shared_ptr<TextLayoutResult>> tabLayouts_;

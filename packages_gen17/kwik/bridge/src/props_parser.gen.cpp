@@ -184,6 +184,67 @@ EdgeInsets parseEdgeInsets(const JSValueRef &value) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 通用交互态样式解析（ViewProps.hover / pressed 嵌套对象）
+//
+// 独立嵌套对象命名，避免与 Button 旧 7 键及 Dropdown/DateTimePicker/
+// Expansion/TreeMenu 子区域 hoverBackground 等同名属性冲突。颜色支持
+// 字面值/数组/@token（token 记入 props.themeTokens "hover.background" 等
+// 键，由 resolveViewPropTokens 解析）；shadow 走 parseShadow；scale 仅正有限值。
+// ═══════════════════════════════════════════════════════════════════════════
+namespace {
+
+void parseInteractionStyle(PropsExtractor &ex, const char *propName, InteractionStyle &out,
+                           std::unordered_map<std::string, std::string> &tokens) {
+    if (!ex.has(propName)) return;
+    JSValueRef obj = ex.raw().getProperty(propName);
+    if (!obj.isObject() || obj.isArray()) return;
+
+    auto parseColorField = [&](const char *field, Color &dest, bool &has) {
+        if (!obj.hasProperty(field)) return;
+        JSValueRef v = obj.getProperty(field);
+        if (v.isNull() || v.isUndefined()) return;
+        if (v.isString()) {
+            std::string s = v.toString();
+            if (!s.empty() && s[0] == '@') {
+                tokens[std::string(propName) + "." + field] = s.substr(1);
+                has = true;
+                return;
+            }
+            dest = parseColor(s);
+            has = true;
+            return;
+        }
+        if (v.isArray() && v.getArrayLength() >= 3) {
+            std::uint8_t r = static_cast<std::uint8_t>(v.getArrayElement(0).toInt());
+            std::uint8_t g = static_cast<std::uint8_t>(v.getArrayElement(1).toInt());
+            std::uint8_t b = static_cast<std::uint8_t>(v.getArrayElement(2).toInt());
+            std::uint8_t a = v.getArrayLength() >= 4 ? static_cast<std::uint8_t>(v.getArrayElement(3).toInt()) : 255;
+            dest = Color{r, g, b, a};
+            has = true;
+        }
+    };
+    parseColorField("background", out.background, out.hasBackground);
+    parseColorField("borderColor", out.borderColor, out.hasBorderColor);
+
+    if (obj.hasProperty("shadow")) {
+        JSValueRef sv = obj.getProperty("shadow");
+        if (!sv.isNull() && !sv.isUndefined()) {
+            std::string s = sv.toString();
+            if (!s.empty()) out.shadow = parseShadow(s);
+        }
+    }
+    if (obj.hasProperty("scale")) {
+        JSValueRef fv = obj.getProperty("scale");
+        if (!fv.isString() && !fv.isNull() && !fv.isUndefined()) {
+            float f = fv.toFloat();
+            if (std::isfinite(f) && f > 0.0f) out.scale = f;
+        }
+    }
+}
+
+}    // namespace
+
+// ═══════════════════════════════════════════════════════════════════════════
 // parseViewProps
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -353,6 +414,10 @@ ViewProps parseViewProps(PropsExtractor &ex) {
             result.hasExplicitY = true;
         }
     }
+
+    // 通用交互态样式（嵌套对象独立命名，不与组件子区域同名键冲突）
+    parseInteractionStyle(ex, "hover", result.hover, result.themeTokens);
+    parseInteractionStyle(ex, "pressed", result.pressed, result.themeTokens);
 
     return result;
 }

@@ -35,6 +35,7 @@ docsite: checkbox（四节：基础绑定 / 多选组批量控制 / 外观定制
 
 - 点击切换选中状态（`checked`，默认 false），Tap 被消费不冒泡
 - **ref 双向绑定**：`checked: ref(state, key)`——点击即时写回 State（增量更新）
+- 悬停/按下默认叠加主题主色低透明状态层（统一交互态契约见 [view.md](view.md#hover--pressed-交互态)）
 - 状态变更回调 `onChange`，事件形状 `e={checked: bool}`（与绑定可单独/并用）
 - **命令式读写**：`getProp(id, 'checked')` → `"true"/"false"`；
   `setProp(id, 'checked', v)`（接受 `true/false/"1"/"0"`）

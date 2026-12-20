@@ -32,11 +32,15 @@ docsite: pages/button.js
 
 ## hover / press 交互状态
 
+- Button 交互状态已迁移到 `View` 统一状态机，旧 7 键与 `buttonState()` 访问面继续
+  兼容，视觉/默认值零回归
 - `hoverBackground` / `pressedBackground`：悬停与按下背景色，不设置时自动推导
   （自动颜色推导）
 - `pressedScale`：按下缩放反馈（默认 0.95）
 - `hoverBorderColor` / `pressedBorderColor`：悬停与按下边框色
 - `hoverShadow` / `pressedShadow`：悬停与按下阴影
+- 亦可使用通用嵌套 `hover` / `pressed` 样式（见 [view.md](view.md#hover--pressed-交互态)）；
+  显式嵌套字段优先于旧 7 键
 
 ## 自绘背景
 

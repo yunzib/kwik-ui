@@ -144,16 +144,22 @@ void Expansion::onLayout() {
 void Expansion::onDraw(Graphics &graphics) {
     // band 底色垫底（在全部子级之下；body 位于 padding 区之下与带不重叠，
     // 头行内容画在带上）——悬停态取 hoverBackground（透明=关闭高亮，画不了）；
-    // 透明时跳过（drawRect 透明亦为空操作，显式跳过省一次录制）
+    // 按下态在 hoverBackground 上再压暗（同样受透明=关 opt-in 约束）；透明时跳过
     const bool hoverLit = hoveredHeader_ && ep_.hoverBackground.a > 0;
-    if (ep_.headerBackground.a > 0 || hoverLit) {
-        graphics.drawRect({frame.x, frame.y, frame.width, ep_.headerHeight},
-                          hoverLit ? ep_.hoverBackground : ep_.headerBackground);
+    const bool pressedLit = pressedHeader_ && ep_.hoverBackground.a > 0;
+    if (ep_.headerBackground.a > 0 || hoverLit || pressedLit) {
+        Color band = ep_.headerBackground;
+        if (pressedLit)
+            band = interactionTone(ep_.hoverBackground, 0.80f);
+        else if (hoverLit)
+            band = ep_.hoverBackground;
+        graphics.drawRect({frame.x, frame.y, frame.width, ep_.headerHeight}, band);
     }
     FlexLayout::onDraw(graphics);    // 框底色 + 全部子级常规绘制（头行/body 同路径）
 }
 
 bool Expansion::onEvent(const DispatchEvent &event) {
+    updateInteractionState(event);    // 通用 hover/pressed（显式 hover/pressed 样式可作用于整卡）
     Point comp = scrollCompensationOf(*this);
     if (event.type == DispatchEvent::Type::Tap) {
         // hitTest 已保证回到 self（子级未命中或未消费冒泡而回）；此处只分拣带内点击。
@@ -164,16 +170,33 @@ bool Expansion::onEvent(const DispatchEvent &event) {
             // 带内点按顺带清悬停态——指针可能不经 Move 直接逸出（压键拖出/切窗
             // 残高亮）；清态成对发 leave，指针仍在带内时下一 Move 自然重进
             if (hoveredHeader_) setHeaderHovered(false, event);
+            if (pressedHeader_) {
+                pressedHeader_ = false;
+                markDirty();
+            }
             toggle();
             return true;    // 头行带内点按不外溢（一旦交还基座，即成 ancestor 点击链）
         }
     }
     if (event.type == DispatchEvent::Type::PointerDown) {
-        // 带内按下同样清态（与 Tap 同pose：压住即灭反馈，防按住拖出残高亮）；
-        // 不消费——照常进 pressTarget 链
+        // 带内按下同样清悬停态（与 Tap 同pose：压住即灭反馈，防按住拖出残高亮）；
+        // 设置 pressedHeader_ 供带内按下视觉（hoverBackground 非透明才可见）；不消费
         float bandY = event.globalY + comp.y - frame.y;
-        if (bandY >= 0 && bandY < ep_.headerHeight && hoveredHeader_) setHeaderHovered(false, event);
+        if (bandY >= 0 && bandY < ep_.headerHeight) {
+            if (hoveredHeader_) setHeaderHovered(false, event);
+            if (!pressedHeader_) {
+                pressedHeader_ = true;
+                markDirty();
+            }
+        }
         return false;
+    }
+    if (event.type == DispatchEvent::Type::PointerUp || event.type == DispatchEvent::Type::PointerCancel) {
+        if (pressedHeader_) {
+            pressedHeader_ = false;
+            markDirty();
+        }
+        return FlexLayout::onEvent(event);
     }
     if (event.type == DispatchEvent::Type::HoverMove) {
         // 头行带悬停高亮：HoverEnter/Leave 只直投最深命中子级、不冒泡

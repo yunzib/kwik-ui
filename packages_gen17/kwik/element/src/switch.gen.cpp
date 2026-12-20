@@ -104,8 +104,13 @@ void Switch::onDraw(Graphics &graphics) {
 
     Rect trackRect{trackL, trackY, trackW, trackH};
 
-    // ① 胶囊形轨道背景
-    graphics.drawRoundedRect(trackRect, trackRadius, sp_.checked ? sp_.checkedColor : sp_.uncheckedColor);
+    // ① 胶囊形轨道背景（默认 hover/pressed 色阶反馈；通用样式由 View::onDraw 叠加）
+    Color trackColor = sp_.checked ? sp_.checkedColor : sp_.uncheckedColor;
+    if (isInteractionPressed())
+        trackColor = interactionTone(trackColor, 0.80f);
+    else if (isInteractionHovered())
+        trackColor = interactionTone(trackColor, 0.90f);
+    graphics.drawRoundedRect(trackRect, trackRadius, trackColor);
 
     // ② 滑块（圆形，在轨道内滑动）
     float thumbR = sp_.thumbSize * 0.5f;
@@ -141,6 +146,7 @@ bool Switch::toggle() {
 // ============================================================================
 bool Switch::onEvent(const DispatchEvent &event) {
     if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    updateInteractionState(event);    // 统一 hover/pressed（Tap 提前返回不丢状态）
     if (event.type == DispatchEvent::Type::Tap) return toggle();
     return View::onEvent(event);
 }

@@ -196,7 +196,10 @@ void Table::onDraw(Graphics &graphics) {
         float ratio = scrollY_ / maxScrollY();
         float trackX = x0 + availableW - kBarThickness;
         vThumb_ = Rect{trackX, bodyTop() + ratio * maxTravel, kBarThickness, thumbH};
-        graphics.drawRoundedRect(vThumb_, kBarThickness * 0.5f, Color{180, 180, 180, 190});
+        // 滚动条拖拽为特殊子区域 pressed 态：拖拽中滑块压暗（不走组件级单态）
+        Color thumbColor = draggingBar_ ? interactionTone(Color{180, 180, 180, 190}, 0.78f)
+                                        : Color{180, 180, 180, 190};
+        graphics.drawRoundedRect(vThumb_, kBarThickness * 0.5f, thumbColor);
     } else {
         vThumb_ = {};
     }

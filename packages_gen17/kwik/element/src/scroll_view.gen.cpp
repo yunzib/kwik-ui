@@ -126,12 +126,16 @@ void ScrollView::onDraw(Graphics &g) {
     g.save();
     if (props.opacity < 1.0f) g.setOpacity(props.opacity);
 
-    // ① 背景 + 阴影 + 边框（固定坐标系，同 ListLayout）
+    // ① 背景 + 阴影 + 边框（固定坐标系，同 ListLayout；统一交互态样式覆盖）
     Rect drawRect = frame;
-    if (props.shadow.has_value()) g.drawShadow(drawRect, props.borderRadius, *props.shadow);
-    if (props.background.isVisible()) g.drawRoundedRect(drawRect, props.borderRadius, props.background);
+    if (auto shadow = interactionShadow(props.shadow); shadow.has_value())
+        g.drawShadow(drawRect, props.borderRadius, *shadow);
+    Color baseBg = interactionBackground(props.background);
+    if (baseBg.isVisible()) g.drawRoundedRect(drawRect, props.borderRadius, baseBg);
+    drawStateLayer(g);
     if (props.borderWidth > 0 && props.borderStyle != BorderStyle::None) {
-        g.drawRoundedRectStroke(drawRect, props.borderRadius, props.borderColor, props.borderWidth);
+        g.drawRoundedRectStroke(drawRect, props.borderRadius, interactionBorderColor(props.borderColor),
+                                props.borderWidth);
     }
 
     // ② 内容区：裁剪视口 → 平移 -scrollOffset → 可视剔除 → drawForced
@@ -155,13 +159,16 @@ void ScrollView::onDraw(Graphics &g) {
     if (sp_.showScrollbar) {
         float overflowV = contentSize_.height - vp.height;
         float overflowH = contentSize_.width - vp.width;
+        // 滚动条拖拽是特殊子区域 pressed 态：拖拽中滑块压暗（不走组件级状态）
+        Color thumbColor = (draggingV_ || draggingH_) ? interactionTone(sp_.scrollbarColor, 0.78f)
+                                                      : sp_.scrollbarColor;
         if (hasVBar() && overflowV > 0.5f) {
             if (sp_.scrollbarTrackColor.isVisible()) g.drawRect(vTrack(), sp_.scrollbarTrackColor);
-            g.drawRoundedRect(vThumb_, sp_.scrollbarThickness * 0.5f, sp_.scrollbarColor);    // 胶囊滑块
+            g.drawRoundedRect(vThumb_, sp_.scrollbarThickness * 0.5f, thumbColor);    // 胶囊滑块
         }
         if (hasHBar() && overflowH > 0.5f) {
             if (sp_.scrollbarTrackColor.isVisible()) g.drawRect(hTrack(), sp_.scrollbarTrackColor);
-            g.drawRoundedRect(hThumb_, sp_.scrollbarThickness * 0.5f, sp_.scrollbarColor);
+            g.drawRoundedRect(hThumb_, sp_.scrollbarThickness * 0.5f, thumbColor);
         }
     }
 
@@ -216,6 +223,7 @@ EventTarget *ScrollView::hitTest(Point p) {
 //         + 内容拖拽平移（PanBegin/Move/End，越界橡皮筋，释放 fling/回弹）
 // ============================================================================
 bool ScrollView::onEvent(const DispatchEvent &event) {
+    updateInteractionState(event);    // 通用 hover/pressed 状态跟踪（显式样式可用）
     switch (event.type) {
     case DispatchEvent::Type::PointerDown: {
         if (!sp_.showScrollbar) return View::onEvent(event);

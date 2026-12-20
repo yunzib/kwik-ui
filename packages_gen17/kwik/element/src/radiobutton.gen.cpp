@@ -93,6 +93,8 @@ bool RadioButton::select() {
 // onEvent — Tap 切换选中 + 触发 onChange
 // ============================================================================
 bool RadioButton::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    updateInteractionState(event);    // 统一 hover/pressed（Tap 提前返回不丢状态）
     if (event.type == DispatchEvent::Type::Tap) return select();
     return View::onEvent(event);
 }
@@ -110,8 +112,10 @@ void RadioButton::onDraw(Graphics &graphics) {
     graphics.save();
     if (props.opacity < 1.0f) { graphics.setOpacity(props.opacity); }
 
-    // 基类背景
-    if (props.background.isVisible()) { graphics.drawRoundedRect(frame, props.borderRadius, props.background); }
+    // 基类背景 + 统一交互态（显式 hover/pressed 背景覆盖 + 默认态层）
+    Color baseBg = interactionBackground(props.background);
+    if (baseBg.isVisible()) { graphics.drawRoundedRect(frame, props.borderRadius, baseBg); }
+    drawStateLayer(graphics);
 
     float contentH = frame.height - props.padding.vertical();
     float circleX = frame.x + props.padding.left;

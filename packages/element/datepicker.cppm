@@ -118,6 +118,8 @@ protected:
     void onLayout() override;
     void onDraw(Graphics &graphics) override;
     bool onEvent(const DispatchEvent &event) override;
+    /// 默认 hover/pressed 状态层强调色（触发区主题主色浅叠层）
+    Color defaultStateAccent() const override;
     /** 展开态自绘蓝色聚焦边框（onDraw），基类统一焦点环不叠加 */
     bool drawsOwnFocusIndicator() const override { return open_; }
 

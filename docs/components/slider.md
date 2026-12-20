@@ -35,6 +35,7 @@ State 且不打断手势；`step` 步长取整（<=0 连续）；`showThumb=fals
 - 鼠标拖拽滑块改值（Pointer 与 Pan 双链路）
 - 键盘方向键步进（水平 ←→ / 竖直 ↑↓，步长 = `step`，<=0 时按 1）
 - Tap 跳转（点击轨道直接跳到对应值）
+- 悬停/拖拽中激活段与滑块描边色阶轻微压暗（统一交互态契约见 [view.md](view.md#hover--pressed-交互态)）
 - 值经 `step` 取整 + `[min, max]` clamp
 - `onChange` 回调在拖拽中持续触发，事件形状 `e={value: number}`
 

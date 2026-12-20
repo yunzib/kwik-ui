@@ -169,19 +169,18 @@ void Tabs::onDraw(Graphics &graphics) {
         graphics.setOpacity(props.opacity);
     }
 
-    // ── 阴影 ──
-    if (props.shadow.has_value()) {
-        graphics.drawShadow(frame, props.borderRadius, *props.shadow);
+    // ── 阴影 / 背景 / 边框（统一交互态样式覆盖 + 默认状态层）──
+    if (auto shadow = interactionShadow(props.shadow); shadow.has_value()) {
+        graphics.drawShadow(frame, props.borderRadius, *shadow);
     }
-
-    // ── 背景 ──
-    if (props.background.isVisible()) {
-        graphics.drawRoundedRect(frame, props.borderRadius, props.background);
+    Color baseBg = interactionBackground(props.background);
+    if (baseBg.isVisible()) {
+        graphics.drawRoundedRect(frame, props.borderRadius, baseBg);
     }
-
-    // ── 边框 ──
+    drawStateLayer(graphics);
     if (props.borderWidth > 0) {
-        graphics.drawRoundedRectStroke(frame, props.borderRadius, props.borderColor, props.borderWidth);
+        graphics.drawRoundedRectStroke(frame, props.borderRadius, interactionBorderColor(props.borderColor),
+                                       props.borderWidth);
     }
 
     // ═══════════════════════════════════════════════════════
@@ -203,6 +202,15 @@ void Tabs::onDraw(Graphics &graphics) {
                        : tp_.tabBackground;
         if (bg.a > 0) {
             graphics.drawRect({x0, frame.y, w, h}, bg);
+        }
+        // 默认 hover/pressed 状态层（标签子区域）：主题主色低透明圆角叠层
+        if (static_cast<int>(i) == hoveredTab_ || static_cast<int>(i) == pressedTab_) {
+            Color tint = tp_.activeColor.isVisible() ? tp_.activeColor : tp_.tabColor;
+            tint.a = static_cast<std::uint8_t>(static_cast<int>(i) == pressedTab_ ? 44 : 22);
+            if (tint.a > 0) {
+                graphics.drawRoundedRect({x0 + 2.0f, frame.y + 2.0f, std::max(0.0f, w - 4.0f), std::max(0.0f, h - 4.0f)},
+                                         4.0f, tint);
+            }
         }
 
         // ── 文字 ──
@@ -258,9 +266,48 @@ void Tabs::onDraw(Graphics &graphics) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// onEvent — 事件处理
+// onEvent — 事件处理（统一 hover/pressed + 标签子区域 hovered/pressed 索引）
 // ═══════════════════════════════════════════════════════════
 bool Tabs::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    updateInteractionState(event);    // 通用态跟踪（PointerDown/Up/Cancel 提前处理）
+    Point comp = scrollCompensationOf(*this);
+    auto localOf = [&]() -> Point {
+        return {event.globalX + comp.x - frame.x, event.globalY + comp.y - frame.y};
+    };
+
+    if (event.type == DispatchEvent::Type::HoverMove) {
+        Point lp = localOf();
+        int hit = hitTestTab(lp.x, lp.y);
+        if (hit != hoveredTab_) {
+            hoveredTab_ = hit;
+            markDirty();
+        }
+        return false;
+    }
+    if (event.type == DispatchEvent::Type::HoverLeave) {
+        if (hoveredTab_ != -1) {
+            hoveredTab_ = -1;
+            markDirty();
+        }
+        return View::onEvent(event);
+    }
+    if (event.type == DispatchEvent::Type::PointerDown) {
+        Point lp = localOf();
+        int hit = hitTestTab(lp.x, lp.y);
+        if (hit >= 0 && hit != pressedTab_) {
+            pressedTab_ = hit;
+            markDirty();
+        }
+        return View::onEvent(event);
+    }
+    if (event.type == DispatchEvent::Type::PointerUp || event.type == DispatchEvent::Type::PointerCancel) {
+        if (pressedTab_ != -1) {
+            pressedTab_ = -1;
+            markDirty();
+        }
+        return View::onEvent(event);
+    }
     if (event.type == DispatchEvent::Type::KeyAction) {
         // 键盘切页（标签条聚焦时）：←/↑ 上一页、→/↓ 下一页、Home/End 首末
         const int n = static_cast<int>(tp_.items.size());
@@ -282,10 +329,12 @@ bool Tabs::onEvent(const DispatchEvent &event) {
         // 带的同族修复）：Tap 的 global 是滚动视口域、frame 是未滚动域，
         // ScrollView 内滚动后漏补会整体偏差一个滚差——长页滚动后点击标签
         // 无响应（近首屏不滚动时无症状掩盖，docsite Tabs 页 §2 即此症状）
-        Point comp = scrollCompensationOf(*this);
-        float lx = event.globalX + comp.x - frame.x;
-        float ly = event.globalY + comp.y - frame.y;
-        int hit = hitTestTab(lx, ly);
+        Point lp = localOf();
+        int hit = hitTestTab(lp.x, lp.y);
+        if (pressedTab_ != -1) {
+            pressedTab_ = -1;
+            markDirty();
+        }
         if (hit >= 0 && hit < static_cast<int>(tp_.items.size())) {
             if (hit != tp_.selectedIndex) {
                 setSelectedIndex(hit);

@@ -730,6 +730,14 @@ static void resolveViewPropTokens(View *view) {
             if (auto v = t.resolveToken(tok)) view->props.borderColor = *v;
         } else if (prop == "borderRadius") {
             if (auto v = t.resolveFloat(tok)) view->props.borderRadius = *v;
+        } else if (prop == "hover.background") {
+            if (auto v = t.resolveToken(tok)) view->props.hover.background = *v;
+        } else if (prop == "hover.borderColor") {
+            if (auto v = t.resolveToken(tok)) view->props.hover.borderColor = *v;
+        } else if (prop == "pressed.background") {
+            if (auto v = t.resolveToken(tok)) view->props.pressed.background = *v;
+        } else if (prop == "pressed.borderColor") {
+            if (auto v = t.resolveToken(tok)) view->props.pressed.borderColor = *v;
         }
     }
 }

@@ -68,6 +68,7 @@ private:
     float lastParsedValue_ = 0;    // 上一轮解析的 value（applySpinBoxProps 门控基准）
     Input *field_ = nullptr;      // 内部数字输入子节点 (裸指针, 所有权在 children_)
     int arrowHovered_ = 0;        // 0=无 1=上 2=下 (hover 高亮)
+    int arrowPressed_ = 0;        // 0=无 1=上 2=下 (子区域 pressed 态)
 
     // ── 数值操作 ──
     /** clamp 到已设 [min,max] */

@@ -38,6 +38,7 @@ children 按索引对应 items，仅选中面板参与布局和绘制。
 - tabSpacing <= 0：等宽模式，每个 tab 平分可用宽度
 - tabSpacing > 0：自然宽度 + 间距，文字左对齐
 - 选中 tab 底部有 indicatorHeight 高度的彩色指示线
+- 标签子区域有默认 hover / pressed 状态层（主题主色低透明圆角叠层，统一交互态契约见 [view.md](view.md#hover--pressed-交互态)）
 
 ## 关联
 

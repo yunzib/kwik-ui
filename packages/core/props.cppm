@@ -54,6 +54,32 @@ export enum class Align {
 };
 
 /**
+ * @brief 通用交互态样式（hover / pressed 嵌套对象，JS 键名 "hover" / "pressed"）
+ *
+ * 与 Button 旧 7 键（hoverBackground 等）及 Dropdown/DateTimePicker/Expansion/
+ * TreeMenu 的子区域同名 hoverBackground 属性解耦：通用样式走独立嵌套对象，
+ * 不进全局同名解析层。字段透明/默认值表示未覆盖，回退到组件基础样式。
+ * hasBackground / hasBorderColor 记录显式键（含 "transparent"）让位标记。
+ */
+export struct InteractionStyle {
+    Color background{0, 0, 0, 0};    // 态背景色（透明=未指定；hasBackground=true 时生效）
+    Color borderColor{0, 0, 0, 0};   // 态边框色（透明=未指定；hasBorderColor=true 时生效）
+    std::optional<Shadow> shadow;    // 态阴影（未设置=继承基础 shadow）
+    float scale = 1.0f;              // 态缩放（1=未指定/不缩放；仅 pressed 生效）
+    bool hasBackground = false;      // JS 显式给了 background（含透明）
+    bool hasBorderColor = false;     // JS 显式给了 borderColor（含透明）
+
+#if __cplusplus >= 202002L
+    bool operator==(const InteractionStyle &) const = default;
+#else
+    bool operator==(const InteractionStyle &o) const {
+        return background == o.background && borderColor == o.borderColor && shadow == o.shadow &&
+               scale == o.scale && hasBackground == o.hasBackground && hasBorderColor == o.hasBorderColor;
+    }
+#endif
+};
+
+/**
  * @brief 框架级属性 — 每个 View 实例都持有
  *
  * 包含显示属性 + 子项布局属性。
@@ -107,6 +133,10 @@ export struct ViewProps {
     // ── 动画 / 变换 ──
     std::optional<Transform> transform;    // 位移变换
 
+    // ── 通用交互态样式（JS: hover / pressed 嵌套对象；不占同名 hoverBackground 子区域键）──
+    InteractionStyle hover;      // 悬停态覆盖（background/borderColor/shadow）
+    InteractionStyle pressed;    // 按下态覆盖（background/borderColor/shadow/scale）
+
     /** @brief 主题 token 引用映射（如 {"background":"primary"}）
      *
      *  JS 侧传入 "@primary" 时，PropsExtractor 检测到 @ 前缀，
@@ -138,7 +168,11 @@ export struct TextContent {
 };
 
 /**
- * @brief 按钮交互状态 — 仅 Button 使用
+ * @brief 按钮交互状态 — Button 旧 7 键解析结构（兼容期保留）
+ *
+ * Button 已迁移到 View 统一交互态状态机与通用 InteractionStyle；本结构及
+ * Button::buttonState() 继续保留以兼容旧 JS 属性与 C++ 访问面（零回归），
+ * 旧键值经 Button::interactionStyleFor 并入通用样式解析。
  */
 export struct ButtonStateProps {
     Color hoverBackground{0, 0, 0, 0};

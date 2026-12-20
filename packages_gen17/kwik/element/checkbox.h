@@ -73,6 +73,9 @@ protected:
     bool onEvent(const DispatchEvent &event) override;
     /// 键盘激活（Enter/Space）：翻转勾选 + 绑定回写 + onChange
     bool keyboardActivate() override;
+    /// 默认 hover/pressed 状态层强调色（主题主色低透明态层）
+    Color defaultStateAccent() const override { return check_.checkedColor; }
+    float stateLayerRadius() const override { return std::max(4.0f, props.borderRadius); }
 
 private:
     bool toggle();    ///< 勾选翻转（Tap 与键盘激活共用）

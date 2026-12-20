@@ -48,6 +48,7 @@ docsite: radiobutton（合并页五节：RadioGroup 容器管理 / 独立互斥�
 - **RadioGroup 容器（推荐）**：见 [radiogroup.md](radiogroup.md)——
   一个 `selected` + 一个 ref 键取代 N 个 checked 表达式
 - 选中回调 `onChange`，事件形状 `e={checked: bool}`
+- 悬停/按下默认叠加主题主色低透明状态层（统一交互态契约见 [view.md](view.md#hover--pressed-交互态)）
 - **命令式读写**：`getProp(btnId, 'checked')` / `setProp(btnId, 'checked', v)`
   （互斥语义同点击）
 - **主题 token**：`checkedColor` / `uncheckedColor` / `dotColor` 可用

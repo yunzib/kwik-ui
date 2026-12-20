@@ -79,6 +79,8 @@ public:
 
     // ── 状态查询与编程翻转（非受控=翻内部态；受控=仅发回调等外部回灌）──
     bool expanded() const { return expanded_; }
+    /// @brief 头行带当前是否处于按下态（PointerDown 置位；Up/Cancel/Tap 清位；供测试与观测）
+    bool isHeaderPressed() const { return pressedHeader_; }
     void toggle();
 
     // ── 头行只读面（测试与协议校验用；children[0] 即头行内容，空数组 = 无头行）──
@@ -101,6 +103,7 @@ private:
     ExpansionProps ep_;
     bool expanded_ = false;
     bool hoveredHeader_ = false;   // 头行带悬停态（HoverMove 进/出带转换驱动；纯视觉底色 + onHover 通报面）
+    bool pressedHeader_ = false;   // 头行带按下态（PointerDown 置位；Up/Cancel/Tap 清位；hoverBackground 非透明才出视觉）
     std::function<void(bool)> toggleCb_;
 };
 #endif // KWIK_ELEMENT_EXPANSION_H

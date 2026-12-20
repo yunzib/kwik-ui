@@ -129,6 +129,14 @@ void Slider::onDraw(Graphics &graphics) {
     float trackRadius = trackThick * 0.5f;
     Point tc = thumbCenter();
 
+    // 默认 hover/pressed 反馈：激活段/滑块描边随状态压暗（拖拽中同 pressed）
+    const bool pressed = isInteractionPressed() || isDragging_;
+    Color activeColor = sp_.color;
+    if (pressed)
+        activeColor = interactionTone(activeColor, 0.82f);
+    else if (isInteractionHovered())
+        activeColor = interactionTone(activeColor, 0.92f);
+
     if (sp_.vertical) {
         // ── 竖直方向 ──
         float contentLeft = props.padding.left;
@@ -153,14 +161,14 @@ void Slider::onDraw(Graphics &graphics) {
         if (fillH > 1e-4f) {
             Rect fillRect{trackX, fillY, trackThick, fillH};
             graphics.clipRoundedRect(fillRect, trackRadius);
-            graphics.drawRoundedRect(trackRect, trackRadius, sp_.color);
+            graphics.drawRoundedRect(trackRect, trackRadius, activeColor);
             graphics.resetClip();
         }
 
         // ③ 滑块
         if (sp_.showThumb) {
             Rect thumbRect{tc.x - thumbR, tc.y - thumbR, sp_.thumbSize, sp_.thumbSize};
-            Color borderCol = (sp_.thumbBorderColor.a == 0) ? sp_.color : sp_.thumbBorderColor;
+            Color borderCol = (sp_.thumbBorderColor.a == 0) ? activeColor : sp_.thumbBorderColor;
             graphics.drawShadow(thumbRect, thumbR, {0.0f, 2.0f, 4.0f, Color{0, 0, 0, 60}});
             graphics.drawRoundedRect(thumbRect, thumbR, sp_.thumbColor);
             graphics.drawRoundedRectStroke(thumbRect, thumbR, borderCol, 2.0f);
@@ -186,14 +194,14 @@ void Slider::onDraw(Graphics &graphics) {
     if (fillW > 1e-4f) {
         Rect fillRect{trackLeft, trackY, fillW, trackThick};
         graphics.clipRoundedRect(fillRect, trackRadius);
-        graphics.drawRoundedRect(trackRect, trackRadius, sp_.color);
+        graphics.drawRoundedRect(trackRect, trackRadius, activeColor);
         graphics.resetClip();
     }
 
     // ③ 滑块
     if (sp_.showThumb) {
         Rect thumbRect{tc.x - thumbR, tc.y - thumbR, sp_.thumbSize, sp_.thumbSize};
-        Color borderCol = (sp_.thumbBorderColor.a == 0) ? sp_.color : sp_.thumbBorderColor;
+        Color borderCol = (sp_.thumbBorderColor.a == 0) ? activeColor : sp_.thumbBorderColor;
         graphics.drawShadow(thumbRect, thumbR, {0.0f, 2.0f, 4.0f, Color{0, 0, 0, 60}});
         graphics.drawRoundedRect(thumbRect, thumbR, sp_.thumbColor);
         graphics.drawRoundedRectStroke(thumbRect, thumbR, borderCol, 2.0f);
@@ -208,6 +216,7 @@ void Slider::onDraw(Graphics &graphics) {
 // ============================================================================
 bool Slider::onEvent(const DispatchEvent &event) {
     if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    updateInteractionState(event);    // 统一 hover/pressed（PointerDown/Up 提前返回不丢状态）
     // 事件 global 是滚动视口域，frame 是未滚动域——上溯滚动容器补偏移
     //（ScrollView 内的 Slider 滚动后拖拽映射不断偏、恒钳端点；scroll=0 恒 0）
     Point comp = scrollCompensationOf(*this);

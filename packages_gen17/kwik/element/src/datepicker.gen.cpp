@@ -150,6 +150,7 @@ public:
         if (registered_) return;
         frame = owner_.panelRect();    // 全局坐标
         hoveredSlot_ = -1;
+        pressedSlot_ = -1;
         // 滚轮初始位置 = pending 的时间值（open 时 pending 已由 setOpen 拷贝自 sel）
         syncWheelFromPending();
         drawnElsewhere_ = true;    // base 树跳过本节点绘制与命中
@@ -262,6 +263,32 @@ protected:
             }
             if (hoveredSlot_ != prev) markDirty();
             return false;    // 不吞，继续冒泡
+        }
+
+        case DispatchEvent::Type::PointerDown: {
+            int slot = -1;
+            int hy, hm, hd;
+            if (mode != PickerMode::Time && hitCalendarCell(lx, ly, hy, hm, hd)) {
+                const auto &d = owner_.pickerProps();
+                auto cg = calendarGeom();
+                int col = (int)((lx - cg.gridX) / d.cellSize);
+                int row = (int)((ly - cg.gridY) / d.cellSize);
+                slot = row * 7 + col;
+            }
+            if (slot != pressedSlot_) {
+                pressedSlot_ = slot;
+                markDirty();
+            }
+            return false;
+        }
+
+        case DispatchEvent::Type::PointerUp:
+        case DispatchEvent::Type::PointerCancel: {
+            if (pressedSlot_ != -1) {
+                pressedSlot_ = -1;
+                markDirty();
+            }
+            return false;
         }
 
         case DispatchEvent::Type::Scroll: {
@@ -440,10 +467,13 @@ private:
             bool selected = owner_.pendingHas() && dispY == owner_.pendingY() && dispM == owner_.pendingM()
                             && day == owner_.pendingD();
             bool today = (dispY == todayY && dispM == todayM && day == todayD);
-            // 背景：选中 > 悬停 > 今日
+            // 背景：选中 > 按下 > 悬停 > 今日
             if (selected) {
                 Rect cr{cx + 2, cy + 2, dp.cellSize - 4, dp.cellSize - 4};
                 g.drawRoundedRect(cr, (dp.cellSize - 4) * 0.5f, dp.selectedBackground);
+            } else if (pressedSlot_ == slot && inMonth) {
+                Rect cr{cx + 2, cy + 2, dp.cellSize - 4, dp.cellSize - 4};
+                g.drawRoundedRect(cr, (dp.cellSize - 4) * 0.35f, interactionTone(dp.hoverBackground, 0.80f));
             } else if (hoveredSlot_ == slot && inMonth) {
                 Rect cr{cx + 2, cy + 2, dp.cellSize - 4, dp.cellSize - 4};
                 g.drawRoundedRect(cr, (dp.cellSize - 4) * 0.35f, dp.hoverBackground);
@@ -680,6 +710,7 @@ private:
     DateTimePicker &owner_;
     bool registered_ = false;
     int hoveredSlot_ = -1;                       // 悬停的网格 slot（0..41，-1=无）
+    int pressedSlot_ = -1;                       // 按下的网格 slot（子区域 pressed 态）
     float hourScroll_ = 0, minuteScroll_ = 0;    // 滚轮像素偏移（中心 = round(scroll/itemH)）
 };
 
@@ -975,12 +1006,18 @@ std::string DateTimePicker::formatValue() const {
 }
 
 bool DateTimePicker::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    updateInteractionState(event);    // 触发区统一 hover/pressed 态
     // 浮层开启期间事件被 CalendarView 吞下；此处仅处理关闭态点击触发区展开
     if (event.type == DispatchEvent::Type::Tap && !open_) {
         setOpen(true);
         return true;
     }
     return View::onEvent(event);
+}
+
+Color DateTimePicker::defaultStateAccent() const {
+    return theme().colors.primary;
 }
 
 void DateTimePicker::onDraw(Graphics &g) {

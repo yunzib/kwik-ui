@@ -77,6 +77,9 @@ protected:
     bool onEvent(const DispatchEvent &event) override;
     /// 键盘激活（Enter/Space）：选中（radio 语义不可取消）+ onChange
     bool keyboardActivate() override;
+    /// 默认 hover/pressed 状态层强调色（主题主色低透明态层）
+    Color defaultStateAccent() const override { return radio_.checkedColor; }
+    float stateLayerRadius() const override { return std::max(4.0f, props.borderRadius); }
 
 private:
     bool select();    ///< 选中（Tap 与键盘激活共用；已选中保持）

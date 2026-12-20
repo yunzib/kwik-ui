@@ -76,6 +76,7 @@ public:
         frame = owner_.menuRect();    // 全局坐标定位（触发区正下方）
         scrollOffset_ = 0;
         hoveredIndex_ = -1;
+        pressedIndex_ = -1;
         drawnElsewhere_ = true;    // base 树跳过本节点绘制与命中
         layersOf(this)->registerLayerView(this);
         registered_ = true;
@@ -125,6 +126,10 @@ protected:
             // 命中菜单项 → 提交选中（内部会关闭菜单）；否则点外部/触发区 → 关闭。
             // 吞掉事件，不冒泡到 base（原生 select 行为）。
             {
+                if (pressedIndex_ != -1) {
+                    pressedIndex_ = -1;
+                    markDirty();
+                }
                 int idx = hitItem(lx, ly);
                 if (idx >= 0) {
                     owner_.commitSelection(idx);
@@ -140,6 +145,24 @@ protected:
             hoveredIndex_ = hitItem(lx, ly);
             if (hoveredIndex_ != prev) markDirty();
             return false;    // 不吞没, 继续冒泡
+        }
+
+        case DispatchEvent::Type::PointerDown: {
+            int idx = hitItem(lx, ly);
+            if (idx != pressedIndex_) {
+                pressedIndex_ = idx;
+                markDirty();
+            }
+            return false;
+        }
+
+        case DispatchEvent::Type::PointerUp:
+        case DispatchEvent::Type::PointerCancel: {
+            if (pressedIndex_ != -1) {
+                pressedIndex_ = -1;
+                markDirty();
+            }
+            return false;
         }
 
         case DispatchEvent::Type::Scroll: {
@@ -194,9 +217,13 @@ protected:
         for (int vi = 0; vi <= maxN; ++vi) {
             int i = skipItems + vi;
             if (i < 0 || i >= (int)dp.items.size()) continue;
-            if (i == dp.selectedIndex || i == hoveredIndex_) {
+            if (i == dp.selectedIndex || i == hoveredIndex_ || i == pressedIndex_) {
                 Rect itemRect{menu.x, yCursor, menu.width, dp.itemHeight};
-                Color hl = (i == dp.selectedIndex) ? dp.selectedBackground : dp.hoverBackground;
+                Color hl = dp.hoverBackground;
+                if (i == dp.selectedIndex)
+                    hl = dp.selectedBackground;
+                else if (i == pressedIndex_)
+                    hl = interactionTone(dp.hoverBackground, 0.80f);    // 子区域按下反馈
                 graphics.drawRoundedRect(itemRect, 0.0f, hl);
             }
             auto itemResult = pipe.layoutText(dp.items[i], fid, fontSize, itemCfg);
@@ -243,6 +270,7 @@ private:
     Dropdown &owner_;            // 关联的触发控件（非拥有）
     bool registered_ = false;    // 是否已注册进 LayerStack
     int hoveredIndex_ = -1;      // 当前悬停的菜单项 (-1=无)
+    int pressedIndex_ = -1;      // 当前按下的菜单项 (-1=无；子区域 pressed 态)
     float scrollOffset_ = 0;     // 菜单滚动偏移 (px)
 };
 
@@ -433,6 +461,8 @@ void Dropdown::commitSelection(int index) {
 // onEvent (接入 DispatchEvent)
 // ════════════════════════════════════════════════════════
 bool Dropdown::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    updateInteractionState(event);    // 触发区统一 hover/pressed 态
     // 菜单开启期间所有事件被 MenuView 层吞下（LayerStack hitTest 层优先），
     // 此处仅处理关闭态：点击触发区展开。
     if (event.type == DispatchEvent::Type::Tap && !open_) {
@@ -440,6 +470,10 @@ bool Dropdown::onEvent(const DispatchEvent &event) {
         return true;
     }
     return View::onEvent(event);
+}
+
+Color Dropdown::defaultStateAccent() const {
+    return theme().colors.primary;
 }
 
 // ════════════════════════════════════════════════════════

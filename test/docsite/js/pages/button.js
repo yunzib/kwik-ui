@@ -36,7 +36,7 @@ export const meta = {
             ['color', '#rrggbb', '#FFFFFF', { zh: '文字颜色', en: 'Text color' }],
             ['fontWeight', 'normal | medium | bold', 'normal', { zh: '字重', en: 'Font weight' }],
         ]},
-        { title: { zh: '交互状态（不设则自动从背景推导）', en: 'Interaction states (auto-derived)' }, rows: [
+        { title: { zh: '交互状态（不设则自动从背景推导；亦支持通用 hover/pressed 嵌套样式）', en: 'Interaction states (auto-derived; generic hover/pressed objects also accepted)' }, rows: [
             ['hoverBackground', '#rrggbb', 'background×0.80', { zh: '悬停背景色', en: 'Hover background' }],
             ['pressedBackground', '#rrggbb', 'background×0.62', { zh: '按下背景色', en: 'Pressed background' }],
             ['hoverBorderColor', '#rrggbb', '-', { zh: '悬停边框色', en: 'Hover border color' }],

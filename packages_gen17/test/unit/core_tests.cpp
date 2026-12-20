@@ -6493,6 +6493,246 @@ static void test_scroll_delta_mode_and_inertia() {
     CoreTimer::tick();
 }
 
+// ============================================================================
+// 统一 hover / pressed 态（View 基类状态机 + 通用嵌套样式 + 覆盖清单）
+// 锁定：
+//  ① 普通容器默认无 hover/pressed 视觉，仅状态跟踪 + 显式 hover/pressed 样式生效；
+//  ② Button 迁移零回归：旧 ButtonStateProps/buttonState() 字段保留，样式经
+//     interactionStyleFor 并入，pressedScale 仍驱动 activeScale，PointerCancel 复位；
+//  ③ 覆盖清单：所有接入交互态的组件（Button/Checkbox/RadioButton/Switch/Slider/
+//     Tabs/Dropdown/DateTimePicker/SpinBox/Expansion/TreeMenu/ScrollView）在
+//     HoverEnter→PointerDown→PointerCancel 下统一进入 Hovered→Pressed→Idle；
+//  ④ 子区域特例：Tabs 标签 hovered/pressed 索引、Expansion 头行按下态独立维护；
+//     Keyboard 多键/滚动条拖拽/文本选区仍按各自子区域处理（不走组件级单态）。
+// ============================================================================
+static void test_unified_interaction_state() {
+    struct ViewProbe : View {
+        using View::View;
+        using View::activeScale;
+        using View::interactionBackground;
+        using View::interactionBorderColor;
+        using View::interactionShadow;
+    };
+    struct ButtonProbe : Button {
+        using Button::Button;
+        using View::activeScale;
+        using View::interactionBackground;
+        using View::interactionShadow;
+    };
+    auto send = [](View &v, DispatchEvent::Type type, float gx = 0, float gy = 0) {
+        DispatchEvent e;
+        e.type = type;
+        e.globalX = gx;
+        e.globalY = gy;
+        return v.onEvent(e);
+    };
+    auto drawCommands = [](View &v) {
+        DisplayList dl;
+        Graphics g;
+        g.beginFrame();
+        g.pushSink(&dl);
+        v.draw(g);
+        g.popSink();
+        g.endFrame();
+        std::size_t n = 0;
+        std::function<void(const DisplayList &)> walk = [&](const DisplayList &l) {
+            n += l.commands().size();
+            for (auto &[pos, child] : l.subtrees())
+                if (child) walk(*child);
+        };
+        walk(dl);
+        return n;
+    };
+
+    // ① 普通容器默认零视觉；显式 hover/pressed 样式覆盖背景/边框/阴影/缩放
+    {
+        ViewProbe v(ViewProps{});
+        v.layout(Rect{0, 0, 100, 50});
+        CHECK(v.interactionState() == InteractionState::Idle);
+        CHECK(drawCommands(v) == 0);
+        send(v, DispatchEvent::Type::HoverEnter, 10, 10);
+        CHECK(v.interactionState() == InteractionState::Hovered);
+        CHECK(drawCommands(v) == 0);    // 普通容器默认无 hover 视觉
+        send(v, DispatchEvent::Type::PointerDown, 10, 10);
+        CHECK(v.interactionState() == InteractionState::Pressed);
+        CHECK(drawCommands(v) == 0);    // 默认无 pressed 视觉
+
+        v.props.hover.background = Color{10, 20, 30, 255};
+        v.props.hover.hasBackground = true;
+        v.props.hover.borderColor = Color{1, 2, 3, 255};
+        v.props.hover.hasBorderColor = true;
+        v.props.pressed.background = Color{40, 50, 60, 255};
+        v.props.pressed.hasBackground = true;
+        v.props.pressed.scale = 0.9f;
+        CHECK(v.interactionBackground(Color::black()) == Color(40, 50, 60, 255));
+        CHECK(v.activeScale() == 0.9f);
+        v.markDirty();
+        CHECK(drawCommands(v) >= 1);    // 显式样式产生图元
+
+        send(v, DispatchEvent::Type::PointerCancel, 10, 10);
+        CHECK(v.interactionState() == InteractionState::Idle);
+        CHECK(v.activeScale() == 1.0f);
+        send(v, DispatchEvent::Type::HoverEnter, 10, 10);
+        CHECK(v.interactionBackground(Color::black()) == Color(10, 20, 30, 255));
+        send(v, DispatchEvent::Type::PointerDown, 10, 10);
+        send(v, DispatchEvent::Type::PointerUp, 20, 20);
+        CHECK(v.interactionState() == InteractionState::Hovered);    // 松开在内部回 Hovered
+        send(v, DispatchEvent::Type::PointerDown, 10, 10);
+        send(v, DispatchEvent::Type::PointerUp, 200, 200);
+        CHECK(v.interactionState() == InteractionState::Idle);       // 松开在外部回 Idle
+    }
+
+    // ①' 默认状态层策略：交互控件有默认强调色；文本输入保持透明（不默认 pressed 视觉）
+    {
+        struct InputProbe : Input {
+            using Input::Input;
+            using View::defaultStateAccent;
+        };
+        struct TextAreaProbe : TextArea {
+            using TextArea::TextArea;
+            using View::defaultStateAccent;
+        };
+        struct CheckboxProbe : Checkbox {
+            using Checkbox::Checkbox;
+            using View::defaultStateAccent;
+        };
+        InputProbe in(ViewProps{}, InputProps{});
+        TextAreaProbe ta(ViewProps{}, TextAreaProps{});
+        CheckboxProbe cb(ViewProps{}, TextContent{}, CheckboxProps{});
+        CHECK(in.defaultStateAccent().isTransparent());
+        CHECK(ta.defaultStateAccent().isTransparent());
+        CHECK(!cb.defaultStateAccent().isTransparent());
+    }
+
+    // ② Button 迁移零回归：旧 7 键/访问面保留；PointerCancel 复位；通用样式优先
+    {
+        ViewProps vp;
+        vp.width = 120.0f;
+        vp.height = 36.0f;
+        vp.background = Color{30, 60, 90, 255};
+        ButtonStateProps bs;
+        bs.hoverBackground = Color{10, 20, 30, 255};
+        bs.pressedBackground = Color{40, 50, 60, 255};
+        bs.pressedScale = 0.88f;
+        bs.hoverShadow = Shadow{0.0f, 2.0f, 4.0f, Color{0, 0, 0, 80}};
+        bs.pressedShadow = Shadow{0.0f, 1.0f, 2.0f, Color{0, 0, 0, 100}};
+        TextContent tc;
+        tc.text = "OK";
+        ButtonProbe b(vp, tc, bs);
+        b.layout(Rect{0, 0, 120, 36});
+        CHECK(b.buttonState().pressedScale == 0.88f);
+        CHECK(b.buttonState().hoverBackground == bs.hoverBackground);
+        send(b, DispatchEvent::Type::HoverEnter, 10, 10);
+        CHECK(b.interactionState() == InteractionState::Hovered);
+        CHECK(b.interactionBackground(Color::black()) == bs.hoverBackground);
+        CHECK(b.activeScale() == 1.0f);
+        CHECK(b.interactionShadow(std::nullopt).has_value());
+        send(b, DispatchEvent::Type::PointerDown, 10, 10);
+        CHECK(b.interactionState() == InteractionState::Pressed);
+        CHECK(b.interactionBackground(Color::black()) == bs.pressedBackground);
+        CHECK(b.activeScale() == 0.88f);
+        send(b, DispatchEvent::Type::PointerCancel, 10, 10);
+        CHECK(b.interactionState() == InteractionState::Idle);
+        CHECK(b.activeScale() == 1.0f);
+        // 通用嵌套样式优先于旧键；旧 buttonState() 兼容面不被改写
+        b.props.hover.background = Color{9, 8, 7, 255};
+        b.props.hover.hasBackground = true;
+        send(b, DispatchEvent::Type::HoverEnter, 10, 10);
+        CHECK(b.interactionBackground(Color::black()) == Color(9, 8, 7, 255));
+        CHECK(b.buttonState().hoverBackground == bs.hoverBackground);
+    }
+
+    // ③ 覆盖清单：交互组件统一状态机
+    auto checkTracked = [&](View &v) {
+        v.layout(Rect{0, 0, 100, 40});
+        send(v, DispatchEvent::Type::HoverEnter, 10, 10);
+        CHECK(v.interactionState() == InteractionState::Hovered);
+        send(v, DispatchEvent::Type::PointerDown, 10, 10);
+        CHECK(v.interactionState() == InteractionState::Pressed);
+        send(v, DispatchEvent::Type::PointerCancel, 10, 10);
+        CHECK(v.interactionState() == InteractionState::Idle);
+    };
+    {
+        Checkbox cb(ViewProps{}, TextContent{}, CheckboxProps{});
+        RadioButton rb(ViewProps{}, TextContent{}, RadioButtonProps{});
+        Switch sw(ViewProps{}, SwitchProps{});
+        Slider sl(ViewProps{}, SliderProps{});
+        TabsProps tp;
+        tp.items = {"A", "B"};
+        Tabs tabs(ViewProps{}, tp);
+        Dropdown dd(ViewProps{}, DropdownProps{});
+        DateTimePicker dp(ViewProps{}, DateTimePickerProps{});
+        SpinBox sb(ViewProps{}, SpinBoxProps{});
+        Expansion ex(ViewProps{}, ExpansionProps{});
+        TreeMenu tm(ViewProps{}, ScrollViewProps{}, TreeMenuProps{});
+        ScrollView sv(ViewProps{}, ScrollViewProps{});
+        Button btn(ViewProps{}, TextContent{}, ButtonStateProps{});
+        checkTracked(cb);
+        checkTracked(rb);
+        checkTracked(sw);
+        checkTracked(sl);
+        checkTracked(tabs);
+        checkTracked(dd);
+        checkTracked(dp);
+        checkTracked(sb);
+        checkTracked(ex);
+        checkTracked(tm);
+        checkTracked(sv);
+        checkTracked(btn);
+    }
+
+    // ④ 子区域特例：Tabs 标签索引、Expansion 头行按下态独立维护
+    {
+        struct TabsProbe : Tabs {
+            using Tabs::Tabs;
+            using Tabs::onMeasure;
+            using Tabs::onEvent;
+        };
+        TabsProps tp;
+        tp.items = {"A", "B"};
+        tp.tabSpacing = 0.0f;
+        tp.fontSize = 14.0f;
+        TabsProbe tabs(ViewProps{}, tp);
+        tabs.measure(Constraints{0, 400, 0, 200});
+        tabs.layout(Rect{0, 0, 400, 100});
+        DispatchEvent e;
+        e.type = DispatchEvent::Type::HoverMove;
+        e.globalX = 300;
+        e.globalY = 10;
+        tabs.onEvent(e);
+        CHECK(tabs.hoveredTab() == 1);    // 等宽 2 标签：x=300 ∈ 第二标签
+        e.type = DispatchEvent::Type::PointerDown;
+        tabs.onEvent(e);
+        CHECK(tabs.pressedTab() == 1);
+        e.type = DispatchEvent::Type::PointerCancel;
+        tabs.onEvent(e);
+        CHECK(tabs.pressedTab() == -1);
+        e.type = DispatchEvent::Type::HoverLeave;
+        tabs.onEvent(e);
+        CHECK(tabs.hoveredTab() == -1);
+    }
+    {
+        struct ExpProbe : Expansion {
+            using Expansion::Expansion;
+            using Expansion::onEvent;
+        };
+        ExpansionProps ep;
+        ep.headerHeight = 30.0f;
+        ep.hoverBackground = Color{100, 100, 100, 255};
+        ExpProbe ex(ViewProps{}, ep);
+        ex.layout(Rect{0, 0, 200, 100});
+        DispatchEvent e;
+        e.type = DispatchEvent::Type::PointerDown;
+        e.globalX = 50;
+        e.globalY = 10;
+        ex.onEvent(e);
+        CHECK(ex.isHeaderPressed());
+        e.type = DispatchEvent::Type::PointerCancel;
+        ex.onEvent(e);
+        CHECK(!ex.isHeaderPressed());
+    }
+}
+
 int main() {
     test_t07a_event_focus();
     test_disabled_state();
@@ -6566,6 +6806,7 @@ int main() {
     test_explicit_parent_converges_child_constraints();
     test_expansion_header_hover();
     test_expansion_hover_leave_relay();
+    test_unified_interaction_state();
     test_treemenu_e2e_events();
     test_treemenu_controlled_keys();
     test_focus_programmatic_and_tab();

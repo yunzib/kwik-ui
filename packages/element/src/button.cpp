@@ -56,43 +56,46 @@ Size Button::onMeasure(Constraints constraints) {
 }
 
 // ============================================================================
-// Button::onEvent — 状态机驱动
+// Button::onEvent — 统一交互态（View::updateInteractionState）
+//   按下/悬停/抬起/取消语义（含松开在按钮上回 Hovered、PointerCancel 复位）
+//   由基类统一维护，Button 不再自持状态枚举副本。
 // ============================================================================
 bool Button::onEvent(const DispatchEvent &event) {
     if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
-    switch (event.type) {
-    case DispatchEvent::Type::HoverEnter:
-        state_ = ButtonState::Hovered;
-        markDirty();
-        break;
-    case DispatchEvent::Type::HoverLeave:
-        state_ = ButtonState::Idle;
-        markDirty();
-        break;
-    case DispatchEvent::Type::PointerDown:
-        state_ = ButtonState::Pressed;
-        markDirty();
-        break;
-    case DispatchEvent::Type::PointerUp: {
-        // 松开时指针通常仍在按钮上：命中则回 Hovered 而非 Idle——直接落
-        // Idle 会把悬停反馈吞掉（点击后悬停淡染消失，移出再进才恢复）。
-        // 坐标换算与 View::onEvent 同款：global 是滚动视口域、frame 是未
-        // 滚动域，须补滚动补偿再做命中判定
-        Point comp = scrollCompensationOf(*this);
-        float x = event.globalX + comp.x;
-        float y = event.globalY + comp.y;
-        bool inside = x >= frame.x && x <= frame.x + frame.width
-                   && y >= frame.y && y <= frame.y + frame.height;
-        ButtonState next = inside ? ButtonState::Hovered : ButtonState::Idle;
-        if (state_ != next) {
-            state_ = next;
-            markDirty();
-        }
-        break;
-    }
-    default: break;
-    }
+    updateInteractionState(event);    // 幂等：基类 onEvent 亦兜底调用
     return View::onEvent(event);
+}
+
+// ============================================================================
+// Button::interactionStyleFor — 通用样式 + 旧 7 键兼容合并
+//   通用 ViewProps.hover / pressed 显式字段优先；旧 ButtonStateProps 可见色/
+//   已设阴影作为回退，pressedScale 映射 pressed.scale（基类 activeScale 统用）。
+// ============================================================================
+InteractionStyle Button::interactionStyleFor(bool pressed) const {
+    InteractionStyle st = View::interactionStyleFor(pressed);
+    if (pressed) {
+        if (!st.hasBackground && button_.pressedBackground.isVisible()) {
+            st.background = button_.pressedBackground;
+            st.hasBackground = true;
+        }
+        if (!st.hasBorderColor && button_.pressedBorderColor.isVisible()) {
+            st.borderColor = button_.pressedBorderColor;
+            st.hasBorderColor = true;
+        }
+        if (!st.shadow.has_value() && button_.pressedShadow.has_value()) st.shadow = button_.pressedShadow;
+        if (st.scale == 1.0f && button_.pressedScale > 0.0f) st.scale = button_.pressedScale;
+    } else {
+        if (!st.hasBackground && button_.hoverBackground.isVisible()) {
+            st.background = button_.hoverBackground;
+            st.hasBackground = true;
+        }
+        if (!st.hasBorderColor && button_.hoverBorderColor.isVisible()) {
+            st.borderColor = button_.hoverBorderColor;
+            st.hasBorderColor = true;
+        }
+        if (!st.shadow.has_value() && button_.hoverShadow.has_value()) st.shadow = button_.hoverShadow;
+    }
+    return st;
 }
 
 // ============================================================================
@@ -109,63 +112,18 @@ bool Button::keyboardActivate() {
 }
 
 // ============================================================================
-// Button::effectBounds — 绘制影响范围（三态阴影外延取并集）
-// View::effectBounds 只读 props.shadow（闲置态）。hover/pressed 阴影可能
-// 外延更大（docsite Button 页：hover '0 0 16' glow 外延 25px vs 闲置
-// '0 2 6' 的 10px）——伤害带只来自重编节点的 effectBounds，取不到外圈时：
-// hover 帧 glow 外环被回放 scissor 裁掉（视觉截断为内圈小晕），全量重绘帧
-// 画出的外环像素在离开 hover 后还会留残影。三态并集让小带变保守带
-// （按钮尺寸小，代价可忽略）。
-// ============================================================================
-Rect Button::effectBounds() const {
-    Rect b = View::effectBounds();
-    auto stateShadowBounds = [this](const std::optional<Shadow> &s) {
-        if (!s.has_value()) return Rect{};
-        const auto &sh = *s;
-        float blur = std::max(0.0f, sh.blurRadius);
-        float pad = blur * 1.5f + std::max(sh.spread, 0.0f) + 1.0f;
-        Rect base = paintBounds();
-        float padL = std::max(0.0f, pad - sh.offsetX);
-        float padT = std::max(0.0f, pad - sh.offsetY);
-        float padR = std::max(0.0f, pad + sh.offsetX);
-        float padB = std::max(0.0f, pad + sh.offsetY);
-        return Rect{base.x - padL, base.y - padT, base.width + padL + padR, base.height + padT + padB};
-    };
-    Rect h = stateShadowBounds(button_.hoverShadow);
-    Rect p = stateShadowBounds(button_.pressedShadow);
-    if (!h.isEmpty()) b = b.unionRect(h);
-    if (!p.isEmpty()) b = b.unionRect(p);
-    return b;
-}
-
-// ============================================================================
-// Button::activeScale — 按下缩放（绕布局中心）
-// 由 View::draw 统一套在 onDraw + 统一焦点环外层：按钮本体与焦点环同步
-// 内缩，避免按下时环留在原外框、左右露出空白
-// ============================================================================
-float Button::activeScale() const {
-    return state_ == ButtonState::Pressed ? button_.pressedScale : 1.0f;
-}
-
-// ============================================================================
-// Button::onDraw — 状态感知绘制 + 文字渲染
+// Button::onDraw — 统一交互态样式绘制 + 文字渲染
+//   View::interactionBackground/BorderColor/Shadow 统一解析通用 hover/pressed
+//   样式与旧 ButtonStateProps；按下缩放/三态阴影外延由 View 基类统一处理
+//   （activeScale / effectBounds 经 interactionStyleFor 取值）。
 // ============================================================================
 void Button::onDraw(Graphics &graphics) {
     graphics.save();
     if (props.opacity < 1.0f) { graphics.setOpacity(props.opacity); }
 
-    Color bg = props.background;
-    Color borderColor = props.borderColor;
-    std::optional<Shadow> shadow = props.shadow;
-    if (state_ == ButtonState::Hovered) {
-        if (button_.hoverBackground.isVisible()) bg = button_.hoverBackground;
-        if (button_.hoverBorderColor.isVisible()) borderColor = button_.hoverBorderColor;
-        if (button_.hoverShadow.has_value()) shadow = button_.hoverShadow;
-    } else if (state_ == ButtonState::Pressed) {
-        if (button_.pressedBackground.isVisible()) bg = button_.pressedBackground;
-        if (button_.pressedBorderColor.isVisible()) borderColor = button_.pressedBorderColor;
-        if (button_.pressedShadow.has_value()) shadow = button_.pressedShadow;
-    }
+    Color bg = interactionBackground(props.background);
+    Color borderColor = interactionBorderColor(props.borderColor);
+    std::optional<Shadow> shadow = interactionShadow(props.shadow);
 
     Rect drawRect = frame;
     if (shadow.has_value()) { graphics.drawShadow(drawRect, props.borderRadius, *shadow); }

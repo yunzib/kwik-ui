@@ -178,8 +178,13 @@ void SpinBox::onDraw(Graphics &graphics) {
 //   - 在 graphics.save() 域内录制, 不受②透传 noop 影响
 // ============================================================================
 void SpinBox::drawArrow(Graphics &g, bool up, const Rect &region) {
-    // hover 高亮: 命中哪半区用哪色
-    Color col = (arrowHovered_ == (up ? 1 : 2)) ? sp_.arrowHoverColor : sp_.arrowColor;
+    // hover / pressed 高亮: 命中哪半区用哪色；按下在 hover 色上再压暗
+    const int which = up ? 1 : 2;
+    Color col = sp_.arrowColor;
+    if (arrowPressed_ == which)
+        col = interactionTone(sp_.arrowHoverColor, 0.78f);
+    else if (arrowHovered_ == which)
+        col = sp_.arrowHoverColor;
 
     // ▲ (U+25B2) / ▼ (U+25BC) — 与 datepicker 的 ‹/› 同款文字渲染模式
     const char *glyph = up ? "\xE2\x96\xB2" : "\xE2\x96\xBC";
@@ -202,6 +207,8 @@ void SpinBox::drawArrow(Graphics &g, bool up, const Rect &region) {
 // onEvent — Tap 命中箭头步进 / Hover 高亮
 // ============================================================================
 bool SpinBox::onEvent(const DispatchEvent &event) {
+    if (!isEnabled() && event.type != DispatchEvent::Type::FocusLost) return false;
+    updateInteractionState(event);    // 通用 hover/pressed 态跟踪（显式样式可用）
     // 事件 global 是滚动视口域，frame 是未滚动域——上溯滚动容器补偏移
     //（ScrollView 内滚动后箭头半区命中/hover 高亮判定不断偏；scroll=0 恒 0）
     Point comp = scrollCompensationOf(*this);
@@ -210,6 +217,10 @@ bool SpinBox::onEvent(const DispatchEvent &event) {
         // 命中右缘箭头区 → 步进; 字段区由内部 Input 命中处理, 不会到这里
         float lx = event.globalX + comp.x - frame.x;
         float ly = event.globalY + comp.y - frame.y;
+        if (arrowPressed_ != 0) {
+            arrowPressed_ = 0;
+            markDirty();
+        }
         if (lx >= frame.width - sp_.arrowsWidth) {
             bool up = ly < frame.height * 0.5f;
             stepArrow(up ? +1 : -1);
@@ -217,6 +228,23 @@ bool SpinBox::onEvent(const DispatchEvent &event) {
         }
         break;
     }
+    case DispatchEvent::Type::PointerDown: {
+        float lx = event.globalX + comp.x - frame.x;
+        float ly = event.globalY + comp.y - frame.y;
+        int hit = lx >= frame.width - sp_.arrowsWidth ? (ly < frame.height * 0.5f ? 1 : 2) : 0;
+        if (hit != arrowPressed_) {
+            arrowPressed_ = hit;
+            markDirty();
+        }
+        break;
+    }
+    case DispatchEvent::Type::PointerUp:
+    case DispatchEvent::Type::PointerCancel:
+        if (arrowPressed_ != 0) {
+            arrowPressed_ = 0;
+            markDirty();
+        }
+        break;
     case DispatchEvent::Type::HoverMove: {
         // 箭头 hover 高亮 (字段区命中 Input, 不会到这里)
         float lx = event.globalX + comp.x - frame.x;
