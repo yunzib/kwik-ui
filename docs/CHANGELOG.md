@@ -1,5 +1,11 @@
 # 更新日志
 
+# 0.6.34 — 2026-12-20
+
+### 修复
+- **Channel 无 handler 拒绝路径回收/异常收口**：`jsCall` 无 handler 分支统一走 `rejectCall`，释放 `JS_Call` 返回值并清理 pending 异常与 `pendingCalls_` 引用，避免挂起异常污染后续 JS。
+- **Channel shutdown 取消挂起 timeout 协程**：`TimeoutAwaitable` 登记可取消状态，`Channel::shutdown` 清空定时器前显式失败唤醒挂起协程，协程帧经 `ChannelShutdownCancelled` 正常析构且不回写旧 Promise；shutdown 期间阻断 `postToMain`，防止 HMR reload 后旧 ctx 响应任务执行。
+
 # 0.6.33 — 2026-12-20
 
 ### 新增与修复

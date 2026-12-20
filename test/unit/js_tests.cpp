@@ -2384,6 +2384,7 @@ static void test_channel_e4_hygiene() {
     CHECK(str_prop("__re") == "got:x");                             // ⑤ resolve 路径
     std::string rj2 = str_prop("__rj2");
     CHECK(rj2.find("boom") != std::string::npos);                   // ⑤ reject 路径
+    CHECK(!JS_HasException(c));                                      // 无 handler reject 不遗留 pending 异常
     JS_FreeValue(c, global);
 
     // ② off：注销 main 后同 topic 再发，仅迭代期注册的 late 触发（次帧生效佐证）
@@ -2417,6 +2418,45 @@ static void test_channel_e4_hygiene() {
     Channel::shutdown(c);    // 释放 Channel 持有的 JSValue（须在 ctx 存活期内）
     teardown_callbacks();
 }
+
+#if __cplusplus >= 202002L
+static int g_channelAwaitFrames = 0;
+struct ChannelAwaitFrameGuard {
+    ChannelAwaitFrameGuard() { ++g_channelAwaitFrames; }
+    ~ChannelAwaitFrameGuard() { --g_channelAwaitFrames; }
+};
+
+// ── 行为锁: Channel::shutdown 取消挂起 timeout 协程 ──
+// co_await Channel::timeout 挂起后，shutdown 清 timers_ 若只丢回调不 resume，
+// 协程帧永久悬挂泄漏；修复后 shutdown 显式失败唤醒并正常析构帧、不记错误、
+// 不向旧 ctx 回写响应。
+static void test_channel_shutdown_cancels_timeout() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    g_channelAwaitFrames = 0;
+    Channel::handle("e4:await_timeout", [](const Channel::Data &d) -> Channel::CoroTask {
+        ChannelAwaitFrameGuard guard;
+        Channel::Data copy = d;
+        co_await Channel::timeout(60000);
+        co_return Channel::Data("late:" + std::string(copy.asString()));
+    });
+    CHECK(eval_module("channel_await_timeout.mjs",
+                      "import {channel} from 'kwikui';\n"
+                      "globalThis.__awaitOutcome = 'pending';\n"
+                      "channel.call('e4:await_timeout', 'x').then(\n"
+                      "  function(v) { globalThis.__awaitOutcome = 'resolved:' + v; },\n"
+                      "  function(e) { globalThis.__awaitOutcome = 'rejected:' + e; });\n"
+                      "export default null;\n"));
+    CHECK(g_channelAwaitFrames == 1);    // 已启动并挂起在 timeout
+    const int errBefore = Log::errorCount();
+    Channel::shutdown(c);
+    CHECK(g_channelAwaitFrames == 0);    // 显式取消 resume -> 协程帧析构
+    CHECK(Log::errorCount() == errBefore);    // 正常取消不记错误
+    g_ctx->processMicrotasks();
+    CHECK(!JS_HasException(c));          // 不遗留 pending 异常
+    teardown_callbacks();
+}
+#endif
 
 // ── 行为锁: LayerView 析构硬注销（LayerStack 不残留悬空层指针）──
 // ~LayerView 原仅 deactivate()（注销延迟到下一帧 draw 的空清单发布），析构后
@@ -4661,6 +4701,9 @@ int main() {
     test_graphics_batch_primitives();    // Graphics 批量折线/三角形单命令输出
     test_microtask_budget();
     test_channel_e4_hygiene();           // Channel 单例持 JSValue，shutdown 已清
+#if __cplusplus >= 202002L
+    test_channel_shutdown_cancels_timeout();    // shutdown 显式取消挂起 timeout 协程
+#endif
     test_layer_view_dtor_unregisters();
     test_view_dtor_stops_animations();
     test_component_state_machine_guards();
