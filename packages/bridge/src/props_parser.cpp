@@ -392,8 +392,10 @@ ViewProps parseViewProps(PropsExtractor &ex) {
     ex.get("flexShrink", result.flexShrink);
     {
         int tmp = 0;
-        if (ex.get("gridRow", tmp)) result.gridRow = tmp;
-        if (ex.get("gridColumn", tmp)) result.gridColumn = tmp;
+        // -1=auto 哨兵：未写坐标不再默认 (0,0)（否则未写项的 gridRow/gridColumn 无法区分）；
+        // 负值按 auto 处理，显式 0 仍是有效坐标
+        if (ex.get("gridRow", tmp)) result.gridRow = tmp < 0 ? -1 : tmp;
+        if (ex.get("gridColumn", tmp)) result.gridColumn = tmp < 0 ? -1 : tmp;
         if (ex.get("gridRowSpan", tmp)) result.gridRowSpan = std::max(1, tmp);
         if (ex.get("gridColumnSpan", tmp)) result.gridColumnSpan = std::max(1, tmp);
     }
@@ -535,7 +537,25 @@ ContainerProps parseContainerProps(PropsExtractor &ex) {
                    {"spaceEvenly", LayoutAlign::SpaceEvenly},
                    {"space-evenly", LayoutAlign::SpaceEvenly},
                });
-    ex.getEnum("alignItems", result.crossAxisAlignment,
+    // alignItems 同名双语义（Flex 交叉轴 / Grid 格内垂直对齐）：只 getEnum 一次，
+    // 命中后同时写两字段（默认值各自保留：Flex Start / Grid Stretch）；缺失不改默认
+    {
+        CrossAlign alignVal = CrossAlign::Start;
+        if (ex.getEnum("alignItems", alignVal,
+                       {
+                           {"start", CrossAlign::Start},
+                           {"center", CrossAlign::Center},
+                           {"end", CrossAlign::End},
+                           {"flex-start", CrossAlign::Start},
+                           {"flex-end", CrossAlign::End},
+                           {"stretch", CrossAlign::Stretch},
+                       })) {
+            result.crossAxisAlignment = alignVal;
+            result.gridAlignItems = alignVal;
+        }
+    }
+    // Grid 格内水平对齐（独立于 Flex 主轴 justifyContent 分布）
+    ex.getEnum("justifyItems", result.gridJustifyItems,
                {
                    {"start", CrossAlign::Start},
                    {"center", CrossAlign::Center},
@@ -543,6 +563,15 @@ ContainerProps parseContainerProps(PropsExtractor &ex) {
                    {"flex-start", CrossAlign::Start},
                    {"flex-end", CrossAlign::End},
                    {"stretch", CrossAlign::Stretch},
+               });
+    ex.getEnum("gridAutoFlow", result.gridAutoFlow,
+               {
+                   {"row", GridAutoFlow::Row},
+                   {"column", GridAutoFlow::Column},
+                   {"row dense", GridAutoFlow::RowDense},
+                   {"column dense", GridAutoFlow::ColumnDense},
+                   {"row-dense", GridAutoFlow::RowDense},
+                   {"column-dense", GridAutoFlow::ColumnDense},
                });
     ex.get("gap", result.gap);
     {

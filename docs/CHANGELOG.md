@@ -1,5 +1,19 @@
 # 更新日志
 
+# 0.6.35 — 2026-12-24
+
+### 新增（Grid 布局补全）
+- **自动排布与 dense**：`ContainerProps` 新增 `GridAutoFlow`（`row` / `column` / `row dense` / `column dense`），JS 容器属性 `gridAutoFlow` 解析对应值（兼容 `row-dense` / `column-dense` 连字符写法）。`ViewProps::gridRow` / `gridColumn` 默认改为 `-1` 自动哨兵（显式 `0` 仍是有效坐标，负值按 auto）；未写坐标的可见子项不再全部叠在 `(0,0)`，按声明顺序与流方向填入空位并在满行/满列时扩展隐式轨道，dense 模式每项从 `(0,0)` 回填先前空洞。
+- **显式放置、span 语义与越界夹紧**：双坐标显式项优先占格，坐标夹紧到显式 `columns × rows`，span 夹紧到剩余轨道；仅写行或仅写列的项在锁定轴定位、自动轴扫首个连续空位并可按需扩展隐式轨道；span 按完整矩形占位（自动排布跳过被跨格覆盖的所有格子），隐藏子项不占格。`planGrid` 统一产出放置方案供 `onMeasure` / `onLayout` 共用。
+- **格内对齐**：容器属性 `justifyItems`（水平）/ `alignItems`（垂直）映射到 `ContainerProps::gridJustifyItems` / `gridAlignItems`，支持 `start` / `center` / `end` / `stretch`（含 `flex-start` / `flex-end` 别名），默认 `stretch` 保持旧"填满格内可用区"行为；非 stretch 按子项测量尺寸在扣除 margin 的格内区域对齐。`alignItems` 一次 `getEnum` 同时写入 Flex 交叉轴与 Grid 垂直对齐字段（Flex 默认仍为 `start`）。
+- **自动行高**：无显式 `height`/`heightPct` 且父高度无界时，容器高 = 各行内容高包络 + `rowGap` + padding，各行按自身内容高排列；跨行项高度不足时按跨度升序把缺口补给其末跨行（跨格矩形含内部 `rowGap`）。显式高度/百分比或有界父高时保持各行等高均分。
+- **Grid 子项属性总线**：`gridRow` / `gridColumn` / `gridRowSpan` / `gridColumnSpan` 接入 ViewProps 运行时总线（手写 reader/writer，`PropFlags::Layout`），`setProp`/动画修改会触发重排。
+- **文档**：Grid 组件文档与文档站/demo 补充自动排布、dense、格内对齐示例与属性表，修正"无自动排布"旧描述。
+
+### 修复
+- **Grid 测量宽度误用 `rowSpan`**：子项测量宽度改按 `gridColumnSpan` 计算并扣除水平 margin（此前误用 `gridRowSpan` 作列跨度）；`onLayout` 共用放置规划并夹紧越界行列与 span，越界项不再溢出网格。
+- **Grid 自动行高被子项无穷高撑开**：无显式尺寸且高度无界的子项测得非有限高度时按 0 计入行高包络，避免整行/整表被撑成 `INF`。
+
 # 0.6.34 — 2026-12-20
 
 ### 修复

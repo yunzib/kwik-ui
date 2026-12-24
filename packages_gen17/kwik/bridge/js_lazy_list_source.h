@@ -47,8 +47,10 @@ public:
 
 private:
     JSContext *ctx_ = nullptr;
-    JSValue items_{JS_UNDEFINED};      // items 数组（dup 持有）
-    JSValue builder_{JS_UNDEFINED};    // itemBuilder 函数（dup 持有）
+    // JS_UNDEFINED 宏展开为 TU-local JS_MKVAL，不能放导出类成员默认初始化器
+    // （会触发模块 TU-local 警告）；两者均由构造函数初始化。
+    JSValue items_;      // items 数组（dup 持有，构造期赋值）
+    JSValue builder_;    // itemBuilder 函数（dup 持有，构造期赋值）
 };
 
 /**

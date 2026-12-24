@@ -5,6 +5,7 @@
 // 平台键码翻译头（纯头，桌面可验证；置于 import std 之前避免标准头/模块 std 重定义）
 #include "input_evdev.h"    // Linux evdev → 语义键码翻译槽
 #include "input_harmony.h"  // 鸿蒙 XComponent KeyCode → 语义键码
+#include "quickjs.h"        // StateBinding 失败写行为锁（Object.freeze 触发写入失败）
 #if defined(__ANDROID__)
 #include "input_android.h"    // Android AKEYCODE 映射（仅 Android 工具链有 NDK 头）
 #endif
@@ -14,7 +15,12 @@
 #include "kwik/core/props.h"
 #include "kwik/core/constraints.h"
 #include "kwik/core/input_session.h"
+#include "kwik/core/binding.h"
+#include "kwik/element/typed_prop.h"
 #include "kwik/core/keys.h"
+#include "kwik/core/log.h"
+#include "kwik/core/scheduler.h"
+#include "kwik/engine/state_binding.h"
 #include "kwik/core/timer.h"
 #include "kwik/core/path.h"
 #include "kwik/element/animation/animation_engine.h"
@@ -83,6 +89,40 @@ static int g_total = 0;
         }                                                                                                              \
     } while (0)
 
+// ── 行为锁: Scheduler 未 init 时不空解引用 ──
+// getPool/getQueue 在 Application::run/显式 init 之前误用会直接解引用空指针；
+// 修复后返回惰性默认资源并告警一次，postWorker 任务仍可执行、postMain 不崩。
+static void test_scheduler_uninit_safe() {
+    std::atomic<bool> workerRan{false};
+    Scheduler::postMain([] {});
+    Scheduler::postWorker([&workerRan] { workerRan.store(true, std::memory_order_release); });
+    for (int i = 0; i < 500 && !workerRan.load(std::memory_order_acquire); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(workerRan.load(std::memory_order_acquire));
+}
+
+// ── 行为锁: JSStateBinding 写入失败上报日志 ──
+// JS_SetPropertyStr 写冻结 State 返回 -1 并留 pending exception；此前全量忽略
+// 返回值导致 C++/JS 失同步静默。修复后三个 setter 均记 Log::error 并清异常。
+static void test_state_binding_write_failure_logs() {
+    QuickJSContext q;
+    CHECK(q.evalScript("globalThis.frozenState = Object.freeze({});"));
+    JSContext *ctx = q.getPtr();
+    CHECK(ctx != nullptr);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue frozen = JS_GetPropertyStr(ctx, global, "frozenState");
+    JS_FreeValue(ctx, global);
+    CHECK(JS_IsObject(frozen));
+    auto binding = createJSBinding(ctx, frozen);
+    JS_FreeValue(ctx, frozen);
+    const int before = Log::errorCount();
+    binding->setBool("flag", true);
+    binding->setString("name", "x");
+    binding->setFloat("number", 1.0f);
+    CHECK(Log::errorCount() == before + 3);    // 三次失败均出声，且异常已清不污染后续
+}
+
 // ── 行为锁: 无边框窗口命中测试（边缘优先 / 四角 / 拖拽区 / 边界）──
 // Win32 WM_NCHITTEST 的跨平台纯几何：边缘缩放带优先于拖拽区（拖拽区不吞
 // 缩放），四角优先级高于四边，拖拽区半开区间 [x, x+w)，非法尺寸回客户区。
@@ -144,13 +184,15 @@ static void test_prop_meta_consistency() {
     CHECK(propIdFromName("w") == kPropInvalid);
     CHECK(propIdFromName("__nonexistent__") == kPropInvalid);
 
-    // ② 布局属性行为锁：Layout 标志必须恰好钉在这 14 个属性上
+    // ② 布局属性行为锁：Layout 标志必须恰好钉在这 18 个属性上
     //    （防误改标志改变 relayout 行为；x/y/absTop 双源事故的回归防线；
     //    flexGrow/flexShrink/flexBasis 由 FlexLayout 直接消费，align 参与
-    //    定位门 align≠Default 脱流——均为布局语义）
+    //    定位门 align≠Default 脱流；gridRow/gridColumn/gridRowSpan/gridColumnSpan
+    //    由 GridLayout 直接消费，运行期改坐标/跨度须触发重排——均为布局语义）
     const char *kLayoutNames[] = {"width", "height", "padding", "margin",
                                   "x", "y", "absTop", "absLeft", "absRight", "absBottom",
-                                  "flexGrow", "flexShrink", "flexBasis", "align", "visible"};
+                                  "flexGrow", "flexShrink", "flexBasis", "align", "visible",
+                                  "gridRow", "gridColumn", "gridRowSpan", "gridColumnSpan"};
     for (int pi = 0; pi < static_cast<int>(kPropInvalid); ++pi) {
         auto id = static_cast<PropId>(pi);
         bool isLayout = getPropMeta(id).flags & PropFlags::Layout;
@@ -216,6 +258,139 @@ static void test_display_list() {
 
     list.clear();    // 全清（容量复用）
     CHECK(list.cmdCount() == 0 && list.bounds().isEmpty());
+}
+
+// ── 行为锁: View 移动构造补齐漏搬成员 ──
+// View 手写移动构造曾漏搬绑定/借根/树服务/清单缓存/脏标记/布局缓存等成员，
+// 移动后这些状态静默丢失。此锁覆盖可观测面：子节点 parent、服务槽、State
+// 绑定回声、发布清单、脏标记、测量缓存与借根标记。
+static void test_view_move_constructor() {
+    struct MockBinding final : StateBinding {
+        int floatWrites = 0;
+        std::string lastKey;
+        void setBool(const std::string &key, bool) override { lastKey = key; }
+        void setString(const std::string &key, const std::string &) override { lastKey = key; }
+        void setFloat(const std::string &key, float) override {
+            ++floatWrites;
+            lastKey = key;
+        }
+    };
+    struct LayerProbe final : View {
+        void setElsewhere(bool v) { drawnElsewhere_ = v; }
+    };
+    struct CountMeasureView final : View {
+        int measures = 0;
+        Size onMeasure(Constraints c) override {
+            ++measures;
+            return c.constrain(Size{30.0f, 20.0f});
+        }
+    };
+
+    View src;
+    src.props.width = 120.0f;
+    src.props.height = 40.0f;
+    auto child = std::make_unique<View>();
+    child->props.width = 20.0f;
+    child->props.height = 20.0f;
+    View *childRaw = child.get();
+    src.addChild(std::move(child));
+    int serviceMarker = 0;
+    src.setTreeService(View::kSvcClipboard, &serviceMarker);
+    auto binding = std::make_unique<MockBinding>();
+    MockBinding *mock = binding.get();
+    src.setBinding(std::move(binding), "stateWidth", "width", PropType::Float);
+    src.layout(Rect{0, 0, 120, 40});
+    {
+        Graphics g;
+        g.beginFrame();
+        src.draw(g);
+        g.endFrame();
+    }
+    auto published = src.publishedList();
+    CHECK(published != nullptr);
+    src.markDirty();    // 移动前置脏：验证 listDirty_/subtreeDirty_ 搬运
+
+    View moved(std::move(src));
+    CHECK(moved.children.size() == 1 && childRaw->parent() == &moved);
+    CHECK(moved.treeService(View::kSvcClipboard) == &serviceMarker);
+    CHECK(src.treeService(View::kSvcClipboard) == nullptr);    // 源槽清零
+    CHECK(moved.publishedList() == published);                 // 清单快照随迁
+    CHECK(moved.hasDirtySubtree());                            // 脏标记随迁
+    CHECK(!src.hasDirtySubtree());
+    CHECK(moved.setProperty("width", "240"));
+    CHECK(mock->floatWrites == 1 && mock->lastKey == "stateWidth");    // 绑定四件随迁
+    src.setProperty("width", "300");
+    CHECK(mock->floatWrites == 1);                                     // moved-from 不再回声
+
+    // 借根标记随迁
+    LayerProbe layerSrc;
+    layerSrc.setElsewhere(true);
+    LayerProbe layerMoved(std::move(layerSrc));
+    CHECK(layerMoved.isLayerNode());
+
+    // 测量缓存随迁：相同约束直接命中缓存，不再触发 onMeasure
+    CountMeasureView ms;
+    const Constraints mc = Constraints::loose(Size{100.0f, 100.0f});
+    (void)ms.measure(mc);
+    ms.layout(Rect{0, 0, 30, 20});    // layout 末段清 needsMeasure_，进入缓存命中态
+    const int measures0 = ms.measures;
+    CHECK(measures0 == 1);
+    CountMeasureView msMoved(std::move(ms));
+    Size cachedSize = msMoved.measure(mc);
+    CHECK(msMoved.measures == measures0);    // 命中缓存，未重新测量
+    CHECK(cachedSize.width == 30.0f && cachedSize.height == 20.0f);
+}
+
+// ── 行为锁: Graphics 移动构造/赋值补齐漏搬成员 ──
+// sinkStack_ / dirtyRectAccum_ / baseScale_ 曾漏搬：移动后绘制命令落空、
+// 伤害累加减不到目标、坐标域换算剥离倍率丢失。
+static void test_graphics_move_constructor() {
+    auto rectEq = [](const Rect &a, const Rect &b) {
+        return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+    };
+    {
+        Graphics g;
+        DisplayList sink;
+        Rect dirty{};
+        g.beginFrame();
+        g.pushSink(&sink);
+        g.setRenderScale(2.0f);
+        g.setDirtyRectAccum(&dirty);
+        const Rect before = g.transformRectAABBLogical(Rect{10, 20, 30, 40});
+
+        Graphics moved(std::move(g));
+        moved.drawRect(Rect{0, 0, 10, 10}, Color::red());
+        CHECK(sink.cmdCount() == 1);    // sinkStack_ 随迁，命令落入原清单
+        moved.accumulateDirtyRect(Rect{1, 2, 3, 4});
+        CHECK(rectEq(dirty, Rect{1, 2, 3, 4}));    // dirtyRectAccum_ 随迁
+        const Rect after = moved.transformRectAABBLogical(Rect{10, 20, 30, 40});
+        CHECK(rectEq(before, after));              // baseScale_ 随迁（逻辑域剥离一致）
+        moved.popSink();
+        moved.endFrame();
+        // 源对象已清空：再累加伤害不影响原目标（dirtyRectAccum_ 置空）
+        g.accumulateDirtyRect(Rect{9, 9, 9, 9});
+        CHECK(rectEq(dirty, Rect{1, 2, 3, 4}));
+    }
+    {
+        // 移动赋值同口径
+        Graphics a;
+        DisplayList sink;
+        Rect dirty{};
+        a.beginFrame();
+        a.pushSink(&sink);
+        a.setRenderScale(3.0f);
+        a.setDirtyRectAccum(&dirty);
+        const Rect before = a.transformRectAABBLogical(Rect{6, 12, 18, 24});
+        Graphics b;
+        b = std::move(a);
+        b.drawRect(Rect{0, 0, 5, 5}, Color::blue());
+        CHECK(sink.cmdCount() == 1);
+        b.accumulateDirtyRect(Rect{5, 6, 7, 8});
+        CHECK(rectEq(dirty, Rect{5, 6, 7, 8}));
+        CHECK(rectEq(before, b.transformRectAABBLogical(Rect{6, 12, 18, 24})));
+        b.popSink();
+        b.endFrame();
+    }
 }
 
 // ── 行为锁: WM_CHAR 代理对重组（路线图第 1 项 emoji 损坏修复的回归防线）──
@@ -1114,6 +1289,36 @@ static void test_lazy_list_reach_end_refresh() {
     CHECK(ends == 2);
 }
 
+// ── 行为锁: LazyList 命令式 scrollY 越界夹紧先于窗口选择 ──
+// setPropertyTyped("scrollY", 99999) 旧路径先用未夹紧偏移 findFirstVisible：
+// start 落到末行 → 窗口只建最后一行，随后才 clamp 到合法末端 → 滚动后视口
+// 内整列空白（仅末行残留，scroll_events demo 实测）。修复后先夹紧再选窗口，
+// 末端视口仍填满可见行。
+static void test_lazy_list_scroll_clamp_before_window() {
+    LazyListProps lp;
+    lp.itemHeight = 50.0f;
+    lp.dividerHeight = 1.0f;
+    LazyList list{ViewProps{}, ScrollViewProps{}, lp};
+    auto src = std::make_unique<StubListSource>();
+    StubListSource *raw = src.get();
+    raw->items = 50;
+    list.setDataSource(std::move(src));
+    list.layout(Rect{0, 0, 300, 200});    // 50 行 × 50 + 49 分割线 → 可滚 2349
+
+    CHECK(list.setProperty("scrollY", "99999"));
+    // 夹紧到末端：视口 [2349, 2549] 覆盖行 46..49（外加下界 overscan 行 45），
+    // 窗口必须包含多行而非只有末行
+    CHECK(list.children.size() >= 4);
+    const int firstIdx = static_cast<LazyListRow *>(list.children.front().get())->rowIndex();
+    CHECK(firstIdx <= 46);
+    int visible = 0;
+    for (auto &c : list.children) {
+        const Rect rowFrame = c->frame;
+        if (rowFrame.y + rowFrame.height > 0.0f) ++visible;    // 位于内容坐标，窗口行均已布局
+    }
+    CHECK(visible >= 4);
+}
+
 // ── 行为锁: LazyList 滚轮滚动后行内子视图仍在发布清单（"滚动后只剩背景"）──
 // 行自身背景是直绘命令；行内 Text/子视图是子树引用。LazyList 用 drawForced
 // 烘焙行内容（bakesChildrenDraw 语义），若未声明该标志，稳态帧会走
@@ -1297,6 +1502,423 @@ static void test_c4_grid_measure_children() {
     g2.addChild(std::move(c));
     s = g2.measure(Constraints::loose(Size{300, Constraints::INF}));
     CHECK(s.height == 200);    // 显式高度优先
+}
+
+// ── 行为锁: Grid 自动排布 / dense / span 占位 / 显式夹紧 / 对齐 / 自动行高 ──
+static void test_grid_layout_full() {
+    auto cell = [](float w = -1, float h = -1) {
+        auto v = std::make_unique<View>();
+        if (w > 0) v->props.width = w;
+        if (h > 0) v->props.height = h;
+        return v;
+    };
+    auto run = [](GridLayout &grid, float w, float maxH = Constraints::INF) {
+        Constraints c = Constraints::loose(Size{w, maxH});
+        View::setMeasurePhase(false);
+        Size s = grid.measure(c);
+        View::setMeasurePhase(true);
+        grid.measure(c);
+        grid.layout(Rect{0, 0, s.width, s.height});
+        View::setMeasurePhase(false);
+        return s;
+    };
+    auto near = [](float a, float b) { return std::abs(a - b) < 0.01f; };
+
+    // 默认哨兵与容器默认值
+    CHECK(ViewProps{}.gridRow == -1 && ViewProps{}.gridColumn == -1);
+    CHECK(ContainerProps{}.gridAutoFlow == GridAutoFlow::Row);
+    CHECK(ContainerProps{}.gridJustifyItems == CrossAlign::Stretch);
+    CHECK(ContainerProps{}.gridAlignItems == CrossAlign::Stretch);
+
+    {    // 行流自动填充：未写坐标不再全叠 (0,0)，按列优先折行
+        ContainerProps cp;
+        cp.gridCols = 3;
+        cp.gridRows = 2;
+        cp.columnGap = 10;
+        cp.rowGap = 10;
+        ViewProps gp;
+        gp.width = 320;
+        gp.height = 120;    // cellW=100 / cellH=55
+        GridLayout g{gp, cp};
+        std::vector<View *> kids;
+        for (int i = 0; i < 5; ++i) {
+            auto v = cell();
+            kids.push_back(v.get());
+            g.addChild(std::move(v));
+        }
+        run(g, 320);
+        CHECK(near(kids[0]->frame.x, 0) && near(kids[0]->frame.y, 0));
+        CHECK(near(kids[1]->frame.x, 110) && near(kids[1]->frame.y, 0));
+        CHECK(near(kids[2]->frame.x, 220) && near(kids[2]->frame.y, 0));
+        CHECK(near(kids[3]->frame.x, 0) && near(kids[3]->frame.y, 65));
+        CHECK(near(kids[4]->frame.x, 110) && near(kids[4]->frame.y, 65));
+        CHECK(near(kids[0]->frame.width, 100) && near(kids[0]->frame.height, 55));
+    }
+
+    {    // 列流自动填充：先往下、再往右
+        ContainerProps cp;
+        cp.gridCols = 3;
+        cp.gridRows = 2;
+        cp.gridAutoFlow = GridAutoFlow::Column;
+        ViewProps gp;
+        gp.width = 300;
+        gp.height = 100;
+        GridLayout g{gp, cp};
+        std::vector<View *> kids;
+        for (int i = 0; i < 5; ++i) {
+            auto v = cell();
+            kids.push_back(v.get());
+            g.addChild(std::move(v));
+        }
+        run(g, 300);
+        CHECK(near(kids[0]->frame.x, 0) && near(kids[0]->frame.y, 0));
+        CHECK(near(kids[1]->frame.x, 0) && near(kids[1]->frame.y, 50));
+        CHECK(near(kids[2]->frame.x, 100) && near(kids[2]->frame.y, 0));
+        CHECK(near(kids[3]->frame.x, 100) && near(kids[3]->frame.y, 50));
+        CHECK(near(kids[4]->frame.x, 200) && near(kids[4]->frame.y, 0));
+    }
+
+    {    // row dense：回填显式项留下的空洞；sparse 不回头
+        for (int dense = 0; dense < 2; ++dense) {
+            ContainerProps cp;
+            cp.gridCols = 3;
+            cp.gridRows = 2;
+            cp.gridAutoFlow = dense ? GridAutoFlow::RowDense : GridAutoFlow::Row;
+            ViewProps gp;
+            gp.width = 300;
+            gp.height = 100;
+            GridLayout g{gp, cp};
+            auto fixed = cell();
+            fixed->props.gridRow = 0;
+            fixed->props.gridColumn = 1;
+            auto wide = cell();
+            wide->props.gridColumnSpan = 2;    // row1 c0..c1
+            auto last = cell();
+            View *fixedP = fixed.get(), *wideP = wide.get(), *lastP = last.get();
+            g.addChild(std::move(fixed));
+            g.addChild(std::move(wide));
+            g.addChild(std::move(last));
+            run(g, 300);
+            CHECK(near(fixedP->frame.x, 100) && near(fixedP->frame.y, 0));
+            CHECK(near(wideP->frame.x, 0) && near(wideP->frame.y, 50));
+            CHECK(near(wideP->frame.width, 200));
+            CHECK(near(lastP->frame.x, dense ? 0 : 200));
+            CHECK(near(lastP->frame.y, dense ? 0 : 50));
+        }
+    }
+
+    {    // column dense：列流下回填空洞
+        for (int dense = 0; dense < 2; ++dense) {
+            ContainerProps cp;
+            cp.gridCols = 3;
+            cp.gridRows = 2;
+            cp.gridAutoFlow = dense ? GridAutoFlow::ColumnDense : GridAutoFlow::Column;
+            ViewProps gp;
+            gp.width = 300;
+            gp.height = 100;
+            GridLayout g{gp, cp};
+            auto fixed = cell();
+            fixed->props.gridRow = 1;
+            fixed->props.gridColumn = 0;
+            auto tall = cell();
+            tall->props.gridRowSpan = 2;    // 跳到 col1 占满两行
+            auto last = cell();
+            View *fixedP = fixed.get(), *tallP = tall.get(), *lastP = last.get();
+            g.addChild(std::move(fixed));
+            g.addChild(std::move(tall));
+            g.addChild(std::move(last));
+            run(g, 300);
+            CHECK(near(fixedP->frame.x, 0) && near(fixedP->frame.y, 50));
+            CHECK(near(tallP->frame.x, 100) && near(tallP->frame.height, 100));
+            CHECK(near(lastP->frame.x, dense ? 0 : 200));
+            CHECK(near(lastP->frame.y, 0));
+        }
+    }
+
+    {    // span 矩形占位：跨行块下方的格子不能被后续自动项占用
+        ContainerProps cp;
+        cp.gridCols = 3;
+        cp.gridRows = 2;
+        ViewProps gp;
+        gp.width = 300;
+        gp.height = 100;
+        GridLayout g{gp, cp};
+        auto tall = cell();
+        tall->props.gridRowSpan = 2;
+        auto a = cell(), b = cell(), c = cell();
+        View *tallP = tall.get(), *cP = c.get();
+        g.addChild(std::move(tall));
+        g.addChild(std::move(a));
+        g.addChild(std::move(b));
+        g.addChild(std::move(c));
+        run(g, 300);
+        CHECK(near(tallP->frame.x, 0) && near(tallP->frame.height, 100));
+        CHECK(near(cP->frame.x, 100) && near(cP->frame.y, 50));    // 跳过 (1,0)
+    }
+
+    {    // 显式放置越界夹紧 + span 夹紧到剩余轨道；显式 0 仍是有效坐标
+        ContainerProps cp;
+        cp.gridCols = 2;
+        cp.gridRows = 2;
+        ViewProps gp;
+        gp.width = 200;
+        gp.height = 100;
+        GridLayout g{gp, cp};
+        auto edge = cell();
+        edge->props.gridRow = 99;
+        edge->props.gridColumn = 99;
+        auto big = cell();
+        big->props.gridRow = 0;
+        big->props.gridColumn = 0;
+        big->props.gridRowSpan = 5;
+        big->props.gridColumnSpan = 5;
+        View *edgeP = edge.get(), *bigP = big.get();
+        g.addChild(std::move(edge));
+        g.addChild(std::move(big));
+        run(g, 200);
+        CHECK(near(edgeP->frame.x, 100) && near(edgeP->frame.y, 50));
+        CHECK(near(edgeP->frame.width, 100) && near(edgeP->frame.height, 50));
+        CHECK(near(bigP->frame.x, 0) && near(bigP->frame.y, 0));
+        CHECK(near(bigP->frame.width, 200) && near(bigP->frame.height, 100));
+
+        ContainerProps cp0;
+        cp0.gridCols = 2;
+        cp0.gridRows = 1;
+        ViewProps gp0;
+        gp0.width = 200;
+        gp0.height = 50;
+        GridLayout g0{gp0, cp0};
+        auto origin = cell();
+        origin->props.gridRow = 0;
+        origin->props.gridColumn = 0;
+        auto autoItem = cell();
+        View *originP = origin.get(), *autoP = autoItem.get();
+        g0.addChild(std::move(origin));
+        g0.addChild(std::move(autoItem));
+        run(g0, 200);
+        CHECK(near(originP->frame.x, 0) && near(originP->frame.y, 0));
+        CHECK(near(autoP->frame.x, 100) && near(autoP->frame.y, 0));
+    }
+
+    {    // 仅行 / 仅列：锁定轴定位，自动轴扫首个空位，满了沿自动轴扩隐式轨道
+        ContainerProps cp;
+        cp.gridCols = 2;
+        cp.gridRows = 2;
+        ViewProps gp;
+        gp.width = 200;
+        gp.height = 100;
+        GridLayout g{gp, cp};
+        auto e = cell();
+        e->props.gridRow = 0;
+        e->props.gridColumn = 0;
+        auto rowOnly = cell();
+        rowOnly->props.gridRow = 0;
+        auto colOnly = cell();
+        colOnly->props.gridColumn = 0;
+        View *rowP = rowOnly.get(), *colP = colOnly.get();
+        g.addChild(std::move(e));
+        g.addChild(std::move(rowOnly));
+        g.addChild(std::move(colOnly));
+        run(g, 200);
+        CHECK(near(rowP->frame.x, 100) && near(rowP->frame.y, 0));
+        CHECK(near(colP->frame.x, 0) && near(colP->frame.y, 50));
+
+        ContainerProps cpR;
+        cpR.gridCols = 2;
+        cpR.gridRows = 2;
+        ViewProps gpR;
+        gpR.width = 240;
+        gpR.height = 120;
+        GridLayout gR{gpR, cpR};
+        auto f0 = cell(), f1 = cell();
+        f0->props.gridRow = 0;
+        f0->props.gridColumn = 0;
+        f1->props.gridRow = 0;
+        f1->props.gridColumn = 1;
+        auto overRow = cell();
+        overRow->props.gridRow = 0;
+        View *overRowP = overRow.get();
+        gR.addChild(std::move(f0));
+        gR.addChild(std::move(f1));
+        gR.addChild(std::move(overRow));
+        run(gR, 240);
+        CHECK(near(overRowP->frame.x, 160) && near(overRowP->frame.width, 80));    // 扩到第 3 列
+
+        ContainerProps cpC;
+        cpC.gridCols = 2;
+        cpC.gridRows = 2;
+        ViewProps gpC;
+        gpC.width = 240;
+        gpC.height = 120;
+        GridLayout gC{gpC, cpC};
+        auto c0 = cell(), c1 = cell();
+        c0->props.gridRow = 0;
+        c0->props.gridColumn = 0;
+        c1->props.gridRow = 1;
+        c1->props.gridColumn = 0;
+        auto overCol = cell();
+        overCol->props.gridColumn = 0;
+        View *overColP = overCol.get();
+        gC.addChild(std::move(c0));
+        gC.addChild(std::move(c1));
+        gC.addChild(std::move(overCol));
+        run(gC, 240);
+        CHECK(near(overColP->frame.y, 80) && near(overColP->frame.height, 40));    // 扩到第 3 行
+    }
+
+    {    // 格内对齐：默认 stretch 占满格子；center/end 按测量尺寸定位；margin 先内缩
+        ContainerProps cp;
+        cp.gridCols = 2;
+        cp.gridRows = 1;
+        ViewProps gp;
+        gp.width = 200;
+        gp.height = 100;
+        GridLayout g{gp, cp};
+        auto child = cell(20, 10);
+        View *childP = child.get();
+        g.addChild(std::move(child));
+        run(g, 200);
+        CHECK(near(childP->frame.x, 0) && near(childP->frame.y, 0));
+        CHECK(near(childP->frame.width, 100) && near(childP->frame.height, 100));
+
+        ContainerProps cpa;
+        cpa.gridCols = 2;
+        cpa.gridRows = 1;
+        cpa.gridJustifyItems = CrossAlign::Center;
+        cpa.gridAlignItems = CrossAlign::End;
+        GridLayout ga{gp, cpa};
+        auto ca = cell(20, 10);
+        View *caP = ca.get();
+        ga.addChild(std::move(ca));
+        run(ga, 200);
+        CHECK(near(caP->frame.x, 40) && near(caP->frame.y, 90));
+        CHECK(near(caP->frame.width, 20) && near(caP->frame.height, 10));
+
+        ContainerProps cpm;
+        cpm.gridCols = 1;
+        cpm.gridRows = 1;
+        cpm.gridJustifyItems = CrossAlign::Center;
+        cpm.gridAlignItems = CrossAlign::Center;
+        ViewProps gpm;
+        gpm.width = 100;
+        gpm.height = 100;
+        GridLayout gm{gpm, cpm};
+        auto cm = cell(30, 20);
+        cm->props.margin = EdgeInsets{5, 10, 15, 20};    // left/top/right/bottom
+        View *cmP = cm.get();
+        gm.addChild(std::move(cm));
+        run(gm, 100);
+        CHECK(near(cmP->frame.x, 30) && near(cmP->frame.y, 35));
+        CHECK(near(cmP->frame.width, 30) && near(cmP->frame.height, 20));
+    }
+
+    {    // 自动行高：无显式高度 + 无界父按每行自然高；跨行项缺口补到末跨行
+        ContainerProps cp;
+        cp.gridCols = 2;
+        cp.gridRows = 2;
+        cp.rowGap = 10;
+        ViewProps gp;
+        gp.width = 300;
+        GridLayout g{gp, cp};
+        auto a = cell(-1, 20);
+        auto c = cell(-1, 30);
+        c->props.gridRow = 1;
+        c->props.gridColumn = 0;
+        auto d = cell(-1, 100);
+        d->props.gridRow = 0;
+        d->props.gridColumn = 1;
+        d->props.gridRowSpan = 2;
+        View *cP = c.get(), *dP = d.get();
+        g.addChild(std::move(a));
+        g.addChild(std::move(c));
+        g.addChild(std::move(d));
+        Size s = run(g, 300);
+        CHECK(near(s.height, 100));    // row0=20, row1=30+40=70, +gap10 = 100
+        CHECK(near(dP->frame.y, 0) && near(dP->frame.height, 100));
+        CHECK(near(cP->frame.y, 30) && near(cP->frame.height, 70));
+    }
+
+    {    // 列宽按 columnSpan 测量（155 回归：旧实现误用 rowSpan）且扣除水平 margin
+        struct WidthProbe final : View {
+            float maxW = -1.0f;
+            Size onMeasure(Constraints c) override {
+                maxW = c.maxWidth;
+                return c.constrain(Size{20, 20});
+            }
+        };
+        ContainerProps cp;
+        cp.gridCols = 2;
+        cp.gridRows = 2;
+        ViewProps gp;
+        gp.width = 300;
+        gp.height = 100;
+        GridLayout g{gp, cp};
+        auto wide = std::make_unique<WidthProbe>();
+        wide->props.gridRow = 0;
+        wide->props.gridColumn = 0;
+        wide->props.gridColumnSpan = 2;
+        wide->props.gridRowSpan = 1;
+        wide->props.margin = EdgeInsets{10, 0, 10, 0};
+        auto tall = std::make_unique<WidthProbe>();
+        tall->props.gridRow = 0;
+        tall->props.gridColumn = 0;
+        tall->props.gridRowSpan = 2;
+        tall->props.gridColumnSpan = 1;
+        WidthProbe *wideP = wide.get(), *tallP = tall.get();
+        g.addChild(std::move(wide));
+        g.addChild(std::move(tall));
+        View::setMeasurePhase(false);
+        g.measure(Constraints::loose(Size{300, Constraints::INF}));
+        View::setMeasurePhase(false);
+        CHECK(near(wideP->maxW, 280));    // 2 列宽 300 - margin 20
+        CHECK(near(tallP->maxW, 150));    // 1 列宽 150
+    }
+
+    {    // 隐藏子项不占格
+        ContainerProps cp;
+        cp.gridCols = 2;
+        cp.gridRows = 2;
+        ViewProps gp;
+        gp.width = 200;
+        gp.height = 100;
+        GridLayout g{gp, cp};
+        auto a = cell(), hidden = cell(), b = cell();
+        hidden->props.visible = false;
+        View *aP = a.get(), *bP = b.get(), *hP = hidden.get();
+        g.addChild(std::move(a));
+        g.addChild(std::move(hidden));
+        g.addChild(std::move(b));
+        run(g, 200);
+        CHECK(near(aP->frame.x, 0) && near(aP->frame.y, 0));
+        CHECK(near(bP->frame.x, 100) && near(bP->frame.y, 0));
+        CHECK(near(hP->frame.width, 0) && near(hP->frame.height, 0));
+    }
+
+    {    // 显式高度保持等高均分（兼容旧行为）；运行期 setProperty 写 Grid 坐标入总线
+        ContainerProps cp;
+        cp.gridCols = 1;
+        cp.gridRows = 2;
+        cp.rowGap = 10;
+        ViewProps gp;
+        gp.width = 100;
+        gp.height = 200;
+        GridLayout g{gp, cp};
+        auto a = cell(-1, 10), b = cell(-1, 10);
+        b->props.gridRow = 1;
+        View *aP = a.get(), *bP = b.get();
+        g.addChild(std::move(a));
+        g.addChild(std::move(b));
+        run(g, 100);
+        CHECK(near(aP->frame.height, 95) && near(aP->frame.y, 0));
+        CHECK(near(bP->frame.height, 95) && near(bP->frame.y, 105));
+
+        View v;
+        CHECK(v.setProperty("gridRow", "2"));
+        CHECK(v.setProperty("gridColumn", "0"));
+        CHECK(v.props.gridRow == 2 && v.props.gridColumn == 0);
+        CHECK(v.setProperty("gridRowSpan", "0"));
+        CHECK(v.props.gridRowSpan == 1);
+    }
 }
 
 // ── 行为锁: ListLayout 滚动命中换算 + 滚动边界感知（④b 修复回归防线）──
@@ -6493,6 +7115,77 @@ static void test_scroll_delta_mode_and_inertia() {
     CoreTimer::tick();
 }
 
+// ── 行为锁: 拖拽橡皮筋越界期滚动条滑块留在轨道内 ──
+// 上托/下拉越过内容边界时显示偏移经橡皮筋阻尼可超出 [0,maxY]，滑块比例
+// 若不夹紧会被推离轨道（上托过界滑块探出视口底部）。锁住绘制产物中滑块
+// 圆角矩形始终落在视口纵向范围内。
+static void test_scrollbar_thumb_clamped_during_overscroll() {
+    auto runCase = [](bool overscrollBottom) {
+        ScrollViewProps sp;
+        sp.showScrollbar = true;
+        sp.scrollbarThickness = 8.0f;
+        View page;
+        auto svPtr = std::make_unique<ScrollView>(ViewProps{}, sp);
+        svPtr->props.width = 300;
+        svPtr->props.height = 200;
+        auto content = std::make_unique<View>();
+        content->props.width = 300;
+        content->props.height = 600;    // 视口 200 → maxY 400
+        svPtr->addChild(std::move(content));
+        ScrollView *sv = svPtr.get();
+        page.addChild(std::move(svPtr));
+
+        EventRouter router;
+        router.setRootTarget(&page);
+        page.layout(Rect{0, 0, 300, 300});
+        sv->layout(Rect{0, 0, 300, 200});
+
+        int ts = 100;
+        auto feed = [&](RawEvent::Action action, float x, float y) {
+            RawEvent e;
+            e.device = RawEvent::Device::Mouse;
+            e.action = action;
+            e.x = x;
+            e.y = y;
+            e.button = 1;
+            e.timestamp = ++ts;
+            router.feedRawEvent(e);
+        };
+        if (overscrollBottom) {
+            feed(RawEvent::Action::Down, 120, 120);
+            feed(RawEvent::Action::Move, 120, 110);     // 超过阈值 → PanBegin
+            feed(RawEvent::Action::Move, 120, -600);    // 上托远过 maxY → 底部橡皮筋
+            CHECK(std::stof(sv->getProperty("scrollY")) > 400.0f);
+        } else {
+            feed(RawEvent::Action::Down, 120, 40);
+            feed(RawEvent::Action::Move, 120, 50);      // 超过阈值 → PanBegin
+            feed(RawEvent::Action::Move, 120, 800);     // 下拉远过 0 → 顶部橡皮筋
+            CHECK(std::stof(sv->getProperty("scrollY")) < 0.0f);
+        }
+
+        Graphics g;
+        g.beginFrame();
+        sv->draw(g);
+        g.endFrame();
+        auto pub = sv->publishedList();
+        CHECK(pub != nullptr);
+        Rect vp = sv->viewport();
+        Rect thumb{};
+        if (pub) {
+            for (const auto &cmd : pub->commands()) {
+                if (auto *rr = std::get_if<FillRoundedRectCmd>(&cmd)) {
+                    if (std::abs(rr->rect.width - sp.scrollbarThickness) < 0.01f) thumb = rr->rect;
+                }
+            }
+        }
+        CHECK(!thumb.isEmpty());                           // 滑块已绘制
+        CHECK(thumb.y >= vp.y - 0.01f);                    // 不越过轨道顶
+        CHECK(thumb.bottom() <= vp.bottom() + 0.01f);      // 不越过视口底
+    };
+    runCase(true);
+    runCase(false);
+}
+
 // ============================================================================
 // 统一 hover / pressed 态（View 基类状态机 + 通用嵌套样式 + 覆盖清单）
 // 锁定：
@@ -6734,6 +7427,8 @@ static void test_unified_interaction_state() {
 }
 
 int main() {
+    test_scheduler_uninit_safe();
+    test_state_binding_write_failure_logs();
     test_t07a_event_focus();
     test_disabled_state();
     test_text_layout_wrap_rules();
@@ -6743,6 +7438,8 @@ int main() {
     test_frameless_hit_test();
     test_prop_meta_consistency();
     test_display_list();
+    test_view_move_constructor();
+    test_graphics_move_constructor();
     test_command_queue_wake_protocol();    // 渲染队列提交/停止唤醒协议（阻塞回归锁）
     test_surrogate_recombine();
     test_focus_process_append();
@@ -6759,6 +7456,7 @@ int main() {
     test_scroll_view_events();
     test_pointer_events_and_cursor();
     test_lazy_list_reach_end_refresh();
+    test_lazy_list_scroll_clamp_before_window();
     test_radiobutton_no_untoggle();
     test_input_control_chars_and_home_end();
     test_tap_caret_mapping();
@@ -6785,11 +7483,13 @@ int main() {
     test_key_contract_and_platform_translators();
     test_double_tap_and_pinch_rotate_contract();
     test_scroll_delta_mode_and_inertia();
+    test_scrollbar_thumb_clamped_during_overscroll();
     test_right_button_dispatch();
     test_l1_isfinite_rejection();
     test_c3_visible_relayout();
     test_c1_align_measure_mirror();
     test_c4_grid_measure_children();
+    test_grid_layout_full();    // Grid auto-flow/dense/span 占位/夹紧/对齐/自动行高
     test_4b_list_hittest_and_boundary();
     test_4b_playlist_scroll_to_end();
     test_image_upload_receipt_loop();

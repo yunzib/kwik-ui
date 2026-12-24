@@ -446,19 +446,9 @@ JSValue Channel::jsCall(JSContext *ctx, const char *topic, JSValueConst data) {
         return promise;
     }
 
-    // 无 handler → reject
-    JSValue err = JS_NewString(ctx, "no handler for call");
-    JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, &err);
-    JS_FreeValue(ctx, err);
-    {
-        std::lock_guard lock(ch.callMutex_);
-        auto it = ch.pendingCalls_.find(callId);
-        if (it != ch.pendingCalls_.end()) {
-            JS_FreeValue(ctx, it->second.resolve);    // 释放 map 内 dup 副本（局部变量原已释放）
-            JS_FreeValue(ctx, it->second.reject);
-            ch.pendingCalls_.erase(it);
-        }
-    }
+    // 无 handler → 统一走 rejectCall：回收 JS_Call 返回值/pending 异常，
+    // 释放 reason 与 pendingCalls_ 内的 resolve/reject 副本（避免静默异常污染 ctx）
+    ch.rejectCall(callId, JS_NewString(ctx, "no handler for call"));
     JS_FreeValue(ctx, resolving_funcs[0]);
     JS_FreeValue(ctx, resolving_funcs[1]);
     return promise;
@@ -479,8 +469,45 @@ void Channel::jsHandle(JSContext *ctx, const char *topic, JSValue handler) {
 // TimeoutAwaitable 实现（cxx26 糖 = Channel::setTimeout）
 // ═══════════════════════════════════════════════════════════════════════════
 
+namespace {
+// 挂起 timeout 协程的共享状态：定时器回调 / shutdown 取消 / await_resume 三路
+// 通过 settled 单次认领，cancel 标记由 shutdown 写入，await_resume 据此失败。
+struct TimeoutAwaiterState {
+    std::coroutine_handle<> handle;
+    std::atomic<bool> settled{false};
+    std::atomic<bool> cancelled{false};
+};
+}    // namespace
+
+void Channel::registerTimeoutAwaiter(const std::shared_ptr<void> &state) {
+    std::lock_guard lock(timeoutAwaiterMutex_);
+    // 清理已过期弱引用（正常到期协程完成后由 flush 释放状态，不会主动摘表）
+    for (auto it = timeoutAwaiters_.begin(); it != timeoutAwaiters_.end();) {
+        if (it->expired()) it = timeoutAwaiters_.erase(it);
+        else ++it;
+    }
+    timeoutAwaiters_.push_back(state);
+}
+
 void TimeoutAwaitable::await_suspend(std::coroutine_handle<> h) noexcept {
-    Channel::setTimeout(ms_, [h]() mutable { h.resume(); });
+    auto state = std::make_shared<TimeoutAwaiterState>();
+    state->handle = h;
+    state_ = state;
+    Channel::inst().registerTimeoutAwaiter(state);
+    // 定时器回调只负责正常到期唤醒；被 shutdown 取消的协程由 shutdown 显式
+    // 设 cancelled 并 resume，避免回调丢失导致协程帧永久悬挂。
+    Channel::setTimeout(ms_, [state]() mutable {
+        if (state->settled.exchange(true, std::memory_order_acq_rel)) return;
+        state->handle.resume();
+    });
+}
+
+void TimeoutAwaitable::await_resume() {
+    if (!state_) return;    // ms==0：未挂起，直接返回
+    auto *state = static_cast<TimeoutAwaiterState *>(state_.get());
+    if (state->cancelled.load(std::memory_order_acquire)) {
+        throw ChannelShutdownCancelled{};
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -494,6 +521,34 @@ TimeoutAwaitable Channel::timeout(std::uint32_t ms) {
 
 void Channel::shutdown(JSContext *ctx) {
     auto &ch = inst();
+
+    // 关闭期间阻断 respond_/异步回调继续投递主线程任务：否则 shutdown 后
+    // 恢复的协程可能把捕获旧 ctx 的 resolve 任务投到队列，HMR reload 后
+    // 执行即悬垂 ctx。Channel::init 会重新绑定新的 postToMain。
+    s_postToMain = nullptr;
+
+#if __cplusplus >= 202002L
+    // ⓪ 显式失败唤醒挂起的 timeout 协程（在清空 timers_ 前）：清 timers_ 只是
+    // 丢弃回调，捕获的 coroutine_handle 不会 resume；协程帧会永久悬挂泄漏。
+    std::vector<std::shared_ptr<void>> cancelledAwaiters;
+    {
+        std::lock_guard lock(ch.timeoutAwaiterMutex_);
+        for (auto &weak : ch.timeoutAwaiters_) {
+            auto state = weak.lock();
+            if (!state) continue;
+            auto *st = static_cast<TimeoutAwaiterState *>(state.get());
+            if (!st->settled.exchange(true, std::memory_order_acq_rel)) {
+                st->cancelled.store(true, std::memory_order_release);
+                cancelledAwaiters.push_back(std::move(state));
+            }
+        }
+        ch.timeoutAwaiters_.clear();
+    }
+    for (auto &state : cancelledAwaiters) {
+        auto *st = static_cast<TimeoutAwaiterState *>(state.get());
+        if (st->handle) st->handle.resume();
+    }
+#endif
 
     // ① 释放未完成的 Promise resolve/reject（异步 handler 未返回时关闭）
     {

@@ -702,7 +702,9 @@ void ScrollView::updateThumbs() {
         float thumbH = std::max(kMinLen, trackH * vp.height / contentSize_.height);
         float maxTravel = std::max(0.0f, trackH - thumbH);
         float maxY = std::max(0.0f, contentSize_.height - vp.height);
-        float ratio = maxY > 0 ? scrollOffset_.y / maxY : 0.0f;
+        // 拖拽橡皮筋期偏移可越界（<0 或 >maxY），比例必须夹回 [0,1]，
+        // 否则滑块会被推到轨道外（上托过界时探出视口底部）
+        float ratio = maxY > 0 ? std::clamp(scrollOffset_.y / maxY, 0.0f, 1.0f) : 0.0f;
         vThumb_ = {vTrack().x, vp.y + ratio * maxTravel, thickness, thumbH};
     } else {
         vThumb_ = {};
@@ -713,7 +715,8 @@ void ScrollView::updateThumbs() {
         float thumbW = std::max(kMinLen, trackW * vp.width / contentSize_.width);
         float maxTravel = std::max(0.0f, trackW - thumbW);
         float maxX = std::max(0.0f, contentSize_.width - vp.width);
-        float ratio = maxX > 0 ? scrollOffset_.x / maxX : 0.0f;
+        // 同上：横向橡皮筋越界时滑块同样停在轨道两端
+        float ratio = maxX > 0 ? std::clamp(scrollOffset_.x / maxX, 0.0f, 1.0f) : 0.0f;
         hThumb_ = {vp.x + ratio * maxTravel, hTrack().y, thumbW, thickness};
     } else {
         hThumb_ = {};

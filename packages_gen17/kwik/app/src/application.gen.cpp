@@ -70,13 +70,16 @@ int Application::run() {
     //    KWIK_CRASH_TEST 环境变量说明）
     install_crash_reporter();
 
-    // ① 初始化全部运行时（渲染线程/JS/树/布局/Channel——见 KwikRuntime::init）
+    // ① 进程级服务先行：Scheduler 须在运行时 init 前绑定真实线程池/主线程
+    //    队列（init 内 Channel/协程路径可能调用 postMain/thread_pool；提前
+    //    就绪避免落入 getter 的惰性兜底队列）。OSK 注入已随会话中介批次改走
+    //    各树 kSvcEventRouter 槽，全局注入器退役。
+    Scheduler::init(threadPool_, mainThreadTaskQueue_);
+
+    // ② 初始化全部运行时（渲染线程/JS/树/布局/Channel——见 KwikRuntime::init）
     for (auto &rt : runtimes_) {
         if (!rt->init()) return -1;
     }
-    // ② 进程级服务：Scheduler（OSK 注入已随会话中介批次改走各树
-    //    kSvcEventRouter 槽——KwikRuntime::init 内接线，全局注入器退役）
-    Scheduler::init(threadPool_, mainThreadTaskQueue_);
 
     running_ = true;
 

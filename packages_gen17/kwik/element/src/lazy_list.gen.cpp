@@ -159,7 +159,24 @@ void LazyList::updateWindow() {
         return;
     }
 
-    const float scroll = vert ? scrollOffset_.y : scrollOffset_.x;
+    // 内容总尺寸估算（固定模式 O(1)，可变模式按实测/估计长度累加）——
+    // 必须先按夹紧后的偏移选窗口：此前 setPropertyTyped("scrollY","99999")
+    // 直接用未夹紧的 99999 调 findFirstVisible → start 落到末行，窗口只建
+    // 最后一行；随后 ⑧ 才把偏移夹回合法末端，导致滚动后整列空白（仅末行残留）。
+    auto totalExtent = [&]() -> float {
+        float total = 0.0f;
+        if (fixedMode()) {
+            total = static_cast<float>(count) * rowExtent();
+        } else {
+            for (int i = 0; i < count; ++i) total += extentAt(i);
+        }
+        if (count > 0) total += static_cast<float>(count - 1) * lp_.dividerHeight;
+        return total;
+    };
+    float preMaxScroll = std::max(0.0f, totalExtent() - avail);
+    float &curOffset = vert ? scrollOffset_.y : scrollOffset_.x;
+    curOffset = std::clamp(curOffset, 0.0f, preMaxScroll);
+    const float scroll = curOffset;
 
     // ── ① 窗口范围 [start, end) ──
     const int start = findFirstVisible();
@@ -230,10 +247,8 @@ void LazyList::updateWindow() {
         pos += ext + lp_.dividerHeight;
     }
 
-    // ── ⑦ 内容总尺寸（scroll clamp）──
-    float total = 0;
-    for (int i = 0; i < count; ++i) total += extentAt(i);
-    if (count > 0) total += (count - 1) * lp_.dividerHeight;
+    // ── ⑦ 内容总尺寸（scroll clamp；可变模式实测后重算）──
+    float total = totalExtent();
     if (vert)
         contentSize_ = Size{avail, headerHeight() + total + footerHeight()};
     else
@@ -241,8 +256,7 @@ void LazyList::updateWindow() {
 
     // ── ⑧ 约束滚动不过界 ──
     const float maxScroll = std::max(0.0f, total - avail);
-    (vert ? scrollOffset_.y : scrollOffset_.x) =
-        std::clamp((vert ? scrollOffset_.y : scrollOffset_.x), 0.0f, maxScroll);
+    curOffset = std::clamp(curOffset, 0.0f, maxScroll);
     if (!atScrollEnd()) reachEndArmed_ = true;    // 内容增长/回滚离开末尾 → 重新武装
 }
 

@@ -227,6 +227,37 @@ inline constexpr KeyMeta kPropKeys[] = {
     {"flexShrink",          PropUnit::Ratio,  PropFlags::Layout | PropFlags::Anim, false},       // 生成
     {"flexBasis",           PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false},       // 生成
 
+    // ── Grid 子项定位（int 不在成员生成类型表：手写 int ↔ double reader/writer；
+    //    Layout 标志：setProp/绑定改坐标须请求重排）──
+    {"gridRow",             PropUnit::None,   PropFlags::Layout, false,
+     [](const ViewProps &p) -> TypedProp {
+         return static_cast<double>(p.gridRow);
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         p.gridRow = static_cast<int>(std::get<double>(v));
+     }},
+    {"gridColumn",          PropUnit::None,   PropFlags::Layout, false,
+     [](const ViewProps &p) -> TypedProp {
+         return static_cast<double>(p.gridColumn);
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         p.gridColumn = static_cast<int>(std::get<double>(v));
+     }},
+    {"gridRowSpan",         PropUnit::None,   PropFlags::Layout, false,
+     [](const ViewProps &p) -> TypedProp {
+         return static_cast<double>(p.gridRowSpan);
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         p.gridRowSpan = std::max(1, static_cast<int>(std::get<double>(v)));
+     }},
+    {"gridColumnSpan",      PropUnit::None,   PropFlags::Layout, false,
+     [](const ViewProps &p) -> TypedProp {
+         return static_cast<double>(p.gridColumnSpan);
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         p.gridColumnSpan = std::max(1, static_cast<int>(std::get<double>(v)));
+     }},
+
     // ── 交互（binding_registry 隐式过渡读取；不参与布局/插值故无标志）──
     {"transitionDuration",  PropUnit::None,   PropFlags::None,   false},                        // 生成
 

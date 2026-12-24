@@ -161,7 +161,8 @@ static void promise_rejection_cb(JSContext *ctx, JSValueConst promise, JSValueCo
     if (str) JS_FreeCString(ctx, str);
 }
 
-QuickJSContext::QuickJSContext() : runtime(QuickJSRuntime::getInstance()), rootView(JS_NULL), needRender(false) {
+QuickJSContext::QuickJSContext()
+    : runtime(QuickJSRuntime::getInstance()), rootView(JS_NULL), needRender(false), expandedRoot(JS_NULL) {
     context = JS_NewContext(runtime->getPtr());
     JS_SetContextOpaque(context, this);
     setupModuleLoader();    //  注册模块加载器
@@ -191,8 +192,14 @@ QuickJSContext::~QuickJSContext() {
     }
 }
 QuickJSContext::QuickJSContext(QuickJSContext &&other) noexcept :
-    runtime(std::move(other.runtime)), context(other.context) {
+    runtime(std::move(other.runtime)), context(other.context), rootView(JS_NULL), expandedRoot(JS_NULL) {
     other.context = nullptr;
+}
+
+// 以 undefined 为 this 调用 JS 函数（实现放实现单元避免导出接口暴露
+// TU-local JS_MKVAL，见接口声明处注释）
+JSValue QuickJSContext::callFunction(JSValue func) const {
+    return JS_Call(context, func, JS_UNDEFINED, 0, nullptr);
 }
 QuickJSContext &QuickJSContext::operator=(QuickJSContext &&other) noexcept {
     if (this != &other) {

@@ -2384,6 +2384,7 @@ static void test_channel_e4_hygiene() {
     CHECK(str_prop("__re") == "got:x");                             // ⑤ resolve 路径
     std::string rj2 = str_prop("__rj2");
     CHECK(rj2.find("boom") != std::string::npos);                   // ⑤ reject 路径
+    CHECK(!JS_HasException(c));                                      // 无 handler reject 不遗留 pending 异常
     JS_FreeValue(c, global);
 
     // ② off：注销 main 后同 topic 再发，仅迭代期注册的 late 触发（次帧生效佐证）
@@ -2417,6 +2418,45 @@ static void test_channel_e4_hygiene() {
     Channel::shutdown(c);    // 释放 Channel 持有的 JSValue（须在 ctx 存活期内）
     teardown_callbacks();
 }
+
+#if __cplusplus >= 202002L
+static int g_channelAwaitFrames = 0;
+struct ChannelAwaitFrameGuard {
+    ChannelAwaitFrameGuard() { ++g_channelAwaitFrames; }
+    ~ChannelAwaitFrameGuard() { --g_channelAwaitFrames; }
+};
+
+// ── 行为锁: Channel::shutdown 取消挂起 timeout 协程 ──
+// co_await Channel::timeout 挂起后，shutdown 清 timers_ 若只丢回调不 resume，
+// 协程帧永久悬挂泄漏；修复后 shutdown 显式失败唤醒并正常析构帧、不记错误、
+// 不向旧 ctx 回写响应。
+static void test_channel_shutdown_cancels_timeout() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    g_channelAwaitFrames = 0;
+    Channel::handle("e4:await_timeout", [](const Channel::Data &d) -> Channel::CoroTask {
+        ChannelAwaitFrameGuard guard;
+        Channel::Data copy = d;
+        co_await Channel::timeout(60000);
+        co_return Channel::Data("late:" + std::string(copy.asString()));
+    });
+    CHECK(eval_module("channel_await_timeout.mjs",
+                      "import {channel} from 'kwikui';\n"
+                      "globalThis.__awaitOutcome = 'pending';\n"
+                      "channel.call('e4:await_timeout', 'x').then(\n"
+                      "  function(v) { globalThis.__awaitOutcome = 'resolved:' + v; },\n"
+                      "  function(e) { globalThis.__awaitOutcome = 'rejected:' + e; });\n"
+                      "export default null;\n"));
+    CHECK(g_channelAwaitFrames == 1);    // 已启动并挂起在 timeout
+    const int errBefore = Log::errorCount();
+    Channel::shutdown(c);
+    CHECK(g_channelAwaitFrames == 0);    // 显式取消 resume -> 协程帧析构
+    CHECK(Log::errorCount() == errBefore);    // 正常取消不记错误
+    g_ctx->processMicrotasks();
+    CHECK(!JS_HasException(c));          // 不遗留 pending 异常
+    teardown_callbacks();
+}
+#endif
 
 // ── 行为锁: LayerView 析构硬注销（LayerStack 不残留悬空层指针）──
 // ~LayerView 原仅 deactivate()（注销延迟到下一帧 draw 的空清单发布），析构后
@@ -4604,6 +4644,79 @@ static void test_props_diagnostics() {
     }
 }
 
+// ── 行为锁: Grid 属性解析（坐标 auto 哨兵 / span 夹紧 / 自动流 / 格内对齐）──
+static void test_grid_props_parse() {
+    JSContext *c = g_ctx->getPtr();
+    {    // 子项缺省：坐标 -1=auto，跨度默认 1
+        JSValue props = JS_NewObject(c);
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ViewProps vp = parseViewProps(ex);
+        CHECK(vp.gridRow == -1 && vp.gridColumn == -1);
+        CHECK(vp.gridRowSpan == 1 && vp.gridColumnSpan == 1);
+    }
+    {    // 显式 0 有效；负值按 auto；span 最小 1
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "gridRow", JS_NewFloat64(c, 0));
+        JS_SetPropertyStr(c, props, "gridColumn", JS_NewFloat64(c, 2));
+        JS_SetPropertyStr(c, props, "gridRowSpan", JS_NewFloat64(c, 0));
+        JS_SetPropertyStr(c, props, "gridColumnSpan", JS_NewFloat64(c, 4));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ViewProps vp = parseViewProps(ex);
+        CHECK(vp.gridRow == 0 && vp.gridColumn == 2);
+        CHECK(vp.gridRowSpan == 1 && vp.gridColumnSpan == 4);
+    }
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "gridRow", JS_NewFloat64(c, -3));
+        JS_SetPropertyStr(c, props, "gridColumn", JS_NewFloat64(c, -1));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ViewProps vp = parseViewProps(ex);
+        CHECK(vp.gridRow == -1 && vp.gridColumn == -1);
+    }
+    {    // 容器缺省：Grid 对齐默认 stretch，Flex 交叉轴仍默认 start
+        JSValue props = JS_NewObject(c);
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ContainerProps cp = parseContainerProps(ex);
+        CHECK(cp.gridCols == 1 && cp.gridRows == 1);
+        CHECK(cp.gridAutoFlow == GridAutoFlow::Row);
+        CHECK(cp.gridJustifyItems == CrossAlign::Stretch);
+        CHECK(cp.gridAlignItems == CrossAlign::Stretch);
+        CHECK(cp.crossAxisAlignment == CrossAlign::Start);
+    }
+    {    // gridAutoFlow / justifyItems / alignItems 解析；alignItems 同时写双字段
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "columns", JS_NewFloat64(c, 4));
+        JS_SetPropertyStr(c, props, "rows", JS_NewFloat64(c, 2));
+        JS_SetPropertyStr(c, props, "gridAutoFlow", JS_NewString(c, "row dense"));
+        JS_SetPropertyStr(c, props, "justifyItems", JS_NewString(c, "center"));
+        JS_SetPropertyStr(c, props, "alignItems", JS_NewString(c, "end"));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ContainerProps cp = parseContainerProps(ex);
+        CHECK(cp.gridCols == 4 && cp.gridRows == 2);
+        CHECK(cp.gridAutoFlow == GridAutoFlow::RowDense);
+        CHECK(cp.gridJustifyItems == CrossAlign::Center);
+        CHECK(cp.gridAlignItems == CrossAlign::End);
+        CHECK(cp.crossAxisAlignment == CrossAlign::End);
+    }
+    {    // column dense + flex-* 别名 + stretch
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "gridAutoFlow", JS_NewString(c, "column dense"));
+        JS_SetPropertyStr(c, props, "justifyItems", JS_NewString(c, "flex-end"));
+        JS_SetPropertyStr(c, props, "alignItems", JS_NewString(c, "stretch"));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ContainerProps cp = parseContainerProps(ex);
+        CHECK(cp.gridAutoFlow == GridAutoFlow::ColumnDense);
+        CHECK(cp.gridJustifyItems == CrossAlign::End);
+        CHECK(cp.gridAlignItems == CrossAlign::Stretch);
+    }
+}
+
 int main() {
     g_ctx = std::make_unique<QuickJSContext>();
     // kwikui 模块注册通常由 KwikRuntime::init 完成；headless 夹具自行注册
@@ -4614,6 +4727,7 @@ int main() {
     test_slider_reflect_parse();         // 反射桥首批试点（Slider parse 等价/元数据/复用）
     test_js_exception_report();          // 异常诊断统一取 .stack（文件名可定位）
     test_props_diagnostics();            // 未知属性拼写建议 / 未知枚举告警 / 别名零误报
+    test_grid_props_parse();             // Grid 坐标 auto 哨兵 / 自动流 / 格内对齐解析
     test_dump_tree_observability();      // dumpTree 观测出口（F16 地基；须在 storm 前保纯净 VM）
     test_state_update_enumerates_string_keys();
     test_state_nested_proxy_cache_release();
@@ -4661,6 +4775,9 @@ int main() {
     test_graphics_batch_primitives();    // Graphics 批量折线/三角形单命令输出
     test_microtask_budget();
     test_channel_e4_hygiene();           // Channel 单例持 JSValue，shutdown 已清
+#if __cplusplus >= 202002L
+    test_channel_shutdown_cancels_timeout();    // shutdown 显式取消挂起 timeout 协程
+#endif
     test_layer_view_dtor_unregisters();
     test_view_dtor_stops_animations();
     test_component_state_machine_guards();

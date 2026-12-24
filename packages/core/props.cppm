@@ -32,6 +32,8 @@ export enum class FlexWrap { NoWrap, Wrap };    // JS: "nowrap" | "wrap"（v1 �
 export enum class LayoutAlign { Start, Center, End, SpaceBetween, SpaceAround, SpaceEvenly };
 export enum class CrossAlign { Start, Center, End, Stretch };
 export enum class ScrollDirection { Vertical, Horizontal, Both };
+/** @brief Grid 自动排布方向 — JS: "row" | "column" | "row dense" | "column dense" */
+export enum class GridAutoFlow { Row, Column, RowDense, ColumnDense };
 export enum class Align {
     Default,
     TopLeft,
@@ -124,7 +126,7 @@ export struct ViewProps {
     float flexGrow = 0.0f;
     float flexShrink = 0.0f;    // 0 = 不收缩（默认与旧行为一致）
     float flexBasis = -1.0f;
-    int gridRow = 0, gridColumn = 0;
+    int gridRow = -1, gridColumn = -1;    // -1=auto（未写坐标）；>=0 显式从 0 起（越界由布局夹紧）
     int gridRowSpan = 1, gridColumnSpan = 1;
     bool absolute = false;
     float absTop = -1, absLeft = -1, absRight = -1, absBottom = -1;
@@ -196,6 +198,11 @@ export struct ContainerProps {
     float gap = 0.0f;
     int gridCols = 1, gridRows = 1;
     float columnGap = 0.0f, rowGap = 0.0f;
+    // Grid 自动排布与格内对齐（默认 stretch 保持自动填满旧行为；与 Flex alignItems 同名
+    // 但默认值不同——解析器对 alignItems 只 getEnum 一次并同时写入两处）
+    GridAutoFlow gridAutoFlow = GridAutoFlow::Row;
+    CrossAlign gridJustifyItems = CrossAlign::Stretch;    // JS justifyItems：格内水平对齐
+    CrossAlign gridAlignItems = CrossAlign::Stretch;      // JS alignItems：格内垂直对齐
     ScrollDirection scrollDir = ScrollDirection::Vertical;
 
     // ── 列表专属 ──

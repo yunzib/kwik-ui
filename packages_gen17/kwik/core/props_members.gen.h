@@ -48,12 +48,12 @@ template <> struct PropsMembers<ColorScheme> {
 };
 
 template <> struct PropsMembers<ContainerProps> {
-    static constexpr std::size_t count = 12;
+    static constexpr std::size_t count = 15;
     template <typename F> static void each(F &&f, ContainerProps &p) {
-        f("flexDirection", p.flexDirection), f("flexWrap", p.flexWrap), f("mainAxisAlignment", p.mainAxisAlignment), f("crossAxisAlignment", p.crossAxisAlignment), f("gap", p.gap), f("gridCols", p.gridCols), f("gridRows", p.gridRows), f("columnGap", p.columnGap), f("rowGap", p.rowGap), f("scrollDir", p.scrollDir), f("dividerColor", p.dividerColor), f("dividerHeight", p.dividerHeight);
+        f("flexDirection", p.flexDirection), f("flexWrap", p.flexWrap), f("mainAxisAlignment", p.mainAxisAlignment), f("crossAxisAlignment", p.crossAxisAlignment), f("gap", p.gap), f("gridCols", p.gridCols), f("gridRows", p.gridRows), f("columnGap", p.columnGap), f("rowGap", p.rowGap), f("gridAutoFlow", p.gridAutoFlow), f("gridJustifyItems", p.gridJustifyItems), f("gridAlignItems", p.gridAlignItems), f("scrollDir", p.scrollDir), f("dividerColor", p.dividerColor), f("dividerHeight", p.dividerHeight);
     }
     template <typename F> static void each2(F &&f, const ContainerProps &a, const ContainerProps &b) {
-        f("flexDirection", a.flexDirection, b.flexDirection), f("flexWrap", a.flexWrap, b.flexWrap), f("mainAxisAlignment", a.mainAxisAlignment, b.mainAxisAlignment), f("crossAxisAlignment", a.crossAxisAlignment, b.crossAxisAlignment), f("gap", a.gap, b.gap), f("gridCols", a.gridCols, b.gridCols), f("gridRows", a.gridRows, b.gridRows), f("columnGap", a.columnGap, b.columnGap), f("rowGap", a.rowGap, b.rowGap), f("scrollDir", a.scrollDir, b.scrollDir), f("dividerColor", a.dividerColor, b.dividerColor), f("dividerHeight", a.dividerHeight, b.dividerHeight);
+        f("flexDirection", a.flexDirection, b.flexDirection), f("flexWrap", a.flexWrap, b.flexWrap), f("mainAxisAlignment", a.mainAxisAlignment, b.mainAxisAlignment), f("crossAxisAlignment", a.crossAxisAlignment, b.crossAxisAlignment), f("gap", a.gap, b.gap), f("gridCols", a.gridCols, b.gridCols), f("gridRows", a.gridRows, b.gridRows), f("columnGap", a.columnGap, b.columnGap), f("rowGap", a.rowGap, b.rowGap), f("gridAutoFlow", a.gridAutoFlow, b.gridAutoFlow), f("gridJustifyItems", a.gridJustifyItems, b.gridJustifyItems), f("gridAlignItems", a.gridAlignItems, b.gridAlignItems), f("scrollDir", a.scrollDir, b.scrollDir), f("dividerColor", a.dividerColor, b.dividerColor), f("dividerHeight", a.dividerHeight, b.dividerHeight);
     }
 };
 

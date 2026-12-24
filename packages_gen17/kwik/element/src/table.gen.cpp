@@ -193,7 +193,8 @@ void Table::onDraw(Graphics &graphics) {
         float contentTotal = rowCount() * tp_.rowHeight;
         float thumbH = std::max(kBarMinLen, bodyHeight() * bodyHeight() / contentTotal);
         float maxTravel = std::max(0.0f, bodyHeight() - thumbH);
-        float ratio = scrollY_ / maxScrollY();
+        // 拖拽橡皮筋期 scrollY_ 可越界，比例夹回 [0,1] 防滑块探出表格底/顶
+        float ratio = std::clamp(scrollY_ / maxScrollY(), 0.0f, 1.0f);
         float trackX = x0 + availableW - kBarThickness;
         vThumb_ = Rect{trackX, bodyTop() + ratio * maxTravel, kBarThickness, thumbH};
         // 滚动条拖拽为特殊子区域 pressed 态：拖拽中滑块压暗（不走组件级单态）

@@ -32,6 +32,15 @@
 // ────────────────────────────────────────────────────────────────
 
 #if __cplusplus >= 202002L
+/** @brief Channel 关闭/重载取消挂起 timeout 协程时的正常收场异常
+ *
+ * CoroTask::promise_type 捕获此异常后不再回写响应（旧 ctx 已进入关闭流程），
+ * 让协程帧经 final_suspend 正常析构，避免残留协程帧泄漏。
+ */
+struct ChannelShutdownCancelled final : std::runtime_error {
+    ChannelShutdownCancelled() : std::runtime_error("Channel shutdown while awaiting timeout") {}
+};
+
 /** @brief 超时 awaitable */
 struct TimeoutAwaitable {
     std::uint32_t ms_;
@@ -40,10 +49,15 @@ struct TimeoutAwaitable {
 
     bool await_ready() const noexcept { return ms_ == 0; }
 
-    /** @brief 挂起协程并注册定时器（实现在 channel.cpp） */
+    /** @brief 挂起协程并注册可取消定时器（实现在 channel.cpp） */
     void await_suspend(std::coroutine_handle<> h) noexcept;
 
-    void await_resume() const noexcept {}
+    /** @brief 正常唤醒直接返回；Channel::shutdown 强制取消时抛出关闭异常 */
+    void await_resume();
+
+private:
+    // 与 Channel 取消登记共享的协程状态（类型细节留在 channel.cpp，避免导出实现）
+    std::shared_ptr<void> state_;
 };
 #endif    // __cplusplus >= 202002L（awaitable 糖）
 
@@ -98,6 +112,7 @@ public:
         struct promise_type {
             Data result_;
             Responder respond_;
+            bool cancelled_ = false;    // Channel::shutdown 取消：跳过 respond 直接析构
 
             CoroTask get_return_object() { return CoroTask(std::coroutine_handle<promise_type>::from_promise(*this)); }
             std::suspend_never initial_suspend() noexcept { return {}; }
@@ -106,7 +121,7 @@ public:
                 bool await_ready() noexcept { return false; }
                 void await_suspend(std::coroutine_handle<promise_type> h) noexcept {
                     auto &p = h.promise();
-                    if (p.respond_) p.respond_(std::move(p.result_));
+                    if (!p.cancelled_ && p.respond_) p.respond_(std::move(p.result_));
                     h.destroy();    // ← 协程帧自销毁（fire-and-forget）
                 }
                 void await_resume() noexcept {}
@@ -115,10 +130,12 @@ public:
             FinalAwaiter final_suspend() noexcept { return {}; }
             void return_value(Data v) { result_ = std::move(v); }
             // 协程体内异常统一收场（错误日志），不再终止进程；
-            // 异常吞掉后协程正常完结，等待方视作完成
+            // ChannelShutdownCancelled 是 shutdown 的正常取消，不记错误、不回写响应。
             void unhandled_exception() {
                 try {
                     throw;
+                } catch (const ChannelShutdownCancelled &) {
+                    cancelled_ = true;
                 } catch (const std::exception &e) {
                     Log::error("channel 协程异常收场: {}", e.what());
                 } catch (...) {
@@ -258,11 +275,21 @@ public:
     static void jsOff(JSContext *ctx, const char *topic, JSValue handler);
 
 private:
+#if __cplusplus >= 202002L
+    friend struct TimeoutAwaitable;
+#endif
     Channel() = default;
     ~Channel();
     Channel(const Channel &) = delete;
     Channel &operator=(const Channel &) = delete;
     static Channel &inst();
+
+#if __cplusplus >= 202002L
+    /// @brief 登记等待中的 timeout 协程状态（弱引用，正常超时后自动过期）
+    void registerTimeoutAwaiter(const std::shared_ptr<void> &state);
+    std::mutex timeoutAwaiterMutex_;
+    std::vector<std::weak_ptr<void>> timeoutAwaiters_;
+#endif
 
     struct DispatchValue {
         std::variant<std::monostate, bool, std::int64_t, double, std::string> data;

@@ -48,11 +48,15 @@ inline constexpr KW17Reader kW17GenReaders[] = {
     [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexGrow)}; },  /* 27 flexGrow */
     [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexShrink)}; },  /* 28 flexShrink */
     [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexBasis)}; },  /* 29 flexBasis */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.transitionDuration)}; },  /* 30 transitionDuration */
-    nullptr,  /* 31 align（手写行） */
-    nullptr,  /* 32 borderStyle（手写行） */
-    nullptr,  /* 33 gradient（手写行） */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{p.disabled}; },  /* 34 disabled */
+    nullptr,  /* 30 gridRow（手写行） */
+    nullptr,  /* 31 gridColumn（手写行） */
+    nullptr,  /* 32 gridRowSpan（手写行） */
+    nullptr,  /* 33 gridColumnSpan（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.transitionDuration)}; },  /* 34 transitionDuration */
+    nullptr,  /* 35 align（手写行） */
+    nullptr,  /* 36 borderStyle（手写行） */
+    nullptr,  /* 37 gradient（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{p.disabled}; },  /* 38 disabled */
 };
 
 inline constexpr KW17Writer kW17GenWriters[] = {
@@ -86,6 +90,10 @@ inline constexpr KW17Writer kW17GenWriters[] = {
     [](ViewProps &p, const TypedProp &v) { p.flexGrow = static_cast<float>(std::get<double>(v)); },
     [](ViewProps &p, const TypedProp &v) { p.flexShrink = static_cast<float>(std::get<double>(v)); },
     [](ViewProps &p, const TypedProp &v) { p.flexBasis = static_cast<float>(std::get<double>(v)); },
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
     [](ViewProps &p, const TypedProp &v) { p.transitionDuration = static_cast<float>(std::get<double>(v)); },
     nullptr,
     nullptr,

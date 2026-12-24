@@ -35,5 +35,6 @@ public:
 
 private:
     ContainerProps container_;
+    bool heightContentSized_ = false;    ///< 上次测量是否按内容高（无显式高度且父无界）；onLayout 据此保留自动行高
 };
 #endif // KWIK_ELEMENT_LAYOUT_GRID_LAYOUT_H
