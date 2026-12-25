@@ -81,8 +81,12 @@ LazyList({
   其绘制/命中由 LazyList 自身在 clip+translate 内执行，杜绝未裁剪鬼影行。
 - `itemBuilder` 在布局期经解析器（`ElementParser::parseNode`）建 C++ View，
   错过树级 `markAllDirty` → 行重绘前对内容子树 `markAllDirty` 保证子节点恒绘制。
-- items/itemBuilder 变更走 reconcile 全量重出窗（`applyLazyListProps` 清窗 +
-  `setDataSource` 重建）；children 替换豁免（虚拟行不可被 JS children 覆盖）。
+- items/itemBuilder 变更走 reconcile 全量重出窗（`itemBuilder` 函数身份变化也会重建
+  数据源与窗口；`applyLazyListProps` 清窗 + `setDataSource` 重建）；移除 `items` / `source`、
+  命名源失配或非数组 items 时清空旧源并先按旧源解绑在窗行；children 替换豁免
+  （虚拟行不可被 JS children 覆盖，非数组/缺失 children 不误清行窗口）。
+- header/footer 独立于 children，纳入解绑、挂载/卸载通知、主题解析、整树标脏/
+  重排清理与树服务通知；reconcile 移除或替换时旧子树先解绑再销毁。
 - 数据源经 `LazyListSource` 抽象接口隔离 JS 引擎；工厂由 `kwik.bridge.bindings`
   在 `register_kwikui_module` 显式注册（非静态初始化——曾因无引用对象文件被链接器丢弃）。
 - 定位边界：虚拟行槽位由数据源与窗口算法驱动，**仅支持流内**（item 根节点的

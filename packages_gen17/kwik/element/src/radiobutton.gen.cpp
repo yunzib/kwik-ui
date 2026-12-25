@@ -109,8 +109,7 @@ bool RadioButton::keyboardActivate() { return select(); }
 // 外层 save/restore 保证变换/透明度不影响兄弟控件。
 // ============================================================================
 void RadioButton::onDraw(Graphics &graphics) {
-    graphics.save();
-    if (props.opacity < 1.0f) { graphics.setOpacity(props.opacity); }
+    graphics.save();    // transform/opacity 由 View::encodeList 统一应用
 
     // 基类背景 + 统一交互态（显式 hover/pressed 背景覆盖 + 默认态层）
     Color baseBg = interactionBackground(props.background);

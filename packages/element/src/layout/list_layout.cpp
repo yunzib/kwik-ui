@@ -196,8 +196,7 @@ void ListLayout::onLayout() {
 void ListLayout::onDraw(Graphics &g) {
     if (!props.visible) return;
 
-    g.save();
-    if (props.opacity < 1.0f) g.setOpacity(props.opacity);
+    g.save();    // transform/opacity 由 View::encodeList 统一应用
 
     bool vert = (container_.scrollDir == ScrollDirection::Vertical);
     const Constraints &lc = lastLayoutConstraints();

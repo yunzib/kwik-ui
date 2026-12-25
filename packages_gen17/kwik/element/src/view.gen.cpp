@@ -485,21 +485,8 @@ void View::drawBackdropStage(Graphics &graphics) {
 // onDraw 末尾的 restore 清算，见 onDraw）。
 // ============================================================================
 void View::drawSelfContent(Graphics &graphics) {
-    if (props.transform.has_value()) {
-        auto &t = *props.transform;
-        graphics.translate(t.translateX, t.translateY);
-        if (t.rotate != 0.0f || t.scale != 1.0f) {
-            // 绕中心旋转 + 缩放
-            float cx = frame.x + frame.width * 0.5f;
-            float cy = frame.y + frame.height * 0.5f;
-            graphics.translate(cx, cy);
-            graphics.rotate(t.rotate);
-            graphics.scale(t.scale, t.scale);
-            graphics.translate(-cx, -cy);
-        }
-    }
-
-    if (props.opacity < 1.0f) { graphics.setOpacity(props.opacity); }
+    // transform / opacity 由 encodeList 统一作用于整个 onDraw 域（含自绘内容），
+    // 此处不再重复应用，避免双倍变换/覆盖透明度
     Rect drawRect = frame;
 
     drawBackdropStage(graphics);    // 液态玻璃：就地捕获下层（置于 transform 之后，matrix 含自身变换）
@@ -612,7 +599,23 @@ void View::encodeList(Graphics &graphics) {
 
     graphics.save();                  // 三明治：快照调用方状态
     graphics.pushSink(&list);
-    if (!isEnabled()) graphics.setOpacity(0.45f * props.opacity);    // disabled 统一置灰
+    // 通用 transform / opacity 统一包裹整个 onDraw 域（含自绘组件文字/内容、
+    // 子级与统一焦点环）：此前仅 drawSelfContent 应用，组件覆盖 onDraw 后
+    // 在 View::onDraw 之外自绘的文本/子区域不跟随透明度和变换。
+    if (props.transform.has_value()) {
+        auto &t = *props.transform;
+        graphics.translate(t.translateX, t.translateY);
+        if (t.rotate != 0.0f || t.scale != 1.0f) {
+            float cx = frame.x + frame.width * 0.5f;
+            float cy = frame.y + frame.height * 0.5f;
+            graphics.translate(cx, cy);
+            graphics.rotate(t.rotate);
+            graphics.scale(t.scale, t.scale);
+            graphics.translate(-cx, -cy);
+        }
+    }
+    float effectiveOpacity = props.opacity * (isEnabled() ? 1.0f : 0.45f);
+    if (effectiveOpacity < 1.0f) graphics.setOpacity(effectiveOpacity);    // disabled 统一置灰 + 自身透明度
     // 按压/激活缩放（Button pressedScale）：绕布局中心，覆盖自身绘制与
     // 统一焦点环——两者同一变换才会同步内缩；命中仍用原 frame
     float actScale = activeScale();
@@ -836,6 +839,10 @@ void View::markAllDirty() {
         if (!c) { continue; }
         c->markAllDirty();
     }
+    // 独立 header/footer 子树不在 children 中，整树标脏同样覆盖
+    forEachDetachedChild([](View *d) {
+        if (d) d->markAllDirty();
+    });
     // 向上冒泡
     View *p = parent_;
     while (p && !p->subtreeDirty_) {
@@ -859,6 +866,10 @@ void View::markAllMeasureDirty() {
         if (!c) { continue; }    // 同 markAllDirty：reconcile 移出窗特殊跳过
         c->markAllMeasureDirty();
     }
+    // 独立 header/footer 子树同样需要重新测量
+    forEachDetachedChild([](View *d) {
+        if (d) d->markAllMeasureDirty();
+    });
 }
 
 
@@ -1047,7 +1058,13 @@ bool View::setPropertyTyped(const char *name, const TypedProp &value) {
 	}
 
 	if (!writeProperty(prop, v)) return false;
-	markDirty();
+	// transform/opacity/disabled 属继承绘制状态：子级命令矩阵/透明度烘焙后
+	// 缓存，父级变更须整棵子树重编（含从非默认值恢复默认的路径）
+	const bool drawStateProp = strcmp(name, "opacity") == 0 || strcmp(name, "transform") == 0 || strcmp(name, "scale") == 0
+	                           || strcmp(name, "translateX") == 0 || strcmp(name, "translateY") == 0
+	                           || strcmp(name, "rotate") == 0 || strcmp(name, "disabled") == 0;
+	if (drawStateProp) markAllDirty();
+	else markDirty();
 	if (getPropMeta(prop).flags & PropFlags::Layout) { requestLayout(); }
 	return true;
 }
@@ -1261,7 +1278,13 @@ void View::applyAnimationFrame(PropId prop, const TypedProp &value) {
         return;
     }
     if (!writePropChecked(props, meta, value)) return;
-    markDirty();    // ← 替换 inline 的三行
+    // 继承绘制状态动画（opacity/transform 分量/disabled）逐帧须让子级
+    // 清退已烘焙的旧矩阵/透明度缓存
+    const std::string_view pname = meta.name;
+    const bool drawStateProp = pname == "opacity" || pname == "transform" || pname == "scale" || pname == "translateX"
+                               || pname == "translateY" || pname == "rotate" || pname == "disabled";
+    if (drawStateProp) markAllDirty();
+    else markDirty();
     if (meta.flags & PropFlags::Layout) { requestLayout(); }
 }
 

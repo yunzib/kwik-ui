@@ -24,7 +24,7 @@ export const meta = {
         { title: { zh: '数据', en: 'Data' }, rows: [
             ['columns', 'Column[]', '[]', { zh: '列定义：title / key / width / flex / align', en: 'Column definitions' }],
             ['data', 'object[]', '[]', { zh: '数据行数组（仅可视行触发取值）', en: 'Row objects (window-read)' }],
-            ['onRowClick', '(e) => {}', '-', { zh: '行点击 e={index,row}，随滚动偏移补偿', en: 'Row tap e={index,row}' }],
+            ['onRowClick', '(e) => {}', '-', { zh: '行点击 e={index,row}，随滚动偏移补偿（含外层滚动容器）', en: 'Row tap e={index,row}, scroll-compensated' }],
         ] },
         { title: { zh: '外观', en: 'Appearance' }, rows: [
             ['headerColor / headerTextColor', '#rrggbb | @token', 'transparent→surfaceVariant / onSurface', { zh: '表头背景 / 文字', en: 'Header background / text' }],

@@ -124,8 +124,10 @@ Size Expansion::onMeasure(Constraints constraints) {
     // 关键背景——body 全收起时 flex 引擎跳过不可见子级 → 交叉轴无可测 →
     // 宽 0 → 父级 iterateChildren 以 frame.isEmpty() 跳整子树（hitTest 同
     // 样 contains 失败）= 折叠卡"消失 + 点不着"的共同根因（实机三症状钉）。
-    // INF 约束（行内自适应）不吃约束、保持内容自适应。
-    if (s.width < constraints.maxWidth && constraints.maxWidth < Constraints::INF) {
+    // INF 约束（行内自适应）不吃约束、保持内容自适应；显式 width/widthPct
+    // 已由 FlexLayout 解析，不得再被 maxWidth 覆写（显式宽度忽略缺陷）。
+    const bool hasExplicitW = props.width.has_value() || props.widthPct.has_value();
+    if (!hasExplicitW && s.width < constraints.maxWidth && constraints.maxWidth < Constraints::INF) {
         s.width = constraints.maxWidth;
     }
     return s;
@@ -142,9 +144,12 @@ void Expansion::onLayout() {
 }
 
 void Expansion::onDraw(Graphics &graphics) {
-    // band 底色垫底（在全部子级之下；body 位于 padding 区之下与带不重叠，
-    // 头行内容画在带上）——悬停态取 hoverBackground（透明=关闭高亮，画不了）；
-    // 按下态在 hoverBackground 上再压暗（同样受透明=关 opt-in 约束）；透明时跳过
+    // 绘制顺序：自身背景/边框（drawSelfContent）→ 头行带底色 → 子级。
+    // 此前带底色先画再调 FlexLayout::onDraw，卡自身 background 会整块覆盖
+    // 头行带（头行背景被自身背景覆盖缺陷）；改为在同一装饰域内先装饰后带再子级。
+    graphics.save();
+    drawSelfContent(graphics);
+    // 悬停态取 hoverBackground（透明=关闭高亮）；按下态再压暗；透明时跳过
     const bool hoverLit = hoveredHeader_ && ep_.hoverBackground.a > 0;
     const bool pressedLit = pressedHeader_ && ep_.hoverBackground.a > 0;
     if (ep_.headerBackground.a > 0 || hoverLit || pressedLit) {
@@ -155,7 +160,8 @@ void Expansion::onDraw(Graphics &graphics) {
             band = ep_.hoverBackground;
         graphics.drawRect({frame.x, frame.y, frame.width, ep_.headerHeight}, band);
     }
-    FlexLayout::onDraw(graphics);    // 框底色 + 全部子级常规绘制（头行/body 同路径）
+    iterateChildren(graphics);    // 头行/body 子级常规绘制（同 View::onDraw）
+    graphics.restore();
 }
 
 bool Expansion::onEvent(const DispatchEvent &event) {

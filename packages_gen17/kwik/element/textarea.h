@@ -178,6 +178,8 @@ private:
      * 文末光标（pos == text 尾字节 == 末行 clusterEnd）匹配末行。
      * @return 行索引，无匹配（未排版）返回 -1 */
     int lineForByte(std::size_t pos) const;
+    /// @brief 确保整段排版缓存与当前文本/内容宽度一致（Home/End 等键盘路径懒排版）
+    void ensureTextLayout() const;
 
     // ── 点击定位光标 ──
     /** Tap 坐标 → 光标字节位（与 onDraw 同口径排版；空文本恒 0） */

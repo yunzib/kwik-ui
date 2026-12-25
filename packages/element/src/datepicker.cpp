@@ -616,7 +616,9 @@ private:
     }
 
     // ── 命中计算 ──
-    /** @brief 命中日历格，返回真实 年/月/日；未命中 false。坐标相对浮层顶 */
+    /** @brief 命中日历格，返回真实 年/月/日；未命中 false。坐标相对浮层顶
+     *  前导/尾随补格同样可点选（解析为上月/下月真实日期），避免误落入
+     *  “点空白取消”分支关闭面板。 */
     bool hitCalendarCell(float lx, float ly, int &hy, int &hm, int &hd) {
         const auto &dp = owner_.pickerProps();
         auto cg = calendarGeom();    // 与绘制共源（datetime 垂直居中不再错位）
@@ -628,10 +630,24 @@ private:
         int vy = owner_.viewYear(), vm = owner_.viewMonth();
         int firstWd = weekdayOf(vy, vm, 1);
         int days = daysInMonth(vy, vm);
-        if (slot < firstWd || slot >= firstWd + days) return false;    // 非当月格不命中
-        hy = vy;
-        hm = vm;
-        hd = slot - firstWd + 1;
+        if (slot < firstWd) {
+            // 上月尾补格
+            hy = vy;
+            hm = vm - 1;
+            if (hm < 1) { hm = 12; --hy; }
+            hd = daysInMonth(hy, hm) - (firstWd - 1 - slot);
+        } else if (slot >= firstWd + days) {
+            // 下月首补格
+            int offset = slot - (firstWd + days);
+            hy = vy;
+            hm = vm + 1;
+            if (hm > 12) { hm = 1; ++hy; }
+            hd = offset + 1;
+        } else {
+            hy = vy;
+            hm = vm;
+            hd = slot - firstWd + 1;
+        }
         return true;
     }
 
@@ -774,7 +790,14 @@ Rect DateTimePicker::panelRect() const {
         float aboveY = y - frame.height - ph;
         y = (aboveY >= vp.y) ? aboveY : std::max(vp.y, vp.y + vp.height - ph);
     }
-    return {x, y, panelWidth(), ph};
+    // 视口横向 clamp：面板超出右缘时左移贴右，左侧越界时贴左（面板比视口
+    // 更宽时至少左对齐，避免面板内容越出窗口不可操作）
+    const float pw = panelWidth();
+    if (vp.width > 0) {
+        if (x + pw > vp.x + vp.width) x = vp.x + vp.width - pw;
+        if (x < vp.x) x = vp.x;
+    }
+    return {x, y, pw, ph};
 }
 
 Size DateTimePicker::onMeasure(Constraints constraints) {
@@ -892,6 +915,18 @@ void DateTimePicker::pickTime(int hour, int minute) {
     markDirty();
 }
 
+// syncOpenPanelFromSelection — 展开态面板同步（值/模式运行期变化共用）
+void DateTimePicker::syncOpenPanelFromSelection() {
+    if (!open_ || !panelLayer_) return;
+    pendingY_ = selYear_;
+    pendingM_ = selMonth_;
+    pendingD_ = selDay_;
+    pendingH_ = selHour_;
+    pendingMi_ = selMinute_;
+    pendingHas_ = hasValue_;
+    static_cast<CalendarView *>(panelLayer_)->resyncPending();
+}
+
 // applyDateTimePickerProps — reconcile 原地覆盖专有属性（声明在 datepicker.cppm）
 void DateTimePicker::applyDateTimePickerProps(const DateTimePickerProps &dp) {
     // value 门控（同 Slider/Dropdown 的受控回写门）：解析值与上轮解析值相同
@@ -901,22 +936,14 @@ void DateTimePicker::applyDateTimePickerProps(const DateTimePickerProps &dp) {
     bool valueFresh = (dp.value != lastParsedValue_);
     lastParsedValue_ = dp.value;
     std::string runtimeValue = dp_.value;
+    bool modeFresh = (dp.mode != dp_.mode);
     dp_ = dp;
-    if (valueFresh) {
+    if (!valueFresh) dp_.value = runtimeValue;
+    if (valueFresh || modeFresh) {
         parseValue();
-        // 展开态声明式换值：pending ← 新解析值 + 滚轮偏移/面板 frame 重同步
-        // （open() 只在展开瞬间初始化一次，不同步则确认键提交的仍是旧暂选）
-        if (open_ && panelLayer_) {
-            pendingY_ = selYear_;
-            pendingM_ = selMonth_;
-            pendingD_ = selDay_;
-            pendingH_ = selHour_;
-            pendingMi_ = selMinute_;
-            pendingHas_ = hasValue_;
-            static_cast<CalendarView *>(panelLayer_)->resyncPending();
-        }
-    } else {
-        dp_.value = runtimeValue;
+        // 展开态值或 mode 变化：pending ← 新解析值 + 面板 frame/滚轮同步
+        //（open() 只在展开瞬间初始化一次，不同步则确认键提交旧暂选或面板尺寸滞留）
+        syncOpenPanelFromSelection();
     }
     markAllDirty();
     markAllMeasureDirty();
@@ -1080,17 +1107,20 @@ bool DateTimePicker::setPropertyTyped(const char *name, const TypedProp &value) 
 		if (auto *s = std::get_if<std::string>(&value)) {
 			dp_.value = *s;
 			parseValue();
+			syncOpenPanelFromSelection();
 			markDirty();
 			return true;
 		}
 		return false;
 	}
-	// mode：自旧字符串版平移（typed 原缺失）
+	// mode：自旧字符串版平移（typed 原缺失）；运行期切换同步选中解析与展开面板
 	if (strcmp(name, "mode") == 0) {
 		if (auto *s = std::get_if<std::string>(&value)) {
 			dp_.mode = *s;
 			parseValue();
+			syncOpenPanelFromSelection();
 			markDirty();
+			requestLayout();
 			return true;
 		}
 		return false;

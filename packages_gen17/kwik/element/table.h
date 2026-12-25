@@ -3,6 +3,7 @@
 
 #include "kwik/element/view.h"
 #include "kwik/core/props.h"
+#include "kwik/core/props_compare.h"
 #include "kwik/core/types.h"
 #include "kwik/core/constraints.h"
 #include "kwik/render/graphics.h"
@@ -53,14 +54,19 @@ public:
 	 * @param vp 通用视图属性
 	 * @param tp 表格专有属性
 	 */
-	explicit Table(ViewProps vp, TableProps tp) : View(std::move(vp)), tp_(std::move(tp)) {}
+	explicit Table(ViewProps vp, TableProps tp) : View(std::move(vp)), tp_(tp), lastParsedProps_(std::move(tp)) {}
 
 	~Table() override = default;    // 数据源随 unique_ptr 自动释放, 无手工 JS 清理
 
 	/** @brief reconcile 属性覆盖（columns 等整体重解析，渲染期活读取）；
 	 *  行高/数据变化后滚动偏移重夹紧 */
 	void applyTableProps(TableProps tp) {
-		tp_ = std::move(tp);
+		// reconcile 全等门：解析 props 与上轮声明值逐成员相等 → 零标脏/零重排
+		//（tp_ 可能含 resolveThemeDefaults 回填色，比较基准另存 lastParsedProps_）
+		bool sameParsed = structPropsEqual(tp, lastParsedProps_);
+		lastParsedProps_ = tp;
+		tp_ = std::move(tp);    // 保留重置语义供随后 resolveThemeDefaults 重填主题色
+		if (sameParsed) return;
 		clampScrollY();
 		markDirty();
 		requestLayout();    // 行高/表头/列宽影响测量 → P1b 后须显式请求重测量
@@ -135,6 +141,7 @@ protected:
 
 private:
 	TableProps tp_;
+	TableProps lastParsedProps_;    ///< 上轮 reconcile 解析的原始 props（全等门基准）
 
 	// ─── 数据源 (引擎中立, 可为空) ────────────────────
 	std::shared_ptr<const TableDataSource> data_;

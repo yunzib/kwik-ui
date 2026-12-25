@@ -436,6 +436,7 @@ bool KwikRuntime::init() {
     tree_->setTreeService(View::kSvcSelection, selectionSvc_.get());
     tree_->setTreeService(View::kSvcInputSession, &inputSession_);
     tree_->setTreeService(View::kSvcEventRouter, &eventRouter_);
+    tree_->notifyTreeServicesReady();    // 初始 active 图层等服务依赖组件补注册
 
     // px = 逻辑像素：布局空间与文字密度统一跟随 S 因子
     TextRenderPipeline::instance().setDpiScale(renderScale());
@@ -700,6 +701,7 @@ void KwikRuntime::rebuildTree() {
     if (tree_) tree_->setTreeService(View::kSvcSelection, selectionSvc_.get());
     if (tree_) tree_->setTreeService(View::kSvcInputSession, &inputSession_);
     if (tree_) tree_->setTreeService(View::kSvcEventRouter, &eventRouter_);
+    if (tree_) tree_->notifyTreeServicesReady();    // reconnect 后补激活初始 active 图层
     // 焦点/指针跨展开保留：State 驱动的 reconcile 复用聚焦节点（原位更新），
     // reset 后按活性恢复——打字触发的连续重渲染不再丢焦点（键入即断）。
     // 走软复位：拖拽中的指针按压/pan 状态必须跨帧存活，整表 reset 会让
@@ -758,6 +760,7 @@ void KwikRuntime::buildErrorPageTree(const std::string &title, const std::string
     tree_->setTreeService(View::kSvcSelection, selectionSvc_.get());
     tree_->setTreeService(View::kSvcInputSession, &inputSession_);
     tree_->setTreeService(View::kSvcEventRouter, &eventRouter_);
+    tree_->notifyTreeServicesReady();
     eventRouter_.setRootTarget(&layers_);
     eventRouter_.reset();
     eventRouter_.setContentTransform(renderScale(), 0.0f, 0.0f);
@@ -1047,6 +1050,7 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
     tree_->setTreeService(View::kSvcSelection, selectionSvc_.get());
     tree_->setTreeService(View::kSvcInputSession, &inputSession_);
     tree_->setTreeService(View::kSvcEventRouter, &eventRouter_);
+    tree_->notifyTreeServicesReady();
     eventRouter_.setRootTarget(&layers_);
     eventRouter_.reset();
 

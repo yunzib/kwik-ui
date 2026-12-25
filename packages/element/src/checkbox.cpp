@@ -109,8 +109,7 @@ bool Checkbox::keyboardActivate() { return toggle(); }
 // ============================================================================
 void Checkbox::onDraw(Graphics &graphics) {
     // Log::info("[Checkbox] onDraw text='{}' checked={}", text_.text, check_.checked);
-    graphics.save();
-    if (props.opacity < 1.0f) { graphics.setOpacity(props.opacity); }
+    graphics.save();    // transform/opacity 由 View::encodeList 统一应用
 
     // 基类背景 + 统一交互态（显式 hover/pressed 背景覆盖 + 默认态层）
     Color baseBg = interactionBackground(props.background);

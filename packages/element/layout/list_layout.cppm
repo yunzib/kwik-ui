@@ -41,6 +41,12 @@ public:
     Point scrollOffset;    // 当前滚动偏移
     Size contentSize;      // 内容总尺寸
 
+    /// header/footer 独立于 children，生命周期遍历（解绑/卸载通知）须显式覆盖
+    void forEachDetachedChild(const std::function<void(View *)> &fn) const override {
+        if (header) fn(header.get());
+        if (footer) fn(footer.get());
+    }
+
     // ─── EventTarget 接口 ─────────────────────────────
     bool scrollable() const override { return true; }
 

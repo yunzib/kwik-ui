@@ -35,6 +35,7 @@ export const meta = {
             ['headerBackground', '#rrggbb', '透明', { zh: '头行带底色', en: 'Header band background' }],
             ['hoverBackground', '#rrggbb', '透明', { zh: '头行悬停底色（默认透明即无反馈）', en: 'Header hover background' }],
             ['bodyGap', 'number', '0', { zh: 'body 子项间距', en: 'Body gap' }],
+            ['width / widthPct', 'number | 百分比', '铺满有限父宽', { zh: '显式宽度保留不被 maxWidth 覆写；头行带底色绘于自身背景之后', en: 'Explicit width kept; header band draws above own background' }],
         ] },
     ],
 };

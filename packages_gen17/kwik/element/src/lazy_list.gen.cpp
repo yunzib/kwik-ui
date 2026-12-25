@@ -175,11 +175,19 @@ LazyList::~LazyList() {
 }
 
 void LazyList::setDataSource(std::unique_ptr<LazyListSource> src) {
+    // 换源/清源前先用旧 source 解绑并销毁在窗行：若先替换 source_，旧行
+    // discardItem 会打到新 source（item/index 对不上）导致绑定漏解
+    for (auto &c : children) discardRow(static_cast<LazyListRow *>(c.get()));
+    children.clear();
+    windowStart_ = 0;
     source_ = std::move(src);
     rebuildAll();
 }
 
 void LazyList::setSharedDataSource(std::shared_ptr<const LazyListSource> src) {
+    for (auto &c : children) discardRow(static_cast<LazyListRow *>(c.get()));
+    children.clear();
+    windowStart_ = 0;
     source_ = std::move(src);
     rebuildAll();
 }
@@ -488,8 +496,7 @@ void LazyList::onLayout() {
 void LazyList::onDraw(Graphics &g) {
     if (!props.visible) return;
 
-    g.save();
-    if (props.opacity < 1.0f) g.setOpacity(props.opacity);
+    g.save();    // transform/opacity 由 View::encodeList 统一应用
 
     const bool vert = sp_.direction == ScrollDirection::Vertical;
     EdgeInsets pad = lazyListPadding(*this);

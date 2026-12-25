@@ -22,6 +22,7 @@ void unbindTree(BindingRegistry *registry, View *view) {
     if (!registry || !view) return;
     registry->unbind(view);
     for (auto &child : view->children) unbindTree(registry, child.get());
+    view->forEachDetachedChild([registry](View *detached) { unbindTree(registry, detached); });
 }
 }    // namespace
 
@@ -38,6 +39,7 @@ public:
     std::unique_ptr<View> buildItem(int index) const override;
     void discardItem(int index, View *item) const override;
     const void *sourceIdentity() const override;
+    const void *builderIdentity() const override;
 
 private:
     void sync() const;
@@ -129,6 +131,11 @@ void ValueLazyListSource::discardItem(int index, View *item) const {
 const void *ValueLazyListSource::sourceIdentity() const {
     sync();
     return source_.get();
+}
+
+const void *ValueLazyListSource::builderIdentity() const {
+    if (JS_IsUndefined(builder_) || JS_IsNull(builder_)) return nullptr;
+    return JS_VALUE_GET_PTR(builder_);
 }
 
 class NamedLazyListSource final : public LazyListSource {

@@ -62,7 +62,8 @@ const L = {
             + '取消（或 ESC / 点外部）丢弃暂存——中途放弃不产生半截回调。',
              en: 'Pending model: in-panel edits stage only; Confirm commits to value, echoes ref and fires onChange once; Cancel (ESC / outside tap) discards — no half-way callbacks.' },
     hint2: { zh: '‹ › 翻月（跨年自动回绕）；「今天」一键跳回当月；今日数字描边（todayColor）、'
-            + '非当月日期灰显（outOfMonthColor）、悬停高亮（hoverBackground）',
+            + '非当月日期灰显但同样可点选（解析为真实上月/下月日期）、悬停高亮（hoverBackground）；'
+            + '面板自动做视口横向/纵向避让',
              en: 'Arrows page months (wrapping across years); Today jumps back; today outlined, out-of-month days dimmed, hover highlighted' },
     hint3: { zh: '滚轮交互：点击列内任意值直接 snap 选中；滚轮一格滚一项（上下非中心行灰显）；'
             + '确认提交 HH:MM。wheelVisibleRows 需为奇数，中心行即选中值',

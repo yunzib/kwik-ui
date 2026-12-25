@@ -96,6 +96,9 @@ active 完全由 JS 事件控制，Layer 本身不检测悬停/点击：
 - 非模态容器空区 hitTest 返回 null 穿透，仅具体子控件可命中；modal 命中容器阻断 base
 - active=false 关闭时对 base 递归 markAllDirty，清除遮罩残留（与激活对称）
 - 支持 ref(state, key) 双向绑定（active）与 reconcile 增量同步（applyLayerProps）
+- 初始 `active:true` 的 Layer 在树服务接线后自动补注册并全屏布局（`notifyTreeServicesReady`）；
+  离树/无 LayerStack 时 activate/deactivate/draw 安全跳过；`position` 锚点值大小写、
+  连字符/下划线写法统一归一化；自由模式 modal 遮罩同样参与命中阻断（transparent 放行）
 - 组件内部复用：Dropdown 菜单（MenuView）作为内部图层注册进 LayerStack，
   与 JS Layer 共用绘制顺序 / hitTest / 跨层脏协调
 

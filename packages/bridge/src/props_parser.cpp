@@ -1177,6 +1177,7 @@ LayerProps parseLayerProps(PropsExtractor &ex) {
     ex.get("offsetX", lp.offsetX);
     ex.get("offsetY", lp.offsetY);
     ex.get("position", lp.position);
+    lp.position = canonicalLayerPosition(lp.position);
     ex.get("anchor", lp.anchor);
     // 颜色
     if (ex.has("maskColor")) {

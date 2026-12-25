@@ -569,6 +569,13 @@ export struct ColumnDef {
     float width = 0;               // 固定宽 px (0 = auto/flex)
     float flex = 0;                // flex 分配剩余空间比例
     std::string align = "left";    // "left" | "center" | "right"
+#if __cplusplus >= 202002L
+    bool operator==(const ColumnDef &) const = default;
+#else
+    bool operator==(const ColumnDef &o) const {
+        return title == o.title && key == o.key && width == o.width && flex == o.flex && align == o.align;
+    }
+#endif
 };
 
 /**
@@ -710,6 +717,36 @@ export struct StackIndexProps {
 //   modal=false || transparent → 无遮罩，事件穿透（仅 children 命中）
 //   注意：Layer 测量/摆放恒全屏（frame=base->frame），与挂载点父约束无关。
 // ══════════════════════════════════════════════════════════════
+/**
+ * @brief 规范化 Layer 锚点 position 字符串（大小写/连字符/下划线不敏感）
+ *
+ * 统一输出文档口径：视口 9 锚点为 center / top / bottom / left / right /
+ * topLeft / topRight / bottomLeft / bottomRight；锚定模式为 out-top /
+ * out-bottom / out-left / out-right / center。未识别值原样返回。
+ */
+export inline std::string canonicalLayerPosition(const std::string &s) {
+    std::string lower;
+    lower.reserve(s.size());
+    for (unsigned char c : s) {
+        if (c == '-' || c == '_' || c == ' ') continue;
+        lower.push_back(static_cast<char>(std::tolower(c)));
+    }
+    if (lower == "center") return "center";
+    if (lower == "top") return "top";
+    if (lower == "bottom") return "bottom";
+    if (lower == "left") return "left";
+    if (lower == "right") return "right";
+    if (lower == "topleft") return "topLeft";
+    if (lower == "topright") return "topRight";
+    if (lower == "bottomleft") return "bottomLeft";
+    if (lower == "bottomright") return "bottomRight";
+    if (lower == "outtop") return "out-top";
+    if (lower == "outbottom") return "out-bottom";
+    if (lower == "outleft") return "out-left";
+    if (lower == "outright") return "out-right";
+    return s;
+}
+
 export struct LayerProps {
     bool active = false;    // 激活→注册为图层
     // ── 遮罩 ──

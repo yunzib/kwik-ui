@@ -26,7 +26,7 @@ export const meta = {
     props: [
         { title: { zh: '数据与值', en: 'Data & Value' }, rows: [
             ['items', 'string[]', '[]', { zh: '标签文字列表（与 children 对齐）', en: 'Tab labels (aligned with children)' }],
-            ['selectedIndex', 'number', '0', { zh: '当前选中索引', en: 'Selected index' }],
+            ['selectedIndex', 'number', '0', { zh: '当前选中索引（自动夹紧到有效标签范围）', en: 'Selected index (clamped to valid range)' }],
             ['tabSpacing', 'number', '0', { zh: '标签间距（<=0 等宽）', en: 'Tab spacing (<=0 = equal width)' }],
             ['onChange', '(e) => {}', '-', { zh: '切换回调 e={value,index}', en: 'Change callback e={value,index}' }],
         ] },

@@ -572,6 +572,10 @@ public:
         for (auto &c : children) {
             if (c) c->markSubtreeDirtyNoBubble();
         }
+        // header/footer 独立子树不随 children 遍历，同口径标脏
+        forEachDetachedChild([](View *d) {
+            if (d) d->markSubtreeDirtyNoBubble();
+        });
     }
 
     /** @brief 判断子树中是否有脏节点
@@ -608,7 +612,12 @@ public:
      *  关闭态 draw() 调此方法连同子树一起清脏。 */
     void clearAllDirtySubtree() {
         clearAllDirty();
-        for (auto &c : children) c->clearAllDirtySubtree();
+        for (auto &c : children)
+            if (c) c->clearAllDirtySubtree();
+        // 独立 header/footer 子树同清，防关闭弹层后残留脏标记污染主循环
+        forEachDetachedChild([](View *d) {
+            if (d) d->clearAllDirtySubtree();
+        });
     }
 
     // ── 动画支持 ──
@@ -668,7 +677,13 @@ public:
     void clearLayoutRequest() {
         needsRelayout_ = false;
         subtreeLayout_ = false;
-        for (auto &c : children) { c->clearLayoutRequest(); }
+        for (auto &c : children) {
+            if (c) c->clearLayoutRequest();
+        }
+        // 独立 header/footer 子树同样清重排请求
+        forEachDetachedChild([](View *d) {
+            if (d) d->clearLayoutRequest();
+        });
     }
 
     /**
@@ -866,7 +881,25 @@ public:
      *  组件在树内（parent 链有效）时使用） */
     void *treeService(int slot) const;
 
+    /** @brief 树服务槽接线完成后递归通知（layer 初始激活等依赖树服务的组件使用） */
+    void notifyTreeServicesReady() {
+        onTreeServicesReady();
+        for (auto &c : children) {
+            if (c) c->notifyTreeServicesReady();
+        }
+        // 独立存储的首尾栏（List/LazyList header/footer）内嵌层同样需补通知
+        forEachDetachedChild([](View *d) {
+            if (d) d->notifyTreeServicesReady();
+        });
+    }
+
+    /** @brief 遍历不存放在 children 中的自有子树（ListLayout/LazyList 的 header/footer）
+     *  供解绑/卸载通知/生命周期遍历统一覆盖（默认无） */
+    virtual void forEachDetachedChild(const std::function<void(View *)> &fn) const { (void)fn; }
+
 protected:
+    /** @brief 树服务接线就绪回调（默认空；LayerView 补初始 active 注册） */
+    virtual void onTreeServicesReady() {}
     /** @brief 绘制影响范围 = paintBounds + 特效外延（阴影偏移+模糊、
      *  描边线宽；玻璃 backdropBlur 不外延——合成被 SDF 蒙版限制在元素
      *  矩形内，捕获余量只读不写）。伤害计算与剔除包含盒都用它。

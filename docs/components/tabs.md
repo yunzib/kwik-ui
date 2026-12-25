@@ -32,6 +32,8 @@ children 按索引对应 items，仅选中面板参与布局和绘制。
 - children 与 items 按索引一一对应：items[0] ← children[0]，items[1] ← children[1]，以此类推
 - 仅选中 child 参与 measure/layout/draw，非选中 child 不占空间、不绘制
 - 内容区高度由选中 child 的自然高度决定
+- `selectedIndex` 在构造、reconcile 与 `setProp` 路径统一夹紧到有效标签范围
+  `[0, items.length - 1]`（空列表归 0），越界输入不会命中空面板/越界访问
 
 ## 布局策略
 

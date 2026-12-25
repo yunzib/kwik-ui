@@ -213,7 +213,7 @@ const C5 = `// 选区与键盘交互内建，无需额外 API：
 //   按住拖动 → 跨行拖选（逐行分段高亮，拖动不冒泡滚动）
 //   双击 → 选词（间隔 <400ms 且位移 <6px）
 //   Ctrl+A 全选 / Ctrl+X 剪选区 / Ctrl+C 复制 / Ctrl+V 光标处粘贴
-//   Enter 换行；←→↑↓ 行内/行间移动；Home/End 文首/文尾
+//   Enter 换行；←→↑↓ 行内/行间移动；Home/End 当前行首/行尾；粘贴过滤控制符并遵守 maxLength
 //   Backspace / Delete 删除；编辑即折叠选区；光标 ~530ms 闪烁
 // 选区全树唯一：与 Text / TextView / Input 互斥
 

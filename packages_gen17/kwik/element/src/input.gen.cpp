@@ -110,6 +110,8 @@ void Input::applyInputProps(InputProps ip) {
     input_ = std::move(ip);
     if (valueChanged) {
         text_ = input_.value;
+        // 换值后光标/选区夹紧到新文本长度与 UTF-8 码点边界（防越界删除抛异常）
+        cursorPos_ = clampToUtf8Boundary(text_, std::min(cursorPos_, text_.size()));
         selectionStart_ = cursorPos_;    // 换值选区失效（偏移随旧文本作废）
     }
     markDirty();
@@ -122,8 +124,17 @@ Size Input::onMeasure(Constraints constraints) {
     auto &pipe = TextRenderPipeline::instance();
     float fs = input_.fontSize <= 0 ? 16.0f : input_.fontSize;
     FontId fid = pipe.activeFont();
+    // border-box：显式宽度/百分比宽高与 min/max 统一解析；文字测量约束用内容宽
+    const bool hasExplicitW = props.width.has_value() || props.widthPct.has_value();
+    const bool hasExplicitH = props.height.has_value() || props.heightPct.has_value();
+    auto [resolvedW, resolvedH] = View::resolveEffectiveSize(props, constraints);
+    float padW = props.padding.horizontal();
+    float padH = props.padding.vertical();
+    float contentLimit = hasExplicitW ? std::max(0.0f, std::min(resolvedW, constraints.maxWidth) - padW)
+                                      : (constraints.maxWidth < Constraints::INF ? std::max(0.0f, constraints.maxWidth - padW)
+                                                                                 : constraints.maxWidth);
     TextLayoutConfig cfg;
-    cfg.maxWidth = constraints.maxWidth;
+    cfg.maxWidth = contentLimit;
 
     float contentW = 0;
     float lineH = fs * 1.4f;
@@ -135,7 +146,7 @@ Size Input::onMeasure(Constraints constraints) {
 
         if (textResult_) {
             contentW = textResult_->totalWidth;
-            lineH = textResult_->totalHeight;
+            if (textResult_->totalHeight > 0) lineH = textResult_->totalHeight;    // 无字体空字形保留默认行高
         }
     } else if (!input_.placeholder.empty()) {
         if (!placeholderResult_ || !placeholderResult_->matchesKey(input_.placeholder, fid, fs, cfg)) {
@@ -144,15 +155,14 @@ Size Input::onMeasure(Constraints constraints) {
 
         if (placeholderResult_) {
             contentW = placeholderResult_->totalWidth;
-            lineH = placeholderResult_->totalHeight;
+            if (placeholderResult_->totalHeight > 0) lineH = placeholderResult_->totalHeight;
         }
     }
 
-    float w = std::max(contentW + props.padding.horizontal(), fs * 0.75f);
-    if (props.width.has_value()) w = std::max(w, *props.width);
-    float h = lineH + props.padding.vertical();
-    if (props.height.has_value()) h = std::max(h, *props.height);
-    return constraints.constrain({w, h});
+    float w = hasExplicitW ? resolvedW : std::max(contentW, fs * 0.75f) + padW;
+    float h = hasExplicitH ? resolvedH : lineH + padH;
+    Size limited = applySizeLimits(props, {w, h});
+    return constraints.constrain(limited);
 }
 
 // ============================================================================
@@ -518,7 +528,8 @@ bool Input::onEvent(const DispatchEvent &event) {
             }
             break;
         case keyValue(Key::KeyC):    // 'C' — Ctrl 组合复制：有选区复制选区，无选区复制全值（旧语义）
-            if (ctrl) {
+            // 密码模式禁止复制（全选/剪切原本已禁；复制漏判会把明文写入系统剪贴板）
+            if (ctrl && !input_.isPassword) {
                 if (auto *clip = clipOf(*this); clip) {
                     if (selectionStart_ != cursorPos_) {
                         std::size_t s = std::min(selectionStart_, cursorPos_);
@@ -547,8 +558,39 @@ bool Input::onEvent(const DispatchEvent &event) {
                 if (auto *clip = clipOf(*this); clip && !input_.readOnly) {
                     std::string clipText;
                     if (clip->getText(clipText) && !clipText.empty()) {
-                        pushUndo();
-                        if (insertAtCursor(clipText)) fireChange();
+                        // 粘贴校验：单行剔除换行/控制字符；数字模式仅保留
+                        // 数字/符号（其余字符与 CharInput 同规则丢弃）
+                        std::string clean;
+                        for (std::size_t i = 0; i < clipText.size();) {
+                            unsigned char c = static_cast<unsigned char>(clipText[i]);
+                            std::size_t len = (c & 0x80) == 0 ? 1
+                                             : (c & 0xE0) == 0xC0 ? 2
+                                             : (c & 0xF0) == 0xE0 ? 3
+                                             : (c & 0xF8) == 0xF0 ? 4
+                                                                  : 1;
+                            if (i + len > clipText.size()) len = 1;
+                            std::uint32_t cp = c;
+                            if (len == 2) {
+                                cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(clipText[i + 1]) & 0x3F);
+                            } else if (len == 3) {
+                                cp = ((c & 0x0F) << 12) | ((static_cast<unsigned char>(clipText[i + 1]) & 0x3F) << 6)
+                                     | (static_cast<unsigned char>(clipText[i + 2]) & 0x3F);
+                            } else if (len == 4) {
+                                cp = ((c & 0x07) << 18)
+                                     | ((static_cast<unsigned char>(clipText[i + 1]) & 0x3F) << 12)
+                                     | ((static_cast<unsigned char>(clipText[i + 2]) & 0x3F) << 6)
+                                     | (static_cast<unsigned char>(clipText[i + 3]) & 0x3F);
+                            }
+                            i += len;
+                            if (cp == '\r' || cp == '\n' || cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F))
+                                continue;
+                            if (input_.isNumber && !((cp >= '0' && cp <= '9') || cp == '-' || cp == '.')) continue;
+                            clean.append(clipText, i - len, len);
+                        }
+                        if (!clean.empty()) {
+                            pushUndo();
+                            if (insertAtCursor(clean)) fireChange();
+                        }
                     }
                 }
             }
@@ -594,6 +636,7 @@ bool Input::insertAtCursor(const std::string &utf8) {
     return true;
 }
 void Input::deleteBeforeCursor() {
+    cursorPos_ = std::min(cursorPos_, text_.size());    // 文本缩短/外部换值后防越界
     if (cursorPos_ == 0) return;
     std::size_t pos = cursorPos_ - 1;
     while (pos > 0 && (text_[pos] & 0xC0) == 0x80) pos--;
@@ -602,6 +645,7 @@ void Input::deleteBeforeCursor() {
     selectionStart_ = cursorPos_;
 }
 void Input::deleteAfterCursor() {
+    cursorPos_ = std::min(cursorPos_, text_.size());
     if (cursorPos_ >= text_.size()) return;
     std::size_t pos = cursorPos_ + 1;
     while (pos < text_.size() && (text_[pos] & 0xC0) == 0x80) pos++;
@@ -754,6 +798,7 @@ bool Input::updateCursorBlink() {
 
 void Input::fireChange() {
     textDirty_ = true;    // 编辑路径统一经此（插入/删除/剪/贴）——blur 回写的置位点
+    requestLayout();      // 文本变更影响自动宽/高测量（border-box 自适应尺寸）
     // 引擎中立回调: JS 侧收到裸 string (契约由 bridge/event_adapter 保证)
     if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{text_}}); }
 }
@@ -910,6 +955,7 @@ bool Input::setPropertyTyped(const char *name, const TypedProp &value) {
         if (auto *s = std::get_if<std::string>(&value)) {
             input_.placeholder = *s;
             markDirty();
+            requestLayout();    // 占位符影响自动宽/高测量
             return true;
         }
         return false;
@@ -919,6 +965,7 @@ bool Input::setPropertyTyped(const char *name, const TypedProp &value) {
         if (!fs) { return false; }
         input_.fontSize = *fs;
         markDirty();
+        requestLayout();    // 字号影响自动宽/高测量
         return true;
     }
     if (strcmp(name, "readOnly") == 0) {

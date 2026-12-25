@@ -29,6 +29,11 @@ const void *JsLazyListSource::sourceIdentity() const {
     return JS_VALUE_GET_PTR(items_);    // E1：JS 数组对象身份（同对象=活引用未变）
 }
 
+const void *JsLazyListSource::builderIdentity() const {
+    if (JS_IsUndefined(builder_) || JS_IsNull(builder_)) return nullptr;
+    return JS_VALUE_GET_PTR(builder_);    // itemBuilder 变更检测（reconcile 重建 source）
+}
+
 JsLazyListSource::~JsLazyListSource() {
     JS_FreeValue(ctx_, items_);
     JS_FreeValue(ctx_, builder_);
@@ -50,6 +55,7 @@ void unbindTree(BindingRegistry *reg, View *v) {
     if (!reg || !v) return;
     reg->unbind(v);
     for (auto &c : v->children) unbindTree(reg, c.get());
+    v->forEachDetachedChild([reg](View *detached) { unbindTree(reg, detached); });
 }
 
 }    // namespace

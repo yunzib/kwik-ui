@@ -27,7 +27,7 @@ export const meta = {
             ['value', 'string | ref(state,key)', "''", { zh: '文本值 / 双向绑定（失焦同步 State）', en: 'Text value / two-way binding (sync on blur)' }],
             ['placeholder', 'string', "''", { zh: '占位文本', en: 'Placeholder' }],
             ['type', 'text | password | number', 'text', { zh: '输入类型（password 优先）', en: 'Input type (password wins)' }],
-            ['readOnly', 'boolean', 'false', { zh: '只读（可聚焦选区，不响应编辑）', en: 'Read-only (focusable, editing ignored)' }],
+            ['readOnly', 'boolean', 'false', { zh: '只读（可聚焦选区，不响应编辑；密码模式禁止复制）', en: 'Read-only (focusable; password mode blocks copy)' }],
             ['maxLength', 'number', '0', { zh: '最大字符数（0=不限）', en: 'Max characters (0 = unlimited)' }],
         ] },
         { title: { zh: '数字模式', en: 'Number mode' }, rows: [

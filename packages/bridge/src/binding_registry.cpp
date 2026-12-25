@@ -168,6 +168,8 @@ void BindingRegistry::unbindSubtree(View *root) {
     unbind(root);            // 本节点增量绑定条目
     root->clearBinding();    // 反向 State 绑定（持 JS 引用）
     for (auto &child : root->children) unbindSubtree(child.get());    // children 为 public
+    // ListLayout/LazyList 的 header/footer 独立存储于 children 外，同样递归解绑
+    root->forEachDetachedChild([this](View *detached) { unbindSubtree(detached); });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

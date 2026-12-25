@@ -30,6 +30,62 @@
 #include "kwik/std_umbrella.h"
 using namespace std::chrono;
 
+namespace {
+/// 粘贴文本统一过滤控制字符（与 CharInput 同口径：保留换行，剔除其余 C0/DEL/C1）
+bool isPasteControlCodepoint(std::uint32_t cp) {
+    return (cp < 0x20 && cp != '\n') || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F);
+}
+std::size_t utf8CodepointCount(const std::string &s) {
+    std::size_t n = 0;
+    for (unsigned char c : s)
+        if ((c & 0xC0) != 0x80) ++n;
+    return n;
+}
+/// @brief 过滤粘贴文本控制字符，并按剩余码点额度截断（budget=nullptr 不限）
+std::string sanitizeTextPaste(const std::string &raw, std::size_t *budget) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size();) {
+        unsigned char c = static_cast<unsigned char>(raw[i]);
+        std::size_t len = (c & 0x80) == 0 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        if (i + len > raw.size()) len = 1;
+        std::uint32_t cp = 0;
+        if (len == 1) {
+            cp = c;
+        } else if (len == 2) {
+            cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(raw[i + 1]) & 0x3F);
+        } else if (len == 3) {
+            cp = ((c & 0x0F) << 12) | ((static_cast<unsigned char>(raw[i + 1]) & 0x3F) << 6)
+                 | (static_cast<unsigned char>(raw[i + 2]) & 0x3F);
+        } else {
+            cp = ((c & 0x07) << 18) | ((static_cast<unsigned char>(raw[i + 1]) & 0x3F) << 12)
+                 | ((static_cast<unsigned char>(raw[i + 2]) & 0x3F) << 6)
+                 | (static_cast<unsigned char>(raw[i + 3]) & 0x3F);
+        }
+        if (!isPasteControlCodepoint(cp)) {
+            if (budget && *budget == 0) break;
+            // \r\n / 孤立 \r 规整为单换行（避免多行文本出现额外空行）
+            if (cp == '\r') {
+                if (i + len < raw.size() && raw[i + len] == '\n') {
+                    i += len;
+                    continue;
+                }
+                cp = '\n';
+                if (budget && *budget == 0) break;
+                out += '\n';
+                if (budget) --*budget;
+                i += len;
+                continue;
+            }
+            out.append(raw, i, len);
+            if (budget) --*budget;
+        }
+        i += len;
+    }
+    return out;
+}
+}    // namespace
+
 // ============================================================================
 // 构造
 // ============================================================================
@@ -73,7 +129,10 @@ TextView::TextView(ViewProps vp, TextViewProps tvp) : View(std::move(vp)), tvp_(
  * 析构后周期回调 [this] 悬空 → 段错误。拖选中组件被析构的场景：树重建
  * 结构切换（日志清空瞬间 ScrollView↔View 互换）。
  */
-TextView::~TextView() { stopEdgeScrollTicker_(); }
+TextView::~TextView() {
+    stopEdgeScrollTicker_();
+    stopBlinkTick_();    // 聚焦期光标闪烁定时器回收（防析构后回调悬空 this）
+}
 
 // ============================================================================
 // 定位工具
@@ -192,6 +251,7 @@ void TextView::rebuild_() {
     if (lastAvailWidth_ > 0) rebuildLines_(lastAvailWidth_);
 
     markDirty();
+    requestLayout();    // 内容/行数变化影响自动宽高测量（此前编辑后不重排）
 }
 
 // ============================================================================
@@ -444,8 +504,22 @@ void TextView::onLayout() {
  * 有约束时遵守 maxW / maxH。
  */
 Size TextView::onMeasure(Constraints constraints) {
-    float availW = constraints.maxWidth - props.padding.horizontal();
-    if (props.width.has_value()) availW = std::min(availW, *props.width);
+    // border-box：显式 px / widthPct-heightPct 与 min/max 统一解析；显式宽度
+    // 即含 padding 总尺寸（此前把 width 直接当内容宽、最后又加 padding 导致
+    // 测量宽比显式值多出一个 padding 且与 onDraw 内容区不一致）
+    const bool hasExplicitW = props.width.has_value() || props.widthPct.has_value();
+    const bool hasExplicitH = props.height.has_value() || props.heightPct.has_value();
+    auto [resolvedW, resolvedH] = View::resolveEffectiveSize(props, constraints);
+    const float padW = props.padding.horizontal();
+    const float padV = props.padding.vertical();
+    float availW;
+    if (hasExplicitW) {
+        availW = std::max(0.0f, std::min(resolvedW, constraints.maxWidth) - padW);
+    } else if (constraints.maxWidth < Constraints::INF) {
+        availW = std::max(0.0f, constraints.maxWidth - padW);
+    } else {
+        availW = 1e9f;    // 无界父：自然排版不折行，自动宽取最长行 + padding
+    }
 
     if (std::abs(availW - lastAvailWidth_) > 0.5f && availW > 0) rebuildLines_(availW);
 
@@ -456,13 +530,30 @@ Size TextView::onMeasure(Constraints constraints) {
     }
     if (lines_.empty()) totalH = lhMul_(16.0f);
 
-    float w = maxW + props.padding.horizontal();
-    float h = totalH + props.padding.vertical();
+    // 空文档占位符参与自动尺寸（placeholder 死属性修复：此前仅 resolveTheme
+    // 回填颜色，从未测量/绘制）
+    if (plainText_.empty() && !tvp_.placeholder.empty()) {
+        auto &pipe = TextRenderPipeline::instance();
+        if (fontId_ == kInvalidFontId) fontId_ = pipe.activeFont();
+        const float pfs = tvp_.placeholderFontSize > 0 ? tvp_.placeholderFontSize : 16.0f;
+        TextLayoutConfig pcfg;
+        pcfg.maxWidth = std::max(availW, 1.0f);
+        pcfg.wrap = WrapMode::WordWrap;
+        if (fontId_ != kInvalidFontId
+            && (!placeholderResult_ || !placeholderResult_->matchesKey(tvp_.placeholder, fontId_, pfs, pcfg))) {
+            placeholderResult_ = pipe.layoutText(tvp_.placeholder, fontId_, pfs, pcfg);
+        }
+        // 无字体/空字形环境 fallback 一行占位行高，确保 placeholderFontSize 在测量面仍生效
+        const float layoutH = placeholderResult_ ? placeholderResult_->totalHeight : 0.0f;
+        const float layoutW = placeholderResult_ ? placeholderResult_->totalWidth : 0.0f;
+        totalH = std::max(totalH, layoutH > 0 ? layoutH : std::ceil(pfs * 1.4f));
+        maxW = std::max(maxW, layoutW);
+    }
 
-    if (props.width.has_value()) w = std::max(w, *props.width);
-    if (props.height.has_value()) h = std::max(h, *props.height);
-
-    return constraints.constrain({w, h});
+    float w = hasExplicitW ? resolvedW : maxW + padW;
+    float h = hasExplicitH ? resolvedH : totalH + padV;
+    Size limited = applySizeLimits(props, {w, h});
+    return constraints.constrain(limited);
 }
 
 // ============================================================================
@@ -484,7 +575,6 @@ Size TextView::onMeasure(Constraints constraints) {
  */
 void TextView::onDraw(Graphics &graphics) {
     View::onDraw(graphics);
-    if (lines_.empty()) return;
 
     auto &pipe = TextRenderPipeline::instance();
     if (fontId_ == kInvalidFontId) {
@@ -513,6 +603,24 @@ void TextView::onDraw(Graphics &graphics) {
 
     graphics.save();
     graphics.clipRoundedRect(inner, props.borderRadius);
+
+    // ── 空文档占位符（placeholder/placeholderColor/placeholderFontSize 生效）──
+    if (plainText_.empty() && !tvp_.placeholder.empty()) {
+        const float pfs = tvp_.placeholderFontSize > 0 ? tvp_.placeholderFontSize : 16.0f;
+        TextLayoutConfig pcfg;
+        pcfg.maxWidth = std::max(inner.width, 1.0f);
+        pcfg.wrap = WrapMode::WordWrap;
+        if (!placeholderResult_ || !placeholderResult_->matchesKey(tvp_.placeholder, fontId_, pfs, pcfg)) {
+            placeholderResult_ = pipe.layoutText(tvp_.placeholder, fontId_, pfs, pcfg);
+        }
+        if (placeholderResult_) {
+            pipe.ensureGlyphs(*placeholderResult_);
+            graphics.save();
+            graphics.translate(inner.x, inner.y);
+            graphics.drawTextCached(placeholderResult_->glyphs, tvp_.placeholderColor);
+            graphics.restore();
+        }
+    }
 
     float drawY = inner.y;
 
@@ -667,14 +775,18 @@ void TextView::onDraw(Graphics &graphics) {
     }
 
     // ── 光标 ──
-    if (focused_ && cursorVisible_) {
+    // 闪烁状态更新必须在 focused_ 分支内无条件执行：此前放进 cursorVisible_
+    // 判断里，熄灭一帧后永远不再进入更新 → 光标消失后无法重新亮起。
+    if (focused_) {
         if (updateCursorBlink_()) markDirty();
-        float cx = inner.x + xForByte_(cursorPos_);
-        std::size_t cl = lineForByte_(cursorPos_);
-        float cy = inner.y;
-        for (std::size_t i = 0; i < cl && i < lines_.size(); ++i) cy += lines_[i].height;
-        float ch = cl < lines_.size() ? lines_[cl].height : lhMul_(16.0f);
-        graphics.drawRect({cx, cy, 1.5f, ch}, tvp_.cursorColor);
+        if (cursorVisible_) {
+            float cx = inner.x + xForByte_(cursorPos_);
+            std::size_t cl = lineForByte_(cursorPos_);
+            float cy = inner.y;
+            for (std::size_t i = 0; i < cl && i < lines_.size(); ++i) cy += lines_[i].height;
+            float ch = cl < lines_.size() ? lines_[cl].height : lhMul_(16.0f);
+            graphics.drawRect({cx, cy, 1.5f, ch}, tvp_.cursorColor);
+        }
     }
 
     graphics.restore();
@@ -721,6 +833,7 @@ bool TextView::onEvent(const DispatchEvent &event) {
             cursorVisible_ = false;
             draggingSelection_ = false;    // 拖选中失焦（弹层抢焦点等）即止
             stopEdgeScrollTicker_();       // 拖选被打断，边缘滚动一并停（自续环须与拖选同生命周期）
+            stopBlinkTick_();              // 失焦停光标闪烁定时器（防空转重绘）
             markDirty();
         }
         return View::onEvent(event);    // 透传触发 JS onBlur 槽
@@ -854,18 +967,44 @@ bool TextView::onEvent(const DispatchEvent &event) {
             case keyValue(Key::KeyV): {    // Ctrl+V：粘贴（选区优先删除 = 替换语义；runs 富文本优先，回落纯文本）
                 if (tvp_.readOnly) break;
                 if (auto *clip = clipOf(*this); clip) {
+                    // 粘贴校验：过滤控制字符 + 按 maxLength 剩余码点额度截断
+                    //（与 CharInput 同口径，避免粘贴绕过长度上限/注入不可见控制符）
+                    std::size_t budget = 0;
+                    std::size_t *budgetPtr = nullptr;
+                    if (tvp_.maxLength > 0) {
+                        const std::size_t used = utf8CodepointCount(plainText_);
+                        if (used >= static_cast<std::size_t>(tvp_.maxLength)) break;
+                        budget = static_cast<std::size_t>(tvp_.maxLength) - used;
+                        budgetPtr = &budget;
+                    }
                     std::vector<TextRun> runs;
                     std::string clipText;
                     bool haveRuns = clip->getRuns(runs) && !runs.empty();
                     bool haveText = !haveRuns && clip->getText(clipText) && !clipText.empty();
-                    if (haveRuns || haveText) {
-                        pushUndo_();
-                        if (haveRuns)
-                            insertRunsAtCursor_(runs);
-                        else
-                            insertAtCursor_(clipText);
-                        rebuild_();
-                        fireChange_();
+                    if (haveRuns) {
+                        std::vector<TextRun> cleanRuns;
+                        for (auto &r : runs) {
+                            if (budgetPtr && *budgetPtr == 0) break;
+                            std::string cleanText = sanitizeTextPaste(r.text, budgetPtr);
+                            if (cleanText.empty()) continue;
+                            TextRun nr = r;
+                            nr.text = std::move(cleanText);
+                            cleanRuns.push_back(std::move(nr));
+                        }
+                        if (!cleanRuns.empty()) {
+                            pushUndo_();
+                            insertRunsAtCursor_(cleanRuns);
+                            rebuild_();
+                            fireChange_();
+                        }
+                    } else if (haveText) {
+                        std::string cleanText = sanitizeTextPaste(clipText, budgetPtr);
+                        if (!cleanText.empty()) {
+                            pushUndo_();
+                            insertAtCursor_(cleanText);
+                            rebuild_();
+                            fireChange_();
+                        }
                     }
                 }
                 break;
@@ -900,14 +1039,35 @@ bool TextView::onEvent(const DispatchEvent &event) {
             case keyValue(Key::ArrowRight): moveCursorRight_(shift); break;
             case keyValue(Key::ArrowUp): moveCursorUp_(shift); break;
             case keyValue(Key::ArrowDown): moveCursorDown_(shift); break;
-            case keyValue(Key::Home):    // VK_HOME → 行首
-                cursorPos_ = 0;
+            case keyValue(Key::Home): {    // VK_HOME → 当前行首
+                // 首次按键可能早于 onLayout：frame 已有宽时补建行，确保行级定位
+                if (lines_.empty()) {
+                    float aw = frame.width - props.padding.horizontal();
+                    if (aw > 0) rebuildLines_(aw);
+                }
+                std::size_t target = 0;
+                if (!lines_.empty()) {
+                    std::size_t li = lineForByte_(cursorPos_);
+                    if (li < lines_.size()) target = lines_[li].startByte;
+                }
+                cursorPos_ = std::min(target, plainText_.size());
                 if (!shift) selectionStart_ = cursorPos_;
                 break;
-            case keyValue(Key::End):    // VK_END → 行尾
-                cursorPos_ = plainText_.size();
+            }
+            case keyValue(Key::End): {    // VK_END → 当前行尾（行 endByte 不含换行）
+                if (lines_.empty()) {
+                    float aw = frame.width - props.padding.horizontal();
+                    if (aw > 0) rebuildLines_(aw);
+                }
+                std::size_t target = plainText_.size();
+                if (!lines_.empty()) {
+                    std::size_t li = lineForByte_(cursorPos_);
+                    if (li < lines_.size()) target = std::min(lines_[li].endByte, plainText_.size());
+                }
+                cursorPos_ = target;
                 if (!shift) selectionStart_ = cursorPos_;
                 break;
+            }
             default: return false;
             }
         }
@@ -981,6 +1141,7 @@ void TextView::focus() {
     focused_ = true;
     cursorVisible_ = true;
     lastBlinkTime_ = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    scheduleBlinkTick_();    // 聚焦期周期标脏驱动 500ms 闪烁
 }
 
 // ============================================================================
@@ -1376,8 +1537,16 @@ void TextView::toggleStyle_(void (*mod)(TextStyle &)) {
  * @brief 根据字节偏移找到所在行
  */
 std::size_t TextView::lineForByte_(std::size_t pos) const {
-    for (std::size_t i = 0; i < lines_.size(); ++i)
-        if (pos >= lines_[i].startByte && pos <= lines_[i].endByte) return i;
+    // 软换行边界处上一行 endByte == 下一行 startByte：位置归属下一行
+    // （行首 Home 定位下一行行首而非上一行行首）；硬换行 \n 字节位/末行
+    // 文末仍归属本行/末行。
+    for (std::size_t i = 0; i < lines_.size(); ++i) {
+        const auto &ln = lines_[i];
+        if (pos < ln.startByte) continue;
+        if (pos < ln.endByte) return i;
+        const bool sharedWithNext = (i + 1 < lines_.size() && lines_[i + 1].startByte == ln.endByte);
+        if (pos == ln.endByte && !sharedWithNext) return i;
+    }
     if (!lines_.empty() && pos >= lines_.back().endByte) return lines_.size() - 1;
     return 0;
 }
@@ -1579,6 +1748,23 @@ bool TextView::updateCursorBlink_() {
     return false;
 }
 
+void TextView::scheduleBlinkTick_() {
+    if (blinkTimerId_ != 0) return;    // 已运行（幂等，防重复定时器）
+    blinkTimerId_ = CoreTimer::setInterval(250, [this]() {
+        if (!focused_) {
+            stopBlinkTick_();
+            return;
+        }
+        markDirty();    // 驱动 onDraw 内 updateCursorBlink_ 状态切换
+    });
+}
+
+void TextView::stopBlinkTick_() {
+    if (blinkTimerId_ == 0) return;
+    CoreTimer::clear(blinkTimerId_);    // CoreTimer 惰性删除，stale id 调用无害
+    blinkTimerId_ = 0;
+}
+
 // ============================================================================
 // 查找高亮 (M1-⑦)
 // ============================================================================
@@ -1696,6 +1882,8 @@ bool TextView::setPropertyTyped(const char *name, const TypedProp &value) {
 
 void TextView::blur() {
     focused_ = false;
+    cursorVisible_ = false;
+    stopBlinkTick_();    // 失焦停闪烁定时器
     if (binding_) binding_->setString(bindKey_, plainText_);
     markDirty();
 }

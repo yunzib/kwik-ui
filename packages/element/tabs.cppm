@@ -37,7 +37,10 @@ public:
      */
     explicit Tabs(ViewProps vp, TabsProps tp)
         : View(std::move(vp)), tp_(std::move(tp)),
-          lastParsedIndex_(tp_.selectedIndex) {}
+          lastParsedIndex_(tp_.selectedIndex) {
+        tp_.selectedIndex = clampIndex(static_cast<int>(tp_.items.size()), tp_.selectedIndex);
+        lastParsedIndex_ = tp_.selectedIndex;
+    }
 
     /** @brief reconcile 属性覆盖；items 增减即请求重排（layoutTabs 在测量期
      *  重建 tabWidths_/tabLayouts_），防旧向量与新 items 尺寸失配越界。
@@ -68,6 +71,12 @@ protected:
     bool onEvent(const DispatchEvent &event) override;
 
 private:
+    /// @brief selectedIndex 夹紧到有效标签范围（空列表归 0）
+    static int clampIndex(int count, int idx) {
+        if (count <= 0) return 0;
+        return std::clamp(idx, 0, count - 1);
+    }
+
     TabsProps tp_;
     int lastParsedIndex_ = 0;    // 上一轮解析的 selectedIndex（applyTabsProps 门控基准；显式构造时对齐 tp_.selectedIndex，同 StackIndex.lastParsedIndex_ 初始化）
     int hoveredTab_ = -1;        // 悬停标签索引（HoverMove/HoverLeave 子区域跟踪）

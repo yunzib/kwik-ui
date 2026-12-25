@@ -2898,6 +2898,548 @@ static void test_layout_155a_b_fixes() {
     }
 }
 
+// ============================================================================
+// 行为锁: 156 布局子项收尾 + 151/152 布局生命周期 + 通用 transform/opacity
+// ① LayerView 初始 active 激活 / 离树防御 / 自由模态阻断 / position 规范化
+// ② Tabs selectedIndex 夹紧；Expansion 显式宽度与头行带绘制顺序
+// ③ DateTimePicker 面板横向 clamp / mode 运行期同步 / 非当月格可点选不关闭
+// ④ Table 行点击滚动补偿 / 无界高视口封顶 / reconcile 全等门
+// ⑤ TextView/Input/TextArea 显式宽高 border-box / placeholder / 编辑重排 / Home-End
+// ⑥ ListLayout/LazyList header/footer 生命周期遍历；LazyList 清源解绑
+// ⑦ transform/opacity 包裹自绘 onDraw 内容
+// ============================================================================
+static void test_layout_156_remaining() {
+    auto near = [](float a, float b) { return std::abs(a - b) < 1.0f; };
+
+    // ① LayerView
+    {
+        LayerProps lp;
+        lp.active = true;
+        lp.modal = true;
+        lp.width = 100;
+        lp.height = 50;
+        lp.position = "topleft";    // 大小写/拼写变体应归一化为 topLeft
+        lp.offsetX = 10;
+        lp.offsetY = 20;
+        auto layer = std::make_unique<LayerView>(ViewProps{}, lp);
+        LayerView *pl = layer.get();
+        CHECK(pl->getProperty("position") == "topLeft");
+        CHECK(pl->setProperty("position", "TOP-RIGHT"));
+        CHECK(pl->getProperty("position") == "topRight");
+        // 离树 activate/deactivate 不空指针
+        pl->setProperty("active", "false");
+        pl->setProperty("active", "true");
+        pl->layout(Rect{0, 0, 20, 20});
+
+        // 初始 active=true：接入 LayerStack 后首次布局自动注册并全屏
+        View page;
+        page.props.width = 400;
+        page.props.height = 300;
+        LayerStack stack;
+        page.setTreeService(View::kSvcLayerStack, &stack);
+        stack.setBase(&page);
+        LayerProps alp;
+        alp.active = true;
+        alp.width = 100;
+        alp.height = 50;
+        alp.position = "topleft";
+        alp.offsetX = 10;
+        alp.offsetY = 20;
+        alp.padding = EdgeInsets{0};    // 默认 padding 24 会内缩内容区，定位断言用零内边距
+        auto activeLayer = std::make_unique<LayerView>(ViewProps{}, alp);
+        LayerView *alpv = activeLayer.get();
+        auto child = std::make_unique<View>();
+        child->props.width = 20;
+        child->props.height = 10;
+        child->props.background = Color{1, 2, 3, 255};
+        View *chp = child.get();
+        alpv->addChild(std::move(child));
+        page.addChild(std::move(activeLayer));
+        page.layout(Rect{0, 0, 400, 300});
+        CHECK(stack.layerCount() == 1);
+        CHECK(near(alpv->frame.width, 400) && near(alpv->frame.height, 300));
+        CHECK(near(chp->frame.x, 10) && near(chp->frame.y, 20));    // topleft + offset 生效
+
+        // 树服务接线后补通知入口 notifyTreeServicesReady：初始 active 层无需等待
+        // 父链重排即注册（runtime 在 setTreeService 后调用同一入口）
+        View page2;
+        page2.props.width = 400;
+        page2.props.height = 300;
+        page2.layout(Rect{0, 0, 400, 300});
+        LayerStack stack2;
+        page2.setTreeService(View::kSvcLayerStack, &stack2);
+        stack2.setBase(&page2);
+        LayerProps alp2 = alp;
+        auto layer2 = std::make_unique<LayerView>(ViewProps{}, alp2);
+        LayerView *alpv2 = layer2.get();
+        page2.addChild(std::move(layer2));
+        CHECK(stack2.layerCount() == 0);    // 仅加入父链不触发注册
+        page2.notifyTreeServicesReady();
+        CHECK(stack2.layerCount() == 1);
+        CHECK(near(alpv2->frame.width, 400) && near(alpv2->frame.height, 300));
+
+        // 自由模式 modal 遮罩阻断命中；非 modal / transparent 放行
+        LayerProps flp;
+        flp.active = true;
+        flp.modal = true;
+        LayerView freeLayer(ViewProps{}, flp);
+        View *fv = &freeLayer;
+        CHECK(fv->hitTest(Point{50, 50}) == &freeLayer);
+        freeLayer.setProperty("modal", "false");
+        CHECK(fv->hitTest(Point{50, 50}) == nullptr);
+        freeLayer.setProperty("modal", "true");
+        freeLayer.setProperty("transparent", "true");
+        CHECK(fv->hitTest(Point{50, 50}) == nullptr);
+    }
+
+    // ② Tabs selectedIndex 夹紧
+    {
+        TabsProps tp;
+        tp.items = {"A", "B", "C"};
+        tp.selectedIndex = 99;
+        Tabs tabs(ViewProps{}, tp);
+        CHECK(tabs.selectedIndex() == 2);
+        CHECK(tabs.setProperty("selectedIndex", "-7"));
+        CHECK(tabs.selectedIndex() == 0);
+        tp.selectedIndex = -3;
+        Tabs t2(ViewProps{}, tp);
+        CHECK(t2.selectedIndex() == 0);
+        tp.selectedIndex = 5;
+        t2.applyTabsProps(tp);
+        CHECK(t2.selectedIndex() == 2);
+    }
+
+    // ② Expansion 显式宽度 + 头行带绘制在自身背景之后
+    {
+        struct ExpProbe : Expansion {
+            using Expansion::Expansion;
+            using Expansion::onMeasure;
+        };
+        ExpansionProps ep;
+        ep.headerHeight = 20;
+        ep.headerBackground = Color{10, 20, 30, 255};
+        ViewProps vp;
+        vp.width = 120;
+        vp.height = 60;
+        vp.background = Color{200, 210, 220, 255};
+        ExpProbe ex(vp, ep);
+        Size s = ex.onMeasure(Constraints{0, 400, 0, 400});
+        CHECK(near(s.width, 120));    // 显式宽度不再被 maxWidth 覆写
+
+        ViewProps runVp;
+        runVp.width = 120;
+        runVp.height = 60;
+        runVp.background = Color{200, 210, 220, 255};
+        Expansion ex2(runVp, ep);
+        auto hdr = std::make_unique<View>();
+        hdr->props.height = 10;
+        auto body = std::make_unique<View>();
+        body->props.height = 20;
+        ex2.addChild(std::move(hdr));
+        ex2.addChild(std::move(body));
+        ex2.layout(Rect{0, 0, 120, 60});
+        ex2.props.visible = true;
+        Graphics g;
+        g.beginFrame();
+        ex2.markAllDirty();
+        ex2.draw(g);
+        g.endFrame();
+        auto pub = ex2.publishedList();
+        CHECK(pub != nullptr);
+        if (pub) {
+            int bgIdx = -1, bandIdx = -1;
+            const auto &cmds = pub->commands();
+            for (std::size_t i = 0; i < cmds.size(); ++i) {
+                if (auto *rr = std::get_if<FillRoundedRectCmd>(&cmds[i])) {
+                    if (rr->color.r == 200 && rr->color.g == 210 && rr->color.b == 220) bgIdx = (int)i;
+                }
+                if (auto *fr = std::get_if<FillRectCmd>(&cmds[i])) {
+                    if (fr->color.r == 10 && fr->color.g == 20 && fr->color.b == 30) bandIdx = (int)i;
+                }
+            }
+            CHECK(bgIdx >= 0 && bandIdx > bgIdx);    // 带底色在自身背景之后，不被覆盖
+        }
+    }
+
+    // ③ DateTimePicker：面板横向 clamp / mode 运行期同步 / 非当月格点击不关闭
+    {
+        View page;
+        page.props.width = 400;
+        page.props.height = 400;
+        LayerStack stack;
+        page.setTreeService(View::kSvcLayerStack, &stack);
+        stack.setBase(&page);
+
+        DateTimePickerProps dp;
+        dp.value = "2026-08-13";
+        auto dt = std::make_unique<DateTimePicker>(ViewProps{}, dp);
+        DateTimePicker *pd = dt.get();
+        pd->props.width = 320;
+        pd->props.height = 40;
+        pd->props.absolute = true;
+        pd->props.absLeft = 250;    // 触发区靠近右缘，面板宽 234 必然越界
+        pd->props.absTop = 20;
+        page.addChild(std::move(dt));
+        page.layout(Rect{0, 0, 400, 400});
+        Rect pr = pd->panelRect();
+        CHECK(pr.x >= 0 && pr.x + pr.width <= 400.0f);    // 横向 clamp 在视口内
+
+        pd->setOpen(true);
+        CHECK(pd->isOpen());
+        CHECK(!pd->children.empty());
+        View *panel = pd->children.back().get();
+        const float dateW = panel->frame.width;
+        // 点非当月补格：应选中上月日期并保持面板打开（此前落入空白 cancel 关闭）
+        auto cal = DateTimePicker::calendarLayout(dp, PickerMode::Date);
+        Point cellPt{panel->frame.x + cal.gridX + dp.cellSize * 0.5f,
+                     panel->frame.y + cal.gridY + dp.cellSize * 0.5f};
+        EventTarget *hit = stack.hitTest(cellPt);
+        CHECK(hit != nullptr);
+        if (hit) {
+            DispatchEvent tap;
+            tap.type = DispatchEvent::Type::Tap;
+            tap.globalX = cellPt.x;
+            tap.globalY = cellPt.y;
+            hit->onEvent(tap);
+        }
+        CHECK(pd->isOpen());
+        CHECK(pd->pendingHas() && pd->pendingM() != 8);    // 已切到上月补格日期
+
+        // mode 运行期同步：date → time 面板 frame 尺寸随之更新
+        CHECK(pd->setProperty("mode", "time"));
+        CHECK(pd->pickerMode() == PickerMode::Time);
+        CHECK(pd->isOpen());
+        CHECK(panel->frame.width < dateW);    // time 面板比 date 窄
+        pd->setOpen(false);
+    }
+
+    // ④ Table：行点击滚动补偿 / 无界高视口封顶 / reconcile 全等门
+    {
+        struct FixedSrc : TableDataSource {
+            int rows = 10;
+            int rowCount() const override { return rows; }
+            std::string cellText(int row, const std::string &) const override { return "r" + std::to_string(row); }
+        };
+        struct TableProbe156 : Table {
+            using Table::Table;
+            using Table::onMeasure;
+            using Table::onEvent;
+        };
+        struct ScrollHost : View {
+            Point scrollCompensation() const override { return {0.0f, 100.0f}; }
+        };
+        TableProps tp;
+        tp.columns = {{"c", "c", 300, 0, "left"}};
+        ScrollHost host;
+        auto t = std::make_unique<TableProbe156>(ViewProps{}, tp);
+        t->props.width = 300;
+        t->props.height = 140;
+        t->setData(std::make_unique<FixedSrc>());
+        int clicked = -1;
+        t->handlers.onRowClick = [&clicked](const RowArgs &a) { clicked = a.index; };
+        TableProbe156 *tp156 = t.get();
+        host.addChild(std::move(t));
+        tp156->layout(Rect{0, 0, 300, 140});
+        DispatchEvent tap;
+        tap.type = DispatchEvent::Type::Tap;
+        tap.globalX = 150;
+        tap.globalY = 36 + 2 * 32 + 5 - 100;    // 外层滚动 100：屏幕坐标 = 未滚动坐标 - 100
+        tp156->onEvent(tap);
+        CHECK(clicked == 2);
+
+        // 无界高（ScrollView 纵向子约束）：按根视口封顶，保留虚拟化/冻结表头
+        TableProbe156 ub(ViewProps{}, tp);
+        auto many = std::make_unique<FixedSrc>();
+        many->rows = 50;
+        ub.setData(std::move(many));
+        Size sz = ub.onMeasure(Constraints{0, 1000, 0, Constraints::INF});
+        CHECK(sz.height > 0 && sz.height < 36.0f + 50 * 32.0f);
+
+        // reconcile 全等门：同解析值零 layout request；变化才请求
+        TableProbe156 gate(ViewProps{}, tp);
+        gate.clearLayoutRequest();
+        gate.applyTableProps(tp);
+        CHECK(!gate.hasLayoutRequest());
+        TableProps tp2 = tp;
+        tp2.rowHeight = 40;
+        gate.applyTableProps(tp2);
+        CHECK(gate.hasLayoutRequest());
+    }
+
+    // ⑤ TextView / Input / TextArea：border-box 尺寸 / placeholder / 编辑重排 / Home-End
+    {
+        struct TVProbe156 : TextView {
+            using TextView::TextView;
+            using TextView::onMeasure;
+            using TextView::onEvent;
+        };
+        TextViewProps tvp;
+        tvp.value = "ab\ncd";
+        ViewProps vp;
+        vp.width = 120;
+        vp.height = 80;
+        vp.padding = EdgeInsets{10};
+        TVProbe156 tv(vp, tvp);
+        Size s = tv.onMeasure(Constraints{0, 400, 0, 400});
+        CHECK(near(s.width, 120) && near(s.height, 80));    // 显式宽高含 padding（border-box）
+
+        View &tvView = tv;
+        tv.focus();
+        tv.clearLayoutRequest();
+        DispatchEvent ch;
+        ch.type = DispatchEvent::Type::CharInput;
+        ch.charCode = 'Z';
+        tvView.onEvent(ch);
+        CHECK(tv.value() == "Zab\ncd");    // 编辑生效
+        CHECK(tv.hasLayoutRequest());      // 编辑后触发重排（自动宽高）
+        // placeholder 属性运行期变更触发重排/重绘（不再死属性）
+        tv.clearLayoutRequest();
+        TextViewProps ph;
+        ph.value = "ab\ncd";
+        ph.placeholder = "placeholder";
+        ph.placeholderFontSize = 40;
+        tv.applyTextViewProps(ph);
+        CHECK(tv.hasLayoutRequest());
+        // placeholderFontSize 参与自动高度测量（无字体环境回退一行占位行高）
+        struct EmptyTVProbe : TextView {
+            using TextView::TextView;
+            using TextView::onMeasure;
+        };
+        TextViewProps ph2;
+        ph2.placeholder = "placeholder";
+        ph2.placeholderFontSize = 40;
+        EmptyTVProbe tvEmpty(ViewProps{}, ph2);
+        Size sEmpty = tvEmpty.onMeasure(Constraints{0, 400, 0, 400});
+        CHECK(sEmpty.height >= 40.0f * 1.4f);
+
+        InputProps ip;
+        ip.value = "abcdefghijklmnopqrstuvwxyz";
+        ViewProps ivp;
+        ivp.width = 100;
+        ivp.height = 40;
+        ivp.padding = EdgeInsets{10};
+        Input in(ivp, ip);
+        Size is = in.measure(Constraints::loose(Size{400, 400}));
+        CHECK(near(is.width, 100) && near(is.height, 40));
+        // 外部值变短后光标夹紧：Backspace 不越界崩溃
+        View &iv = in;
+        DispatchEvent focus;
+        focus.type = DispatchEvent::Type::FocusGained;
+        iv.onEvent(focus);
+        in.clearLayoutRequest();
+        InputProps shortP = ip;
+        shortP.value = "x";
+        in.applyInputProps(shortP);
+        DispatchEvent back;
+        back.type = DispatchEvent::Type::KeyAction;
+        back.keyCode = 8;
+        iv.onEvent(back);
+        CHECK(in.value().empty());
+        CHECK(in.hasLayoutRequest());
+
+        struct TAProbe156 : TextArea {
+            using TextArea::TextArea;
+            using TextArea::onMeasure;
+            using TextArea::onEvent;
+        };
+        TextAreaProps tap;
+        tap.value = "ab\ncd";
+        ViewProps tvpR;
+        tvpR.width = 120;
+        tvpR.height = 80;
+        tvpR.padding = EdgeInsets{10};
+        TAProbe156 ta(tvpR, tap);
+        Size ts = ta.onMeasure(Constraints{0, 400, 0, 400});
+        CHECK(near(ts.width, 120) && near(ts.height, 80));
+        View &taView = ta;
+        ta.focus();
+        ta.clearLayoutRequest();
+        DispatchEvent taCh;
+        taCh.type = DispatchEvent::Type::CharInput;
+        taCh.charCode = 'Z';
+        taView.onEvent(taCh);
+        CHECK(ta.value() == "ab\ncdZ");
+        CHECK(ta.hasLayoutRequest());
+    }
+
+    // ⑥ header/footer 生命周期遍历 + LazyList 清源解绑
+    {
+        ListLayout list;
+        list.header = std::make_unique<View>();
+        list.footer = std::make_unique<View>();
+        int detached = 0;
+        list.forEachDetachedChild([&](View *) { ++detached; });
+        CHECK(detached == 2);
+
+        struct CountingSource : LazyListSource {
+            int items = 5;
+            mutable int discards = 0;
+            int itemCount() const override { return items; }
+            std::unique_ptr<View> buildItem(int) const override {
+                auto v = std::make_unique<View>();
+                v->props.height = 20;
+                return v;
+            }
+            void discardItem(int, View *) const override { ++discards; }
+        };
+        LazyListProps lp;
+        lp.itemHeight = 20;
+        LazyList lazy{ViewProps{}, ScrollViewProps{}, lp};
+        lazy.setHeader(std::make_unique<View>());
+        lazy.setFooter(std::make_unique<View>());
+        int lazyDetached = 0;
+        lazy.forEachDetachedChild([&](View *) { ++lazyDetached; });
+        CHECK(lazyDetached == 2);
+        auto src = std::make_unique<CountingSource>();
+        CountingSource *raw = src.get();
+        lazy.setDataSource(std::move(src));
+        lazy.layout(Rect{0, 0, 200, 100});
+        CHECK(!lazy.children.empty());
+        lazy.clearDataSource();    // 移除 items/source 后清窗 + 解绑旧行
+        CHECK(lazy.children.empty());
+        CHECK(raw->discards > 0);
+    }
+
+    // ⑦ transform / opacity 覆盖自绘 onDraw 内容（不仅 View 装饰域）
+    {
+        struct Painted : View {
+            void onDraw(Graphics &g) override { g.drawRect(Rect{0, 0, 10, 10}, Color{200, 0, 0, 255}); }
+        };
+        Painted p;
+        p.props.width = 10;
+        p.props.height = 10;
+        p.props.opacity = 0.5f;
+        p.props.transform = Transform{5.0f, 0.0f, 0.0f, 1.0f};
+        p.layout(Rect{0, 0, 10, 10});
+        Graphics g;
+        g.beginFrame();
+        p.draw(g);
+        g.endFrame();
+        auto pub = p.publishedList();
+        CHECK(pub != nullptr);
+        if (pub) {
+            bool found = false;
+            for (const auto &cmd : pub->commands()) {
+                if (auto *fr = std::get_if<FillRectCmd>(&cmd)) {
+                    found = true;
+                    CHECK(fr->color.r == 200 && std::abs((int)fr->color.a - 127) <= 1);
+                    CHECK(std::abs(fr->t.m02 - 5.0f) < 0.01f);
+                }
+            }
+            CHECK(found);
+        }
+
+        // 父级 transform/opacity 变更须重编子级清单（子级命令矩阵/透明度
+        // 烘焙自父级绘制状态，恢复默认值也须刷新；仅标父级脏会复用旧缓存）
+        auto parent = std::make_unique<View>();
+        parent->props.width = 50;
+        parent->props.height = 50;
+        auto child = std::make_unique<Painted>();
+        child->props.width = 20;
+        child->props.height = 10;
+        Painted *cp = child.get();
+        parent->addChild(std::move(child));
+        parent->layout(Rect{0, 0, 50, 50});
+        auto childCmd = [&]() -> const FillRectCmd * {
+            Graphics gg;
+            gg.beginFrame();
+            parent->draw(gg);
+            gg.endFrame();
+            const FillRectCmd *found = nullptr;
+            std::function<void(const DisplayList &)> walk = [&](const DisplayList &l) {
+                for (const auto &cmd : l.commands()) {
+                    if (auto *fr = std::get_if<FillRectCmd>(&cmd)) {
+                        if (fr->color.r == 200 && fr->color.g == 0 && fr->color.b == 0) found = fr;
+                    }
+                }
+                for (const auto &[pos, sub] : l.subtrees()) {
+                    if (sub) walk(*sub);
+                }
+            };
+            if (auto p = parent->publishedList()) walk(*p);
+            return found;
+        };
+        const FillRectCmd *c0 = childCmd();
+        CHECK(c0 != nullptr);
+        if (c0) {
+            CHECK(c0->color.a == 255 && std::abs(c0->t.m02) < 0.01f);
+        }
+        CHECK(parent->setProperty("opacity", "0.5"));
+        const FillRectCmd *c1 = childCmd();
+        CHECK(c1 != nullptr);
+        if (c1) CHECK(std::abs((int)c1->color.a - 127) <= 1);
+        CHECK(parent->setProperty("transform", "10,0,0,1"));
+        const FillRectCmd *c2 = childCmd();
+        CHECK(c2 != nullptr);
+        if (c2) CHECK(std::abs(c2->t.m02 - 10.0f) < 0.01f);
+        CHECK(parent->setProperty("opacity", "1"));
+        CHECK(parent->setProperty("transform", "0,0,0,1"));
+        const FillRectCmd *c3 = childCmd();
+        CHECK(c3 != nullptr);
+        if (c3) {
+            CHECK(c3->color.a == 255);
+            CHECK(std::abs(c3->t.m02) < 0.01f);
+        }
+        (void)cp;
+    }
+
+    // ⑧ 密码复制拦截 + 粘贴控制符清洗（Input/TextArea）
+    {
+        struct MiniClip : ClipboardService {
+            std::string next;
+            std::string last;
+            int setCalls = 0;
+            bool getText(std::string &out) override {
+                out = next;
+                return true;
+            }
+            bool setText(const std::string &t) override {
+                last = t;
+                ++setCalls;
+                return true;
+            }
+        } clip;
+        InputProps pip;
+        pip.value = "secret";
+        pip.isPassword = true;
+        Input pin(ViewProps{}, pip);
+        pin.setTreeService(View::kSvcClipboard, &clip);
+        View &pv = pin;
+        DispatchEvent focus;
+        focus.type = DispatchEvent::Type::FocusGained;
+        pv.onEvent(focus);
+        DispatchEvent keyC;
+        keyC.type = DispatchEvent::Type::KeyAction;
+        keyC.keyCode = 0x43;
+        keyC.modifiers = 0x01;
+        pv.onEvent(keyC);
+        CHECK(clip.setCalls == 0);    // 密码模式 Ctrl+C 不得写入剪贴板
+
+        InputProps nip;
+        nip.isNumber = true;
+        Input nin(ViewProps{}, nip);
+        nin.setTreeService(View::kSvcClipboard, &clip);
+        View &nv = nin;
+        nv.onEvent(focus);
+        clip.next = "a1\r\n.2b";
+        DispatchEvent keyV;
+        keyV.type = DispatchEvent::Type::KeyAction;
+        keyV.keyCode = 0x56;
+        keyV.modifiers = 0x01;
+        nv.onEvent(keyV);
+        CHECK(nin.value() == "1.2");    // 单行/数字粘贴过滤非法字符
+
+        TextAreaProps tap;
+        TextArea ta(ViewProps{}, tap);
+        ta.setTreeService(View::kSvcClipboard, &clip);
+        View &tv = ta;
+        tv.onEvent(focus);
+        clip.next = std::string("ab\r\n\001cd");
+        tv.onEvent(keyV);
+        CHECK(ta.value() == "ab\ncd");    // 多行粘贴：CRLF 规整 + 控制符过滤
+    }
+}
+
 // ── 行为锁: Grid 测量子级 + 显式高度优先（C4 修复回归防线）──
 // 自适应（无界父）测高 = 行高包络（原实现直接取 INF → 滚动范围无限）；
 // 显式 px 高度绝不被内容高顶掉（10-02 退回项的"改写 h"不复活）。
@@ -4259,6 +4801,17 @@ static void test_paste_maxlength() {
     tb.onEvent(key);
     CHECK(ta.value() == "中文字");    // 换行也计入 maxLength，已满不插入
     CHECK(taFires == taAfter);
+
+    // TextView 粘贴同口径：富文本/纯文本均按剩余码点额度截断，过滤控制符
+    TextViewProps tvp;
+    tvp.maxLength = 3;
+    TextView tv(ViewProps{}, tvp);
+    tv.setTreeService(View::kSvcClipboard, &clip);
+    View &tvb = tv;
+    tvb.onEvent(focus);
+    clip.nextGet = "中\x01文字符";
+    tvb.onEvent(key);
+    CHECK(tv.value() == "中文字");
 }
 
 // ── 行为锁: State 嵌套变更 ──
@@ -8915,6 +9468,7 @@ int main() {
     test_unified_out_of_flow_model();
     test_layout_165_capabilities();
     test_layout_155a_b_fixes();
+    test_layout_156_remaining();
     test_c4_grid_measure_children();
     test_grid_layout_full();    // Grid auto-flow/dense/span 占位/夹紧/对齐/自动行高
     test_4b_list_hittest_and_boundary();

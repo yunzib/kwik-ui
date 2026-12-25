@@ -29,7 +29,9 @@ docsite: textarea（五节：非受控读写 / ref 绑定与 onChange / 外观�
 ```
 
 > `maxLength` 按字符数（码点）计，换行也计入；粘贴超出剩余额度时按 UTF-8
-> 边界截断，额度已满不插入、不触发 `onChange`。
+> 边界截断，额度已满不插入、不触发 `onChange`。粘贴同时清洗控制符
+> （保留换行，CRLF/CR 规整为 LF）；显式宽高按 border-box 含 padding 测量，
+> 文本/字号/rows 变化触发重排（无界父自动宽按最宽行 + padding）。
 
 ## 编辑与导航
 
@@ -37,6 +39,7 @@ docsite: textarea（五节：非受控读写 / ref 绑定与 onChange / 外观�
 - Enter 顺带通报 `onEnter`：载荷 `e={value}` 为换行已插入后的全文，
   次序 `onChange → onEnter`；多行编辑不失焦（隐式失焦永不触发本槽）
 - 上/下方向键行间导航；Backspace / Delete 删除
+- Home / End 定位到当前 visual line 的行首/行尾（非文档首尾）
 - 光标闪烁、聚焦边框反馈（`focusedBorderColor`）
 
 ## 选区与鼠标交互

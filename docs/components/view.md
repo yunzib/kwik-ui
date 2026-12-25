@@ -303,6 +303,13 @@ Input({ cursor: "text" })                            // 输入框按需声明文
 
 示例：`example.exe pointer_cursor`（左侧点击穿透 + 右侧各形状色块）。
 
+## transform / opacity 作用域
+
+通用 `transform` 与 `opacity`（以及 `disabled` 的 0.45 置灰系数）统一包裹整个
+`View::encodeList` 绘制域：组件覆写 `onDraw` 自绘的文字/图形、子级与统一焦点环
+一并跟随变换与透明度，各组件不再各自重复应用。父级继承绘制状态变化时整棵子树
+重编，从非默认值恢复默认值（如 `opacity:1` / 恒等 transform）不会残留旧缓存矩阵。
+
 ## transform 统一变换
 
 `transform: "tx,ty,rot,scale"` 统一变换（见通用属性表）：`translateX/translateY`

@@ -211,23 +211,7 @@ void Tabs::onDraw(Graphics &graphics) {
     // Log::debug("onDraw entry sel={} childs={}", tp_.selectedIndex, children.size());
     graphics.save();
 
-    // ── 通用变换 ──
-    if (props.transform.has_value()) {
-        auto &t = *props.transform;
-        graphics.translate(t.translateX, t.translateY);
-        if (t.rotate != 0.0f || t.scale != 1.0f) {
-            float cx = frame.x + frame.width * 0.5f;
-            float cy = frame.y + frame.height * 0.5f;
-            graphics.translate(cx, cy);
-            graphics.rotate(t.rotate);
-            graphics.scale(t.scale, t.scale);
-            graphics.translate(-cx, -cy);
-        }
-    }
-    
-    if (props.opacity < 1.0f) {
-        graphics.setOpacity(props.opacity);
-    }
+    // transform / opacity 由 View::encodeList 统一应用（含自绘标签/内容）
 
     // ── 阴影 / 背景 / 边框（统一交互态样式覆盖 + 默认状态层）──
     if (auto shadow = interactionShadow(props.shadow); shadow.has_value()) {
@@ -449,7 +433,9 @@ void Tabs::fireChange() {
 // 触发: requestLayout (重测内容区) + fireChange
 // ═══════════════════════════════════════════════════════════
 void Tabs::setSelectedIndex(int index) {
-    if (index < 0 || index >= static_cast<int>(tp_.items.size())) return;
+    const int count = static_cast<int>(tp_.items.size());
+    if (count <= 0) return;
+    index = clampIndex(count, index);    // 越界输入夹紧到首/末标签
     if (index == tp_.selectedIndex) return;
     tp_.selectedIndex = index;
 
@@ -490,12 +476,15 @@ void Tabs::setSelectedIndex(int index) {
 // 切到 2 → onChange 写 State → rebuild 立刻弹回 0，命令式通路形同虚设
 // （docsite pages/tabs.js 与 test/ui/tabs.js 演示均此症状）
 void Tabs::applyTabsProps(TabsProps tp) {
-    bool indexFresh = (tp.selectedIndex != lastParsedIndex_);
-    lastParsedIndex_ = tp.selectedIndex;
-    int runtime = tp_.selectedIndex;    // 命令式运行值（须在覆盖前捕获）
+    const int count = static_cast<int>(tp.items.size());
+    const int parsedIndex = clampIndex(count, tp.selectedIndex);
+    bool indexFresh = (parsedIndex != lastParsedIndex_);
+    lastParsedIndex_ = parsedIndex;
+    int runtime = clampIndex(count, tp_.selectedIndex);    // 命令式运行值（夹紧到新标签数）
     bool indexTookOver = false;
-    if (indexFresh && tp.selectedIndex != runtime) {
+    if (indexFresh && parsedIndex != runtime) {
         indexTookOver = true;           // 声明式 selectedIndex 实际变更 → 接管
+        tp.selectedIndex = parsedIndex;
     } else {
         tp.selectedIndex = runtime;     // 未声明新值：恢复运行值（解析值即运行值：还原无变化）
     }

@@ -1,5 +1,17 @@
 # 更新日志
 
+# 0.6.39 — 2026-12-25
+
+### 修复
+- **Layer 初始激活、命中与位置归一化**：初始 `active:true` 图层在树服务接线后自动注册并全屏布局；自由模式 modal 遮罩参与命中阻断；`position` 锚点值对大小写/连字符/下划线归一化；离树或服务未接线的激活/失活/绘制路径做空指针防护。
+- **Tabs 选中索引越界**：构造、reconcile 与 `setProp` 统一将 `selectedIndex` 夹紧到有效标签范围（空列表归 0），避免越界访问和残留空面板。
+- **Expansion 显式宽度被忽略、头行带被背景覆盖**：保留显式 `width`/`widthPct` 不再被父约束宽覆写；绘制顺序改为自身背景 → 头行带底色 → 子级。
+- **日期时间选择器面板越界与非当月格点击**：面板增加横向视口 clamp；前导/尾随补格解析为真实上月/下月日期不再误触取消关闭；展开期间值或 `mode` 运行期变化同步 pending、滚轮与面板尺寸。
+- **Table 滚动补偿与高数据虚拟化**：行点击和滚动条命中补祖先 `scrollCompensation`；父高度无界时按根视口封顶保留内部滚动与冻结表头；reconcile 新增解析值全等门避免无变化重排。
+- **Input/TextArea/TextView 尺寸测量与编辑收口**：显式宽高统一 border-box（显式值含 padding），自动宽高按内容/约束解析；TextView 占位符参与自动测量与绘制，编辑与字号/rows 变更补 `requestLayout`；Home/End 改为当前行行首/行尾；TextView 光标闪烁恢复状态更新并补周期重绘定时器；Input 换值光标夹紧到 UTF-8 边界、密码模式禁复制、粘贴校验控制符与数字白名单；TextArea/TextView 粘贴清洗控制符并遵守 `maxLength`。
+- **transform/opacity 未覆盖自绘内容**：统一下沉到 `View::encodeList` 包裹完整 `onDraw`（自绘文字/图形、子级与焦点环均跟随），移除组件重复应用；父级继承绘制状态变化整子树重编，恢复默认值不残留旧矩阵或透明度。
+- **List/LazyList 首尾栏生命周期与 LazyList 状态清理**：header/footer 纳入解绑、挂载/卸载通知、主题解析、整树标脏/重排清理与树服务通知；LazyList 换源先按旧源解绑在窗行并新增清源接口，reconcile 支持 `itemBuilder` 身份变化重建数据源、移除 `items`/`source` 或命名源类型失配时清空；List 首尾栏移除/非对象时同步清理；JS children 由数组变为非数组/缺失时清空旧子树并触发卸载。
+
 # 0.6.38 — 2026-12-25
 
 ### 新增（LazyList 滚动交互）

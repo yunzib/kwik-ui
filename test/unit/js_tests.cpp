@@ -33,6 +33,9 @@ import kwik.element.tree_menu;      // TreeMenu（主题覆盖锁直驱）
 import kwik.element.progressring;   // ProgressRing（主题覆盖锁直驱）
 import kwik.element.lazy_list;      // LazyList（ValueSource/CustomSource 适配）
 import kwik.element.lazy_list_source;    // LazyListSource（自定义列表适配）
+import kwik.layout.list_layout;     // ListLayout（header/footer reconcile 生命周期锁）
+import kwik.element.input;          // Input/TextArea/TextView 文字编辑收口锁
+import kwik.element.textarea;
 import kwik.element.textview;       // TextView（State.update 全量重建存活探针）
 import kwik.element.button;         // Button（运行期底色→hover 派生锁）
 import kwik.element.scroll_view;    // ScrollView（ensureVisible 最小位移/边界收口锁）
@@ -1525,6 +1528,157 @@ static void test_native_sources_in_components() {
     registry.clear();
 }
 
+// ── 行为锁: 151/152 布局生命周期与 LazyList 状态清理 ──
+// ① List/LazyList 独立 header/footer 纳入挂载/卸载/解绑遍历；
+// ② LazyList itemBuilder 变更重建 source，items/source 移除清空旧源；
+// ③ JS children 由数组变非数组/缺失时清空旧子节点并触发卸载回调。
+static void test_reconcile_layout_cleanup() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    CHECK(eval_module("layout_cleanup_fixture.mjs", R"JS(
+import { View, Text, List, LazyList } from 'kwikui';
+globalThis.__mounted = 0;
+globalThis.__unmounted = 0;
+globalThis.__lazyUnmounted = 0;
+globalThis.__childUnmounted = 0;
+globalThis.__items = [{ label: 'A' }, { label: 'B' }];
+globalThis.__builderV1 = (it) => Text({ text: 'v1:' + it.label, height: 20 });
+globalThis.__builderV2 = (it) => Text({ text: 'v2:' + it.label, height: 20 });
+globalThis.__listWithHF = () => List({
+  width: 200, height: 100,
+  header: Text({ text: 'hdr', onMount: () => { __mounted++; }, onUnmount: () => { __unmounted++; } }),
+  footer: Text({ text: 'ftr' }),
+}, [Text({ id: 'li', text: 'one' })]);
+globalThis.__listNoHF = () => List({ width: 200, height: 100 }, [Text({ id: 'li', text: 'one' })]);
+globalThis.__lazyV1 = () => LazyList({ width: 200, height: 100, itemHeight: 20, items: __items, itemBuilder: __builderV1 });
+globalThis.__lazyV2 = () => LazyList({ width: 200, height: 100, itemHeight: 20, items: __items, itemBuilder: __builderV2 });
+globalThis.__lazyNoItems = () => LazyList({ width: 200, height: 100, itemHeight: 20 });
+globalThis.__lazyWithHF = () => LazyList({
+  width: 200, height: 100, itemHeight: 20, items: __items, itemBuilder: __builderV1,
+  header: Text({ text: 'lh', onUnmount: () => { __lazyUnmounted++; } }),
+  footer: Text({ text: 'lf' }),
+});
+globalThis.__lazyNoHF = () => LazyList({ width: 200, height: 100, itemHeight: 20, items: __items, itemBuilder: __builderV1 });
+globalThis.__viewWithChild = () => View({ id: 'v' }, [
+  Text({ id: 'c', text: 'child', onUnmount: () => { __childUnmounted++; } }),
+]);
+globalThis.__viewNoChild = () => ({ type: 'View', props: { id: 'v' } });
+ export default null;
+)JS"));
+
+    auto build = [&](const char *fn) {
+        JSValue d = callGlobalValue(c, fn);
+        CHECK(!JS_IsException(d));
+        return JSValueRef(c, d);
+    };
+
+    // ① ListLayout header/footer：挂载通知、解绑整子树、移除清理并卸载
+    {
+        auto node = build("__listWithHF");
+        auto tree = ElementParser::parseNode(node);
+        auto *ll = dynamic_cast<ListLayout *>(tree.get());
+        CHECK(ll != nullptr && ll->header && ll->footer);
+        if (ll && ll->header && ll->footer) {
+            View *oldHdr = ll->header.get();
+            ll->header->propMeta.set("width", PropType::Float, true);
+            reg.bind(oldHdr, "k", oldHdr, "width");
+            CHECK(reg.hasBinding(oldHdr, "width"));
+            ElementParser::firePendingMounts(tree.get());
+            CHECK(globalInt(c, "__mounted") == 1);    // detached header onMount 可达
+
+            auto node2 = build("__listNoHF");
+            auto next = ElementParser::reconcile(c, node2.raw(), std::move(tree));
+            auto *ll2 = dynamic_cast<ListLayout *>(next.get());
+            CHECK(ll2 != nullptr && ll2->header == nullptr && ll2->footer == nullptr);
+            CHECK(globalInt(c, "__unmounted") == 1);    // header onUnmount 在析构前触发
+            CHECK(!reg.hasBinding(oldHdr, "width"));    // header 子树解绑覆盖
+            tree = std::move(next);
+        }
+    }
+
+    // ② LazyList：header/footer 卸载 + itemBuilder 变更重建 + items 移除清源
+    {
+        auto node = build("__lazyWithHF");
+        auto tree = ElementParser::parseNode(node);
+        auto *lazy = dynamic_cast<LazyList *>(tree.get());
+        CHECK(lazy != nullptr && lazy->dataSource() != nullptr);
+        if (lazy && lazy->dataSource()) {
+            ElementParser::firePendingMounts(tree.get());    // header 进入已挂载态
+            auto node2 = build("__lazyNoHF");
+            auto next = ElementParser::reconcile(c, node2.raw(), std::move(tree));
+            auto *lazy2 = dynamic_cast<LazyList *>(next.get());
+            CHECK(lazy2 != nullptr && lazy2->dataSource() != nullptr);
+            CHECK(globalInt(c, "__lazyUnmounted") == 1);
+            // 下方继续验证同实例 builder/items 清理
+            tree = std::move(next);
+            auto node3 = build("__lazyV2");
+            const void *oldSrc = tree && tree->type() == ElementType::LazyList
+                                     ? static_cast<LazyList *>(tree.get())->dataSource()
+                                     : nullptr;
+            auto next3 = ElementParser::reconcile(c, node3.raw(), std::move(tree));
+            auto *lazy3 = dynamic_cast<LazyList *>(next3.get());
+            CHECK(lazy3 != nullptr && lazy3->dataSource() != nullptr);
+            if (lazy3 && lazy3->dataSource()) {
+                CHECK(static_cast<const void *>(lazy3->dataSource()) != oldSrc);    // builder 身份变化 → 重建 source
+                auto item = lazy3->dataSource()->buildItem(0);
+                auto *txt = dynamic_cast<Text *>(item.get());
+                CHECK(txt != nullptr && txt->text_.text == "v2:A");
+            }
+            auto node4 = build("__lazyNoItems");
+            auto next4 = ElementParser::reconcile(c, node4.raw(), std::move(next3));
+            auto *lazy4 = dynamic_cast<LazyList *>(next4.get());
+            CHECK(lazy4 != nullptr && lazy4->dataSource() == nullptr && lazy4->children.empty());
+            tree = std::move(next4);
+        }
+    }
+
+    // ③ JS items + itemBuilder：builder 函数身份变化识别（JsLazyListSource）
+    {
+        auto node = build("__lazyV1");
+        auto tree = ElementParser::parseNode(node);
+        auto *lazy = dynamic_cast<LazyList *>(tree.get());
+        CHECK(lazy != nullptr && lazy->dataSource() != nullptr);
+        if (lazy && lazy->dataSource()) {
+            const void *src1 = lazy->dataSource();
+            auto item1 = lazy->dataSource()->buildItem(0);
+            auto *txt1 = dynamic_cast<Text *>(item1.get());
+            CHECK(txt1 != nullptr && txt1->text_.text == "v1:A");
+            auto node2 = build("__lazyV2");
+            auto next = ElementParser::reconcile(c, node2.raw(), std::move(tree));
+            auto *lazy2 = dynamic_cast<LazyList *>(next.get());
+            CHECK(lazy2 != nullptr && lazy2->dataSource() != nullptr);
+            if (lazy2 && lazy2->dataSource()) {
+                CHECK(static_cast<const void *>(lazy2->dataSource()) != src1);
+                auto item2 = lazy2->dataSource()->buildItem(0);
+                auto *txt2 = dynamic_cast<Text *>(item2.get());
+                CHECK(txt2 != nullptr && txt2->text_.text == "v2:A");
+            }
+            tree = std::move(next);
+        }
+    }
+
+    // ④ 普通 View children 变为非数组/缺失：旧子树清理 + 卸载回调
+    {
+        auto node = build("__viewWithChild");
+        auto tree = ElementParser::parseNode(node);
+        CHECK(tree != nullptr && tree->type() == ElementType::View && tree->children.size() == 1);
+        if (tree) {
+            ElementParser::firePendingMounts(tree.get());
+            auto node2 = build("__viewNoChild");
+            auto next = ElementParser::reconcile(c, node2.raw(), std::move(tree));
+            CHECK(next != nullptr && next->children.empty());
+            CHECK(globalInt(c, "__childUnmounted") == 1);
+            tree = std::move(next);
+        }
+    }
+
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+
 // ── Channel 命令边界：JS 只发命令，宿主校验后写 SourceWriter ──
 static void test_channel_command_to_source_writer() {
     SourceRegistry registry;
@@ -1845,6 +1999,153 @@ static void test_textview_draw_ink_in_box() {
     active.clear();
     walk2(dl3);
     CHECK(active.empty());
+}
+
+// ── 行为锁: TextView/TextArea placeholder 绘制 + Home/End 行级 + 粘贴校验 ──
+// 需真字体（置于真字体测试段）：placeholder 空文档参与测量并真实出字形；
+// Home/End 在当前 visual line 行首/行尾定位；TextView 粘贴过滤控制符且
+// 遵守 maxLength 剩余码点额度（与 CharInput 同口径）。
+static void test_textview_placeholder_linekeys_paste() {
+    auto &pipe_ = TextRenderPipeline::instance();
+    pipe_.addFontDir("resources/fonts");
+    FontId fid = pipe_.loadFont("NotoSansSC-Regular");
+    CHECK(fid != kInvalidFontId);
+
+    // ① TextView placeholder：自动高度 > 占位字号行高，绘制命令含占位字形与配色
+    {
+        TextViewProps ph;
+        ph.placeholder = "placeholder";
+        ph.placeholderFontSize = 40.0f;
+        ph.placeholderColor = Color{10, 20, 30, 255};
+        ViewProps vp;
+        vp.width = 400.0f;
+        auto tv = std::make_unique<TextView>(std::move(vp), std::move(ph));
+        tv->props.id = "phTv";
+        auto root = std::make_unique<View>();
+        auto *tvp = static_cast<TextView *>(tv.get());
+        root->addChild(std::move(tv));
+        relayoutMirror_(*root, Size{500, 300});
+        CHECK(tvp->frame.height > 40.0f);    // 占位符字号参与自动高度测量
+
+        DisplayList dl;
+        Graphics g;
+        g.beginFrame();
+        g.pushSink(&dl);
+        tvp->markAllDirty();
+        tvp->draw(g);
+        g.popSink();
+        g.endFrame();
+        auto pub = tvp->publishedList();
+        CHECK(pub != nullptr);
+        if (pub) {
+            int glyphs = 0, colored = 0;
+            for (const auto &cmd : pub->commands()) {
+                if (auto *gc = std::get_if<DrawGlyphCmd>(&cmd)) {
+                    ++glyphs;
+                    if (gc->color.r == 10 && gc->color.g == 20 && gc->color.b == 30) ++colored;
+                }
+            }
+            CHECK(glyphs > 0 && colored > 0);
+        }
+    }
+
+    // ② TextView Home/End：硬换行当前行定位（End 停在本行尾、Home 回到本行首）
+    {
+        TextViewProps tp;
+        tp.value = "ab\ncd";
+        ViewProps vp;
+        vp.width = 220.0f;
+        vp.height = 80.0f;
+        vp.padding = EdgeInsets{4};
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 220, 80});
+        View &vv = tv;
+        tv.focus();
+        auto key = [&](std::uint32_t vk) {
+            DispatchEvent ev;
+            ev.type = DispatchEvent::Type::KeyAction;
+            ev.keyCode = vk;
+            vv.onEvent(ev);
+        };
+        auto type = [&](char ch) {
+            DispatchEvent ev;
+            ev.type = DispatchEvent::Type::CharInput;
+            ev.charCode = static_cast<std::uint32_t>(ch);
+            vv.onEvent(ev);
+        };
+        key(35);    // End：首行行尾（"ab" 后、\n 前）
+        type('X');
+        CHECK(tv.value() == "abX\ncd");
+        key(40);    // ArrowDown：第二行
+        key(36);    // Home：第二行行首
+        type('Y');
+        CHECK(tv.value() == "abX\nYcd");
+    }
+
+    // ③ TextArea Home/End：聚焦置文末后 Home 回第二行行首而非文档头
+    {
+        TextAreaProps tp;
+        tp.value = "ab\ncd";
+        ViewProps vp;
+        vp.width = 220.0f;
+        vp.height = 80.0f;
+        vp.padding = EdgeInsets{4};
+        TextArea ta(vp, tp);
+        ta.layout(Rect{0, 0, 220, 80});
+        ta.focus();
+        View &tv = ta;
+        DispatchEvent home;
+        home.type = DispatchEvent::Type::KeyAction;
+        home.keyCode = 36;
+        tv.onEvent(home);
+        DispatchEvent ch;
+        ch.type = DispatchEvent::Type::CharInput;
+        ch.charCode = 'Z';
+        tv.onEvent(ch);
+        CHECK(ta.value() == "ab\nZcd");
+        DispatchEvent end;
+        end.type = DispatchEvent::Type::KeyAction;
+        end.keyCode = 35;
+        tv.onEvent(end);
+        DispatchEvent ch2;
+        ch2.type = DispatchEvent::Type::CharInput;
+        ch2.charCode = '!';
+        tv.onEvent(ch2);
+        CHECK(ta.value() == "ab\nZcd!");
+    }
+
+    // ④ TextView 粘贴校验：控制符过滤 + maxLength 剩余额度截断
+    {
+        struct LocalClip : ClipboardService {
+            std::string text;
+            bool getText(std::string &out) override {
+                out = text;
+                return true;
+            }
+            bool setText(const std::string &t) override {
+                text = t;
+                return true;
+            }
+        } clip;
+        TextViewProps tp;
+        tp.maxLength = 3;
+        TextView tv(ViewProps{}, tp);
+        tv.setTreeService(View::kSvcClipboard, &clip);
+        View &vv = tv;
+        DispatchEvent focus;
+        focus.type = DispatchEvent::Type::FocusGained;
+        vv.onEvent(focus);
+        clip.text = "中\x01文字符";
+        DispatchEvent paste;
+        paste.type = DispatchEvent::Type::KeyAction;
+        paste.keyCode = 0x56;
+        paste.modifiers = 0x01;
+        vv.onEvent(paste);
+        CHECK(tv.value() == "中文字");    // 过滤控制符 + 截到剩余 3 码点
+        clip.text = "zz";
+        vv.onEvent(paste);
+        CHECK(tv.value() == "中文字");    // 已满额度不再插入
+    }
 }
 
 // ── 行为锁: TextView 字形墨迹水平 bearing/x_offset（j 不再右偏压相邻字形）──
@@ -4860,6 +5161,7 @@ int main() {
     test_expr_element_fallback();                // 元素级 expr 兜底局部 reconcile
     test_source_registry_and_writers();
     test_native_sources_in_components();
+    test_reconcile_layout_cleanup();     // 151/152 List/LazyList header/footer/源与 children 清理
     test_channel_command_to_source_writer();
     test_expansion_uncontrolled_state();    // 同上（Expansion ①：defaultOpen 不回灌 + 保活隐藏；纯解析无 storm 面）
     test_expansion_controlled_and_mutex();  // 同上（Expansion ②③：受控 onToggle 通报专用无固写 + 互斥规约）
@@ -4904,6 +5206,7 @@ int main() {
     test_pointer_cursor_parse();
     test_scroll_events_js_surface();
     test_textview_draw_ink_in_box();       // 置末段：真字体（加载后不再有文本度量类测试）
+    test_textview_placeholder_linekeys_paste();    // 置末段：真字体（placeholder 绘制/Home-End/粘贴校验）
     test_textview_glyph_ink_offset();      // 置末段：真字体（TextView j 字形负 bearing 水平定位）
     test_reveal_text_scroll_lock();        // 置末段：真字体 + JS revealText 端到端
     test_dropdown_menu_width_autofit();    // 置末段：真字体 + Dropdown 菜单宽度自适应

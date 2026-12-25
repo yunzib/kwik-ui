@@ -127,8 +127,19 @@ Size Table::onMeasure(Constraints constraints) {
     // 内容固有高 = 表头 + 全部行 + padding（边框纯视觉不占布局；显式高不叠加）
     float intrinsic = (tp_.showHeader ? tp_.headerHeight : 0) + rowCount() * tp_.rowHeight;
     intrinsic += props.padding.vertical();
-    // 小数据 shrink-wrap 保持旧观感；超一屏转视口（主体虚拟化滚动）
-    float h = hasExplicitH ? resolvedH : std::min(intrinsic, constraints.maxHeight);
+    // 小数据 shrink-wrap 保持旧观感；有界高时超一屏转视口；父高度无界
+    //（如纵向 ScrollView 内）按根视口高度封顶，保证内部滚动/虚拟化/冻结表头
+    // 仍生效（否则表格拉成全部行高，内容全部绘制且随外层整体滚走）
+    float h = resolvedH;
+    if (!hasExplicitH) {
+        if (constraints.maxHeight < Constraints::INF) {
+            h = std::min(intrinsic, constraints.maxHeight);
+        } else {
+            const float rootH = rootFrame().height;
+            const float cap = (std::isfinite(rootH) && rootH > 1.0f) ? rootH : 480.0f;
+            h = std::min(intrinsic, cap);
+        }
+    }
     Size limited = applySizeLimits(props, {w, h});
     return constraints.constrain(limited);
 }
@@ -394,9 +405,13 @@ void Table::drawRow(Graphics &g, float x, float y, float h, const std::vector<fl
 //   Pan 族      内容拖拽平移（子级未消费时冒泡接管）+ 释放 fling/回弹
 // ============================================================================
 bool Table::onEvent(const DispatchEvent &event) {
-    // 全局坐标 → 局部坐标
-    float localX = event.globalX - frame.x;
-    float localY = event.globalY - frame.y;
+    // 全局坐标 → 未滚动 frame 域（补祖先滚动容器偏移；嵌套滚动下点击行
+    // 不会因外层 ScrollView 偏移落到错误行/滚动条命中偏移）
+    Point comp = scrollCompensationOf(*this);
+    const float gx = event.globalX + comp.x;
+    const float gy = event.globalY + comp.y;
+    float localX = gx - frame.x;
+    float localY = gy - frame.y;
 
     switch (event.type) {
     case DispatchEvent::Type::Tap: {
@@ -427,7 +442,7 @@ bool Table::onEvent(const DispatchEvent &event) {
 
     case DispatchEvent::Type::PointerDown: {
         if (!tp_.showScrollbar) return View::onEvent(event);
-        Point p{event.globalX, event.globalY};
+        Point p{gx, gy};
 
         // 命中滑块 → 开始拖拽（PanMove 用比例公式让滑块跟随指针 1:1）
         if (vThumb_.contains(p)) {
@@ -476,7 +491,7 @@ bool Table::onEvent(const DispatchEvent &event) {
             float maxY = maxScrollY();
             float thumbH = vThumb_.height;
             float maxTravel = std::max(0.0f, bodyHeight() - thumbH);
-            float ratio = maxTravel > 0 ? (event.globalY - dragGrabY_ - bodyTop()) / maxTravel : 0.0f;
+            float ratio = maxTravel > 0 ? (gy - dragGrabY_ - bodyTop()) / maxTravel : 0.0f;
             setScrollY(std::clamp(ratio * maxY, 0.0f, maxY));
             return true;
         }

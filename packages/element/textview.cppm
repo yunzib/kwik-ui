@@ -128,8 +128,12 @@ public:
         bool paraChanged = tvp.lineHeight != tvp_.lineHeight || tvp.textAlign != tvp_.textAlign
                            || !(tvp.linkColor == tvp_.linkColor)
                            || !(tvp.highlightColor == tvp_.highlightColor);
+        bool placeholderChanged = tvp.placeholder != tvp_.placeholder
+                                  || tvp.placeholderFontSize != tvp_.placeholderFontSize
+                                  || !(tvp.placeholderColor == tvp_.placeholderColor);
 
         tvp_ = std::move(tvp);
+        if (placeholderChanged) placeholderResult_.reset();    // 占位符缓存失效
         if (changed) {
             if (!tvp_.value.empty()) {
                 tvp_.content.clear();
@@ -147,7 +151,10 @@ public:
         // 内容或段落属性变化都影响测量高（行数×行高）→ 必须 requestLayout：
         // P1b 精准标脏后 rebuildTree 不再全量 markAllMeasureDirty，漏调则
         // 内容增长的 TextView 高度不更新（滚动容器 contentSize 停留旧值）
-        if (changed || paraChanged) requestLayout();
+        if (changed || paraChanged || placeholderChanged) {
+            if (placeholderChanged) markDirty();
+            requestLayout();
+        }
     }
 
     ElementType type() const override { return ElementType::TextView; }
@@ -243,12 +250,14 @@ private:
     float lastAvailWidth_ = 0;           ///< 最近一次建行的可用宽度
 
     FontId fontId_ = kInvalidFontId;    ///< TextRenderPipeline 字体 ID，首次 rebuild_ 时初始化
+    std::shared_ptr<TextLayoutResult> placeholderResult_;    ///< 空文档占位符排版缓存
 
     bool focused_ = false;          ///< 聚焦状态
     std::size_t cursorPos_ = 0;          ///< 光标在 plainText_ 中的字节偏移
     std::size_t selectionStart_ = 0;     ///< 选区起点（= cursorPos_ 时无选区）
     bool cursorVisible_ = true;     ///< 光标闪烁可见
     std::uint64_t lastBlinkTime_ = 0;    ///< 上次光标闪烁切换时间戳
+    CoreTimer::Id blinkTimerId_ = 0;     ///< 光标闪烁周期定时器（聚焦期驱动重绘）
     bool draggingSelection_ = false;    ///< 鼠标拖选进行中（PanMove 消费 + 抑制祖先滚动）
     // ── 拖选边缘自动滚动（指针压视口边缘带时无事件到达，须周期定时器驱动）──
     Point dragPointer_{0.0f, 0.0f};         ///< 拖选中最后指针位置（事件域，PanMove 更新、每步重投）
@@ -323,6 +332,10 @@ private:
 
     void fireChange_();
     bool updateCursorBlink_();
+    /// @brief 聚焦期启动光标闪烁定时器（250ms 节拍驱动 markDirty，析构/失焦清理）
+    void scheduleBlinkTick_();
+    /// @brief 停止并清理光标闪烁定时器（幂等；销毁/失焦/失活路径调用）
+    void stopBlinkTick_();
 
     // ── 拖选边缘自动滚动（CoreTimer 周期定时器驱动；设计说明见 textview.cpp 实现区）──
     ScrollView *scrollHost_();           ///< 上溯祖先链找滚动容器（type() 比对，无则 nullptr）

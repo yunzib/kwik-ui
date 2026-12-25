@@ -164,8 +164,7 @@ void ScrollView::onLayout() {
 void ScrollView::onDraw(Graphics &g) {
     if (!props.visible) return;
 
-    g.save();
-    if (props.opacity < 1.0f) g.setOpacity(props.opacity);
+    g.save();    // transform/opacity 由 View::encodeList 统一应用
 
     // ① 背景 + 阴影 + 边框（固定坐标系，同 ListLayout；统一交互态样式覆盖）
     Rect drawRect = frame;

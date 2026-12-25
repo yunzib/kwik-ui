@@ -32,7 +32,9 @@ docsite: input（五节：基础绑定 / 外观定制 / 输入约束 / onChange 
 ```
 
 > `maxLength` 按字符数（码点）计；粘贴超出剩余额度时按 UTF-8 边界截断，
-> 额度已满不插入、不触发 `onChange`。
+> 额度已满不插入、不触发 `onChange`。粘贴同时校验字符：单行剔除换行与控制符，
+> 数字模式仅保留数字/符号；显式宽高按 border-box 含 padding 测量，占位符/字号
+> 参与自动宽高并在运行期修改时触发重排。
 
 ## 数字模式 (type:"number")
 
@@ -69,8 +71,8 @@ Input({ type:"number", min:0, max:100, step:5,
 - 编辑/键盘导航（方向键、Home/End、输入、删除）即折叠选区
 - 与 Text `selectable` / TextView / TextArea 共用全树唯一选区（他处开
   新选区时自动折叠）
-- **密码模式（type:"password"）不参与选区**（拖选/双击/Ctrl+A/X 跳过，
-  防掩码串复制歧义）
+- **密码模式（type:"password"）不参与选区**（拖选/双击/Ctrl+A/X/C 跳过，
+  防掩码串复制歧义；Ctrl+C 不写入剪贴板）
 
 ## 焦点面（focus/blur + Tab 遍历）
 

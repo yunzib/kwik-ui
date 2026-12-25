@@ -113,6 +113,8 @@ public:
      * 新值（确认后 onChange 写 State 触发的常见路径），保留已提交选中与
      * 视图月份——否则未声明 value 的选择器每次 reconcile 恒被清回未选 */
     void applyDateTimePickerProps(const DateTimePickerProps &dp);
+    /** @brief 展开态下把 pending/滚轮/面板 frame 同步到最新选择与 mode */
+    void syncOpenPanelFromSelection();
 
 protected:
     Size onMeasure(Constraints constraints) override;

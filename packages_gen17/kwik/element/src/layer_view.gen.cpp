@@ -74,17 +74,17 @@ View *LayerView::findTarget() {
     return nullptr;
 }
 
-// ── 容器模式定位：视口 9 锚点（复用 Dialog 算法）──
+// ── 容器模式定位：视口 9 锚点（复用 Dialog 算法；position 已规范化）──
 float LayerView::calcContentX(float cw, float rw) const {
     const auto &pos = lp_.position;
-    if (pos.find("Left") != std::string::npos) { return lp_.offsetX; }
-    if (pos.find("Right") != std::string::npos) { return rw - cw - lp_.offsetX; }
+    if (pos == "left" || pos == "topLeft" || pos == "bottomLeft") { return lp_.offsetX; }
+    if (pos == "right" || pos == "topRight" || pos == "bottomRight") { return rw - cw - lp_.offsetX; }
     return (rw - cw) * 0.5f + lp_.offsetX;
 }
 float LayerView::calcContentY(float ch, float rh) const {
     const auto &pos = lp_.position;
-    if (pos.find("top") != std::string::npos) { return lp_.offsetY; }
-    if (pos.find("bottom") != std::string::npos) { return rh - ch - lp_.offsetY; }
+    if (pos == "top" || pos == "topLeft" || pos == "topRight") { return lp_.offsetY; }
+    if (pos == "bottom" || pos == "bottomLeft" || pos == "bottomRight") { return rh - ch - lp_.offsetY; }
     return (rh - ch) * 0.5f + lp_.offsetY;
 }
 
@@ -134,8 +134,16 @@ Size LayerView::onMeasure(Constraints) {
 // ── onLayout：双模式 ──
 void LayerView::onLayout() {
     if (!lp_.active) return;
-    auto *base = layersOf(this)->base();    // View* 即可，frame public
+    // 离树/服务未接线时安全跳过；初始 active=true 在首次有 LayerStack+base 的
+    // 布局路径中补注册（构造期尚无树服务，不能直接 activate）
+    auto *ls = layersOf(this);
+    if (!ls) return;
+    auto *base = ls->base();    // View* 即可，frame public
     if (!base) return;
+    if (!registered_) {
+        activate();    // 注册 + 全屏 measure/layout + 焦点同步；重入 onLayout 时已 registered
+        return;
+    }
     Rect rf = base->frame;
     frame = rf;    // 层始终全屏（mask 用）
 
@@ -257,8 +265,8 @@ EventTarget *LayerView::hitTest(Point p) {
     // box-none：自身不参与（modal 拦截一并关闭，子节点照常）
     if (!hitTestSelfAllowed()) return nullptr;
     if (lp_.transparent) return nullptr;
-    if (isContainerMode()) return lp_.modal ? this : nullptr;
-    return nullptr;
+    // 容器模式与自由模式同口径：modal 遮罩全屏拦截（自由模式无容器边框也不得穿透）
+    return lp_.modal ? this : nullptr;
 }
 
 // ── onEvent：ESC 关 / mask 点击关 / 内容消耗 ──
@@ -296,7 +304,7 @@ void LayerView::draw(Graphics &g) {
         publishEmptyList(g);
         if (registered_) {
             // 摘除完成，此刻才真正注销（deactivate 只置状态，见下）
-            layersOf(this)->unregisterLayerView(this);
+            if (auto *ls = layersOf(this)) ls->unregisterLayerView(this);
             registered_ = false;
             drawnElsewhere_ = false;
         }
@@ -306,8 +314,19 @@ void LayerView::draw(Graphics &g) {
 }
 
 // ── activate / deactivate（经 layersOf 上行本树层树，不依赖 RootView）──
+void LayerView::tryActivate() {
+    if (!lp_.active || registered_) return;
+    auto *ls = layersOf(this);
+    if (!ls || !ls->base()) return;
+    activate();
+}
+
 void LayerView::activate() {
     auto *ls = layersOf(this);
+    if (!ls) {    // 离树/服务未接线：空指针防御（不注册，markDirty 供后续接线重试）
+        markAllDirty();
+        return;
+    }
     if (!registered_) {
         ls->registerLayerView(this);
         registered_ = true;
@@ -337,6 +356,8 @@ void LayerView::activate() {
 void LayerView::deactivate() {
     endModalFocus();    // 关闭路径统一归还焦点（active=false/ESC/mask 关闭/销毁）
     if (!registered_) return;
+    auto *ls = layersOf(this);
+    if (!ls) { registered_ = false; drawnElsewhere_ = false; return; }
     // 注销推迟到下一帧 LayerView::draw（inactive 分支）：先经 publishEmptyList
     // 发布空清单 + 并入伤害区，再真正注销。立即注销会让 drawAll 不再遍历本层 →
     // publishEmptyList 永不执行 → publishedList_ 残留旧遮罩/弹框，复合根每帧
@@ -369,6 +390,7 @@ std::string LayerView::getProperty(const char *name) const {
     // 不回显 lp_ 会被基类 position 行（ViewProps::absolute）误读
     if (strcmp(name, "position") == 0) return lp_.position;
     if (strcmp(name, "anchor") == 0) return lp_.anchor;
+
     return View::getProperty(name);
 }
 
@@ -430,7 +452,7 @@ bool LayerView::setPropertyTyped(const char *name, const TypedProp &value) {
 	if (strcmp(name, "position") == 0 || strcmp(name, "anchor") == 0) {
 		auto *s = std::get_if<std::string>(&value);
 		if (!s) { return false; }
-		if (strcmp(name, "position") == 0) { lp_.position = *s; }
+		if (strcmp(name, "position") == 0) { lp_.position = canonicalLayerPosition(*s); }
 		else { lp_.anchor = *s; }
 		markDirty();
 		requestLayout();
@@ -452,6 +474,7 @@ void LayerView::applyLayerProps(const LayerProps &lp) {
     bool wasActive = lp_.active;    // 命令式运行值（setProp/close 写入；须在覆盖前捕获）
     bool wasModal = lp_.modal;
     lp_ = lp;
+    lp_.position = canonicalLayerPosition(lp_.position);
     if (activeFresh && lp_.active != wasActive) {
         // 声明式 active 实际变更 → 状态迁移（activate/deactivate 内处理
         // 注册/布局/脏标记）；仅跟踪声明字面量，命令式可见性不参与门基线

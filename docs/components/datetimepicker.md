@@ -69,9 +69,12 @@ docsite: datetimepicker（五节：三形态与 pending 模型 / 日历导航 / 
 
 ## 交互与渲染
 
-- **日历区**：‹ › 翻页（跨年自动回绕）；6×7 网格，前导/尾随补上月末/下月初日期（置灰 `outOfMonthColor`）；
+- **日历区**：‹ › 翻页（跨年自动回绕）；6×7 网格，前导/尾随补上月末/下月初日期（置灰 `outOfMonthColor`），
+  补格同样可点选并解析为真实上月/下月日期（不会误入空白取消关闭面板）；
   选中格 `selectedBackground` 圆形背景；今日格非选中时数字下方画 `todayColor` 蓝色小圆点；
   悬停格 `hoverBackground` 浅背景
+- **面板定位**：`panelRect` 做视口底边翻转/贴底与横向 clamp（面板贴右时左移、左侧越界贴左），
+  滚动容器内先补滚动差再定位；展开期间运行期改 `value` / `mode` 会同步 pending、滚轮偏移与面板尺寸
 - **时间滚轮**：5 行可见（`wheelVisibleRows`，奇数），中心行即选中行；
   中心行上下画两条跨整条时间区宽的 1px 横线（`separatorColor`）夹住，选中行字号 +4（fontSize+4）、
   颜色用 `selectedBackground`（主题蓝），非中心行用 `wheelDimColor` 并按距离渐变淡出。

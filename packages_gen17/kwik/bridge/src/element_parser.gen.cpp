@@ -752,6 +752,8 @@ static void resolveViewPropTokens(View *view) {
 static void resolveThemeTree(View *view) {
     if (!view) return;
     for (auto &c : view->children) resolveThemeTree(c.get());
+    // List/LazyList 独立 header/footer 不在 children 中，主题解析同覆盖
+    view->forEachDetachedChild([](View *detached) { resolveThemeTree(detached); });
     resolveViewPropTokens(view);    // 通用 ViewProps token（容器可用性）
     view->resolveThemeDefaults();   // 组件专有 token / 主题兜底
 }
@@ -798,6 +800,8 @@ namespace {
 void notifyUnmountRecursive(View *v) {
     if (!v) return;
     for (auto &c : v->children) notifyUnmountRecursive(c.get());
+    // ListLayout/LazyList 的 header/footer 不在 children，卸载通知须同覆盖
+    v->forEachDetachedChild([](View *detached) { notifyUnmountRecursive(detached); });
     if (v->isMounted() && v->handlers.onUnmount) v->handlers.onUnmount();
 }
 
@@ -1270,6 +1274,8 @@ void ElementParser::firePendingMounts(View *root) {
     if (!root) return;
     if (root->consumePendingMount() && root->handlers.onMount) root->handlers.onMount();
     for (auto &c : root->children) firePendingMounts(c.get());
+    // 独立 header/footer 子树也有 onMount，须纳入挂载通知（对应卸载遍历）
+    root->forEachDetachedChild([](View *detached) { firePendingMounts(detached); });
 }
 
 std::unique_ptr<View> ElementParser::reconcileChildNode(const JSValueRef &jsChild, std::unique_ptr<View> oldView) {
@@ -1557,8 +1563,14 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     ViewProps nextProps = parseViewProps(ex);
     extractThemeTokens(nextProps.themeTokens, propsVal);
     if (!structPropsEqual(nextProps, oldView->props)) {
+        // 继承绘制状态变化（transform/opacity/disabled）须整子树重编：
+        // 子级清单已将父级矩阵/透明度烘焙进命令，仅标父级脏会复用旧缓存
+        const bool drawStateChanged = !(nextProps.transform == oldView->props.transform)
+                                      || nextProps.opacity != oldView->props.opacity
+                                      || nextProps.disabled != oldView->props.disabled;
         oldView->props = std::move(nextProps);
-        oldView->markDirty();
+        if (drawStateChanged) oldView->markAllDirty();
+        else oldView->markDirty();
         oldView->requestLayout();
     }
 
@@ -1598,52 +1610,72 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
         ll->applyLazyListProps(parseLazyListProps(ex));    // 行高/估计/overscan/分割线 → 清窗重建
 
         // header/footer 重建（reconcile 不递归进私有成员，直接重建最简）
-        // 旧 header/footer 销毁前先解绑根节点（与 reconcile 其余路径的 unbind 语义一致）
-        if (propsVal.hasProperty("header") && propsVal.getProperty("header").isObject()) {
-            if (auto old = ll->takeHeader()) {
-                // 稳N1：整子树解绑（header 子树内可能持绑定）
-                if (auto *reg = getRegisteredRegistry()) reg->unbindSubtree(old.get());
-                notifyUnmountRecursive(old.get());    // header 重建: 旧节点卸载通知
+        // 旧 header/footer 销毁前先整子树解绑 + 卸载通知；属性移除/非对象
+        // 时同样清理旧节点（此前缺省分支残留旧 header/footer 状态）
+        auto releaseDetached = [](std::unique_ptr<View> old) {
+            if (!old) return;
+            if (auto *reg = getRegisteredRegistry()) reg->unbindSubtree(old.get());
+            notifyUnmountRecursive(old.get());
+        };
+        {
+            bool hasHdr = propsVal.hasProperty("header") && propsVal.getProperty("header").isObject();
+            if (hasHdr) {
+                releaseDetached(ll->takeHeader());
+                auto hdr = propsVal.getProperty("header");
+                JSValueRef node(hdr.context(), JS_DupValue(hdr.context(), hdr.raw()));
+                auto headerView = ElementParser::parseNode(node);
+                // 27：header 独立存储（setHeader 非 addChild，无 parent_ 链），theme()
+                // 落 defaultTheme——本批至少解析到默认主题 token
+                View *hraw = headerView.get();
+                ll->setHeader(std::move(headerView));
+                if (hraw) resolveThemeTree(hraw);
+            } else {
+                releaseDetached(ll->takeHeader());
             }
-            auto hdr = propsVal.getProperty("header");
-            JSValueRef node(hdr.context(), JS_DupValue(hdr.context(), hdr.raw()));
-            auto headerView = ElementParser::parseNode(node);
-            // 27：header 独立存储（setHeader 非 addChild，无 parent_ 链），theme()
-            // 落 defaultTheme——本批至少解析到默认主题 token（此前连默认都不走，
-            // token 色文字呈 parseColor 失败的透明不可见）；ancestor-provider 继承
-            // 语义与 LazyList 行同族，注记任务清单另立（65 主题运行时一同定案）
-            View *hraw = headerView.get();
-            ll->setHeader(std::move(headerView));
-            if (hraw) resolveThemeTree(hraw);
         }
-        if (propsVal.hasProperty("footer") && propsVal.getProperty("footer").isObject()) {
-            if (auto old = ll->takeFooter()) {
-                // 稳N1：整子树解绑（footer 子树内可能持绑定）
-                if (auto *reg = getRegisteredRegistry()) reg->unbindSubtree(old.get());
-                notifyUnmountRecursive(old.get());    // footer 重建: 旧节点卸载通知
+        {
+            bool hasFtr = propsVal.hasProperty("footer") && propsVal.getProperty("footer").isObject();
+            if (hasFtr) {
+                releaseDetached(ll->takeFooter());
+                auto ftr = propsVal.getProperty("footer");
+                JSValueRef node(ftr.context(), JS_DupValue(ftr.context(), ftr.raw()));
+                auto footerView = ElementParser::parseNode(node);
+                // 27：footer 同 header——无 parent 链，按 defaultTheme 解析可用 token
+                View *fraw = footerView.get();
+                ll->setFooter(std::move(footerView));
+                if (fraw) resolveThemeTree(fraw);
+            } else {
+                releaseDetached(ll->takeFooter());
             }
-            auto ftr = propsVal.getProperty("footer");
-            JSValueRef node(ftr.context(), JS_DupValue(ftr.context(), ftr.raw()));
-            auto footerView = ElementParser::parseNode(node);
-            // 27：footer 同 header——无 parent 链，按 defaultTheme 解析可用 token
-            View *fraw = footerView.get();
-            ll->setFooter(std::move(footerView));
-            if (fraw) resolveThemeTree(fraw);
         }
 
-        // 数据源重建（items/source/itemBuilder 变更 → 重出窗）
+        // 数据源重建（items/source/itemBuilder 变更或移除 → 重建/清空）
+        auto currentBuilderId = [&]() -> const void * {
+            if (!propsVal.hasProperty("itemBuilder")) return nullptr;
+            JSValue bv = propsVal.getProperty("itemBuilder").raw();
+            if (JS_IsUndefined(bv) || JS_IsNull(bv) || !JS_IsFunction(propsVal.context(), bv)) return nullptr;
+            return JS_VALUE_GET_PTR(bv);
+        };
+        const void *builderId = currentBuilderId();
         (void)ex.has("source");
         const auto sourceName = sourceNameOf(propsVal);
         if (!sourceName.empty()) {
             auto *registry = getRegisteredSourceRegistry();
             auto source = registry ? registry->find(sourceName) : nullptr;
-            if (source && ll->dataSource() && ll->dataSource()->sourceIdentity() == source.get()) {
-                // 同一命名源：窗口由源 attach 回调 refreshItems 维护，无需重建
-            } else if (source) {
-                if (auto custom = std::dynamic_pointer_cast<const LazyListSource>(source)) {
+            if (!source) {
+                // 命名源已移除：清掉旧数据源与行，避免继续显示旧源内容
+                if (ll->dataSource()) ll->clearDataSource();
+            } else if (auto custom = std::dynamic_pointer_cast<const LazyListSource>(source)) {
+                auto *curSrc = ll->dataSource();
+                if (!curSrc || curSrc->sourceIdentity() != custom.get()) {
                     const auto &namedFactory = namedLazyListSourceFactory();
                     if (namedFactory) ll->setSharedDataSource(namedFactory(registry, sourceName, ll));
-                } else if (std::dynamic_pointer_cast<const ValueSource>(source)) {
+                }
+            } else if (auto valueSrc = std::dynamic_pointer_cast<const ValueSource>(source)) {
+                auto *curSrc = ll->dataSource();
+                bool sameSource = curSrc && curSrc->sourceIdentity() == valueSrc.get();
+                bool sameBuilder = curSrc && curSrc->builderIdentity() == builderId;
+                if (!sameSource || !sameBuilder) {
                     const auto &sourceFactory = valueLazyListSourceFactory();
                     if (sourceFactory) {
                         JSValue bv = propsVal.hasProperty("itemBuilder")
@@ -1652,19 +1684,27 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
                         ll->setSharedDataSource(sourceFactory(registry, sourceName, propsVal.context(), bv, ll));
                     }
                 }
+            } else if (ll->dataSource()) {
+                // 命名源类型不再适配 LazyList（替换成其他 Source 类型）：清旧源
+                ll->clearDataSource();
             }
         } else if (const auto &fac = lazyListSourceFactory();
                    fac && propsVal.hasProperty("items") && propsVal.getProperty("items").isArray()) {
             auto itemsVal = propsVal.getProperty("items");
-            // E1 内容 diff（对象身份）：数据源持活引用，同一 JS 数组原地变更
-            // 自动生效；仅数组对象身份变化才重建（原实现每轮 reconcile 双
-            // rebuildAll 白耗性能、可变行高 sizes_ 丢失回退估计值跳动）
+            // E1 内容 diff（对象身份）：同一 JS 数组 + 同一 itemBuilder 原地变更
+            // 自动生效；数组对象或 itemBuilder 身份变化才重建（避免每轮 rebuildAll
+            // 白耗性能与可变行高 sizes_ 丢失）
             const void *srcId = JS_VALUE_GET_PTR(itemsVal.raw());
             auto *curSrc = ll->dataSource();
-            if (!curSrc || curSrc->sourceIdentity() != srcId) {
+            bool sameSource = curSrc && curSrc->sourceIdentity() == srcId;
+            bool sameBuilder = curSrc && curSrc->builderIdentity() == builderId;
+            if (!sameSource || !sameBuilder) {
                 JSValue bv = propsVal.hasProperty("itemBuilder") ? propsVal.getProperty("itemBuilder").raw() : JS_UNDEFINED;
                 ll->setDataSource(fac(itemsVal.context(), itemsVal.raw(), bv));
             }
+        } else {
+            // items/source 均缺失（或 items 非数组）：清空旧数据源，防残留旧列表
+            if (ll->dataSource()) ll->clearDataSource();
         }
         break;
     }
@@ -1683,9 +1723,41 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     case ElementType::GridLayout:
         static_cast<GridLayout *>(oldView.get())->applyContainerProps(parseContainerProps(ex));
         break;
-    case ElementType::ListLayout:
-        static_cast<ListLayout *>(oldView.get())->applyContainerProps(parseContainerProps(ex));
+    case ElementType::ListLayout: {
+        auto *ll = static_cast<ListLayout *>(oldView.get());
+        ll->applyContainerProps(parseContainerProps(ex));
+        // List header/footer 独立存储：重建前先解绑并通知卸载，属性移除/
+        // 非对象时同样清理旧节点（此前 reconcile 不处理 header/footer，
+        // 声明移除后旧头尾栏永久残留）
+        auto releaseDetached = [](std::unique_ptr<View> old) {
+            if (!old) return;
+            if (auto *reg = getRegisteredRegistry()) reg->unbindSubtree(old.get());
+            notifyUnmountRecursive(old.get());
+        };
+        releaseDetached(std::move(ll->header));
+        ll->header.reset();
+        if (propsVal.hasProperty("header") && propsVal.getProperty("header").isObject()) {
+            auto hdr = propsVal.getProperty("header");
+            JSValueRef node(hdr.context(), JS_DupValue(hdr.context(), hdr.raw()));
+            auto headerView = ElementParser::parseNode(node);
+            View *hraw = headerView.get();
+            ll->header = std::move(headerView);
+            if (hraw) resolveThemeTree(hraw);
+        }
+        releaseDetached(std::move(ll->footer));
+        ll->footer.reset();
+        if (propsVal.hasProperty("footer") && propsVal.getProperty("footer").isObject()) {
+            auto ftr = propsVal.getProperty("footer");
+            JSValueRef node(ftr.context(), JS_DupValue(ftr.context(), ftr.raw()));
+            auto footerView = ElementParser::parseNode(node);
+            View *fraw = footerView.get();
+            ll->footer = std::move(footerView);
+            if (fraw) resolveThemeTree(fraw);
+        }
+        ll->markDirty();
+        ll->requestLayout();
         break;
+    }
     case ElementType::TextArea:
         static_cast<TextArea *>(oldView.get())->applyTextAreaProps(parseTextAreaProps(ex));
         break;
@@ -1802,8 +1874,25 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     auto childrenVal = jsVal.getProperty("children");
     // LazyList 的 children 全是虚拟行（LazyListRow），绝不能被 JS children 替换/冲掉
     // SpinBox 的内部 Input 子节点同理, 必须保留
-    if (childrenVal.isArray() && oldView->type() != ElementType::LazyList && oldView->type() != ElementType::SpinBox) {
-        reconcileChildren(oldView.get(), childrenVal, oldView->children);
+    const bool preserveChildren = oldView->type() == ElementType::LazyList || oldView->type() == ElementType::SpinBox;
+    if (!preserveChildren) {
+        if (childrenVal.isArray()) {
+            reconcileChildren(oldView.get(), childrenVal, oldView->children);
+        } else if (!oldView->children.empty() || oldView->childExprState()) {
+            // children 由数组变为非数组/缺失：清空旧子节点并解绑/通知卸载，
+            // 此前直接跳过导致旧子树残留（条件渲染/属性缺失路径状态不一致）
+            auto *reg = getRegisteredRegistry();
+            for (auto &c : oldView->children) {
+                if (!c) continue;
+                if (reg) reg->unbindSubtree(c.get());
+                notifyUnmountRecursive(c.get());
+            }
+            oldView->children.clear();
+            oldView->setChildExprState(std::shared_ptr<void>{});
+            oldView->markDirty();
+            oldView->requestLayout();
+            s_reconcileStructural = true;
+        }
     }
 
     // ── 65：主题数据真变 → 复用子树定向重解析 ──

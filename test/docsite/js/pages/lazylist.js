@@ -27,7 +27,7 @@ export const meta = {
     props: [
         { title: { zh: '数据与构建', en: 'Data & Builder' }, rows: [
             ['items', 'Array', '[]', { zh: '数据数组（必需）', en: 'Data array (required)' }],
-            ['itemBuilder', '(item,index) => View', '-', { zh: '行内容构建回调（必需）', en: 'Row builder (required)' }],
+            ['itemBuilder', '(item,index) => View', '-', { zh: '行内容构建回调（必需；函数身份变化时 reconcile 重建数据源）', en: 'Row builder (required; identity change rebuilds source)' }],
             ['direction', '"vertical" | "horizontal"', '"vertical"', { zh: '滚动主轴', en: 'Scroll axis' }],
         ] },
         { title: { zh: '虚拟化', en: 'Virtualization' }, rows: [

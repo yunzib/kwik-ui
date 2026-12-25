@@ -118,8 +118,7 @@ bool Button::keyboardActivate() {
 //   （activeScale / effectBounds 经 interactionStyleFor 取值）。
 // ============================================================================
 void Button::onDraw(Graphics &graphics) {
-    graphics.save();
-    if (props.opacity < 1.0f) { graphics.setOpacity(props.opacity); }
+    graphics.save();    // transform/opacity 由 View::encodeList 统一应用
 
     Color bg = interactionBackground(props.background);
     Color borderColor = interactionBorderColor(props.borderColor);

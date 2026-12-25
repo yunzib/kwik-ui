@@ -38,7 +38,9 @@ class LayerView : public View {
 public:
     LayerView() = default;
     explicit LayerView(ViewProps vp, LayerProps lp)
-        : View(std::move(vp)), lp_(std::move(lp)), lastParsedActive_(lp_.active) {}
+        : View(std::move(vp)), lp_(std::move(lp)), lastParsedActive_(lp_.active) {
+        lp_.position = canonicalLayerPosition(lp_.position);    // 初始构造同样归一化锚点大小写
+    }
     ~LayerView() override;
 
     ElementType type() const override { return ElementType::LayerView; }
@@ -57,12 +59,16 @@ public:
      *  drawSelfContent 的全屏 frame 通用背景在透传帧会覆盖子内容，故一律禁用。 */
     void stripGenericBackground();
 
+    /** @brief 树服务接线后尝试激活初始 active=true 的层（KwikRuntime 在服务槽接线后调用） */
+    void tryActivate();
+
 protected:
     Size onMeasure(Constraints constraints) override;
     void onLayout() override;
     void onDraw(Graphics &g) override;
     EventTarget *hitTest(Point p) override;
     bool onEvent(const DispatchEvent &event) override;
+    void onTreeServicesReady() override { tryActivate(); }
     /** H6：ESC 显式查询——仅激活的模态浮层消费 ESC（非模态放行给聚焦控件） */
     bool acceptsEscape() const override { return lp_.active && lp_.modal; }
     /** H7：激活的模态浮层是焦点陷阱（Tab 焦序只在层内循环） */

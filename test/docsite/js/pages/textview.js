@@ -21,8 +21,8 @@ export const meta = {
         { title: { zh: '内容', en: 'Content' }, rows: [
             ['content', 'TextRun[]', '[]', { zh: '预置富文本段（只读 / 初始展示）', en: 'Rich text runs' }],
             ['value', 'string | ref(state,key)', "''", { zh: '纯文本内容 / 双向绑定', en: 'Plain text / two-way binding' }],
-            ['placeholder / placeholderColor', 'string / #rrggbb', "' ' / #999999", { zh: '空内容占位', en: 'Empty placeholder' }],
-            ['readOnly / maxLength', 'boolean / number', 'false / 0', { zh: '只读 / 最大字符数', en: 'Read-only / max length' }],
+            ['placeholder / placeholderColor / placeholderFontSize', 'string / #rrggbb / number', "' ' / #999999 / 16", { zh: '空内容占位（参与测量与绘制）', en: 'Empty placeholder (measured & drawn)' }],
+            ['readOnly / maxLength', 'boolean / number', 'false / 0', { zh: '只读 / 最大字符数（粘贴同样截断）', en: 'Read-only / max length (paste truncated too)' }],
         ] },
         { title: { zh: 'TextRun', en: 'TextRun' }, rows: [
             ['text', 'string', "''", { zh: '文本段内容', en: 'Run text' }],

@@ -80,6 +80,13 @@ public:
     void setDataSource(std::unique_ptr<LazyListSource> src);
     /// Native Source / 自定义 LazyListSource 共享持有（注册表保活数据）
     void setSharedDataSource(std::shared_ptr<const LazyListSource> src);
+    /// 清空数据源（items/source 移除或失效）→ 解绑旧行并清窗
+    void clearDataSource() { setDataSource(nullptr); }
+    /// header/footer 独立于 children，生命周期遍历须显式覆盖
+    void forEachDetachedChild(const std::function<void(View *)> &fn) const override {
+        if (header_) fn(header_.get());
+        if (footer_) fn(footer_.get());
+    }
     const LazyListSource *dataSource() const { return source_.get(); }    // E1 身份 diff 读当前源身份
     void setHeader(std::unique_ptr<View> h) { header_ = std::move(h); }
     void setFooter(std::unique_ptr<View> f) { footer_ = std::move(f); }

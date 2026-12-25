@@ -66,6 +66,7 @@ public:
         lastTypeMs_ = 0;
         textDirty_ = false;    // 外部权威写入（State notify / setProp）覆盖待回写标记
         markDirty();           // 文本/光标已变：驱动重绘并让会话快照刷新
+        requestLayout();       // 自动宽/高随文本变化
     }
     bool isFocused() const { return focused_; }
 

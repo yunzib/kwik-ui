@@ -65,7 +65,12 @@ docsite: 已同步（test/docsite/js/pages/table.js）
 - 无 width/flex 的列等分剩余空间
 - 行高由 rowHeight 统一控制，不支持自动换行
 - **测量视口语义**：显式 height / heightPct 用之；否则 `min(内容固有高, 约束高)`——
-  小数据 shrink-wrap，数据超一屏转视口（主体虚拟化滚动）
+  小数据 shrink-wrap，数据超一屏转视口（主体虚拟化滚动）；父高度无界（如纵向 ScrollView 内）
+  按根视口高度封顶（无根帧回退 480），保留内部虚拟化与冻结表头
+- **行点击命中**：Tap 与滚动条命中先补祖先 `scrollCompensation`，再叠加内部 `scrollY`
+  映射数据行；仅视口内已绘制行触发 `onRowClick`
+- **reconcile 全等门**：每轮解析的 TableProps 与上轮声明值逐成员相等时零标脏/零重排
+  （列定义 ColumnDef 同步值比较），实际变化才重置并请求重排/重绘
 - 通用尺寸：支持 widthPct / heightPct（基准 = 父 content）与 min/max 宽高钳制
 - disabled 表格不响应滚轮（事件链跳过禁用节点继续上探）
 - 表头冻结：header 固定坐标系，仅主体区滚动（clip + translate）

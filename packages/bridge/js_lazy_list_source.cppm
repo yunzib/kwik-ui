@@ -44,6 +44,7 @@ public:
     std::unique_ptr<View> buildItem(int index) const override;
     void discardItem(int index, View *item) const override;
     const void *sourceIdentity() const override;    // E1：JS 数组对象身份
+    const void *builderIdentity() const override;   // itemBuilder 函数身份（重建检测）
 
 private:
     JSContext *ctx_ = nullptr;

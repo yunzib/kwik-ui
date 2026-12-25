@@ -38,4 +38,10 @@ public:
      * @brief 数据内容身份标识（E1 reconcile 内容 diff 用，同 TableDataSource）
      */
     virtual const void *sourceIdentity() const { return nullptr; }
+
+    /**
+     * @brief itemBuilder 身份标识（reconcile 检测 builder 变更需重建 source/窗口）
+     * 不依赖 builder 的源返回 nullptr；JS 源返回 builder JSValue 对象身份指针。
+     */
+    virtual const void *builderIdentity() const { return nullptr; }
 };

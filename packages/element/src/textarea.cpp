@@ -47,6 +47,35 @@ static std::size_t utf8PrefixBytes(const std::string &s, std::size_t maxChars) {
     }
     return s.size();
 }
+/// @brief 多行粘贴清洗：保留换行，剔除其余 C0/DEL/C1 控制符；CRLF/CR 规整为 LF
+static std::string sanitizeTextAreaPaste(const std::string &raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size();) {
+        unsigned char c = static_cast<unsigned char>(raw[i]);
+        std::size_t len = (c & 0x80) == 0 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        if (i + len > raw.size()) len = 1;
+        std::uint32_t cp = c;
+        if (len == 2) {
+            cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(raw[i + 1]) & 0x3F);
+        } else if (len == 3) {
+            cp = ((c & 0x0F) << 12) | ((static_cast<unsigned char>(raw[i + 1]) & 0x3F) << 6)
+                 | (static_cast<unsigned char>(raw[i + 2]) & 0x3F);
+        } else if (len == 4) {
+            cp = ((c & 0x07) << 18) | ((static_cast<unsigned char>(raw[i + 1]) & 0x3F) << 12)
+                 | ((static_cast<unsigned char>(raw[i + 2]) & 0x3F) << 6)
+                 | (static_cast<unsigned char>(raw[i + 3]) & 0x3F);
+        }
+        if (cp == '\r') {
+            out += '\n';
+            if (i + len < raw.size() && raw[i + len] == '\n') i += len;    // CRLF 合并
+        } else if (cp == '\n' || (cp >= 0x20 && cp != 0x7F && !(cp >= 0x80 && cp <= 0x9F))) {
+            out.append(raw, i, len);
+        }
+        i += len;
+    }
+    return out;
+}
 // ════════════════════════════════════════════════════════
 // 辅助 — UTF-8 字节游标前进一个字符
 // ════════════════════════════════════════════════════════
@@ -108,15 +137,52 @@ float TextArea::lineHeight() const {
     return fs * 1.4f;
 }
 
+// ensureTextLayout — 与 onDraw/tap 同口径懒排版（Home/End 在首帧绘制前也可行级定位）
+void TextArea::ensureTextLayout() const {
+    if (text_.empty()) return;
+    auto &pipe = TextRenderPipeline::instance();
+    const float fs = props_.fontSize <= 0 ? 16.0f : props_.fontSize;
+    const FontId fid = pipe.activeFont();
+    const Rect inner = frame.inset(props.padding.left, props.padding.top, props.padding.right, props.padding.bottom);
+    TextLayoutConfig cfg;
+    cfg.maxWidth = std::max(inner.width, 1.0f);
+    cfg.wrap = WrapMode::WordWrap;
+    if (!textResult_ || !textResult_->matchesKey(text_, fid, fs, cfg)) {
+        textResult_ = pipe.layoutText(text_, fid, fs, cfg);
+    }
+}
+
 // ════════════════════════════════════════════════════════
 // onMeasure — rows 行高度
 // ════════════════════════════════════════════════════════
 Size TextArea::onMeasure(Constraints constraints) {
-    float h = (float)props_.rows * lineHeight() + props.padding.vertical();
-    float w = props.width.has_value() ? *props.width : constraints.maxWidth;
-    w += props.padding.horizontal();
-    if (props.height.has_value()) h = *props.height;
-    return constraints.constrain({w, h});
+    // border-box：显式 px / widthPct-heightPct 与 min/max 统一解析；显式宽高
+    // 即含 padding 的总尺寸（此前显式宽另加 padding 导致内容盒溢出）
+    const bool hasExplicitW = props.width.has_value() || props.widthPct.has_value();
+    const bool hasExplicitH = props.height.has_value() || props.heightPct.has_value();
+    auto [resolvedW, resolvedH] = View::resolveEffectiveSize(props, constraints);
+    const float padW = props.padding.horizontal();
+    const float padV = props.padding.vertical();
+    float w = resolvedW;
+    if (!hasExplicitW) {
+        if (constraints.maxWidth < Constraints::INF) {
+            w = constraints.maxWidth;    // 自动宽铺满父约束（border-box，不再额外加 padding）
+        } else {
+            // 无界父：按内容自然最宽行 + padding（自动宽）
+            auto &pipe = TextRenderPipeline::instance();
+            const float fs = props_.fontSize <= 0 ? 16.0f : props_.fontSize;
+            const FontId fid = pipe.activeFont();
+            TextLayoutConfig cfg;
+            cfg.wrap = WrapMode::NoWrap;
+            cfg.maxWidth = 1e10f;
+            const std::string &txt = !text_.empty() ? text_ : props_.placeholder;
+            auto r = pipe.layoutText(txt, fid, fs, cfg);
+            w = (r ? r->totalWidth : 0.0f) + padW;
+        }
+    }
+    float h = hasExplicitH ? resolvedH : (float)std::max(props_.rows, 1) * lineHeight() + padV;
+    Size limited = applySizeLimits(props, {w, h});
+    return constraints.constrain(limited);
 }
 // ════════════════════════════════════════════════════════
 // 编辑操作 (复用 Input 的 UTF-8 逻辑)
@@ -139,6 +205,7 @@ bool TextArea::insertAtCursor(const std::string &utf8) {
     return true;
 }
 void TextArea::deleteBeforeCursor() {
+    cursorBytePos_ = std::min(cursorBytePos_, text_.size());    // 越界光标防御（外部换值后）
     if (cursorBytePos_ == 0 || text_.empty()) return;
     std::size_t old = cursorBytePos_;
     skipBackward(text_, cursorBytePos_);
@@ -146,6 +213,7 @@ void TextArea::deleteBeforeCursor() {
     selectionStart_ = cursorBytePos_;
 }
 void TextArea::deleteAfterCursor() {
+    cursorBytePos_ = std::min(cursorBytePos_, text_.size());
     if (cursorBytePos_ >= text_.size()) return;
     std::size_t start = cursorBytePos_;
     skipForward(text_, cursorBytePos_);
@@ -203,10 +271,12 @@ void TextArea::redo() {
     fireChange();
 }
 void TextArea::moveCursorLeft(bool extend) {
+    cursorBytePos_ = std::min(cursorBytePos_, text_.size());
     skipBackward(text_, cursorBytePos_);
     if (!extend) selectionStart_ = cursorBytePos_;    // 无 Shift 折叠；Shift 保留锚点
 }
 void TextArea::moveCursorRight(bool extend) {
+    cursorBytePos_ = std::min(cursorBytePos_, text_.size());
     skipForward(text_, cursorBytePos_);
     if (!extend) selectionStart_ = cursorBytePos_;
 }
@@ -383,6 +453,8 @@ void TextArea::setValue(const std::string &val) {
     undoCursor_.clear();
     redoCursor_.clear();
     lastTypeMs_ = 0;
+    markDirty();
+    requestLayout();
 }
 // ════════════════════════════════════════════════════════
 // onEvent — 键盘 + 点击 + 焦点 (DispatchEvent)
@@ -509,14 +581,35 @@ bool TextArea::onEvent(const DispatchEvent &event) {
         case keyValue(Key::ArrowRight): moveCursorRight(shift); break;
         case keyValue(Key::ArrowUp): moveCursorUp(shift); break;
         case keyValue(Key::ArrowDown): moveCursorDown(shift); break;
-        case keyValue(Key::Home):    // VK_HOME → 行首
-            cursorBytePos_ = 0;
+        case keyValue(Key::Home): {    // VK_HOME → 当前行首（无行数据时退首字节）
+            ensureTextLayout();    // 首帧绘制前也可按 visual line 定位
+            std::size_t target = 0;
+            if (textResult_ && !textResult_->lines.empty()) {
+                int li = lineForByte(cursorBytePos_);
+                if (li >= 0 && li < static_cast<int>(textResult_->lines.size()))
+                    target = textResult_->lines[li].clusterStart;
+            }
+            cursorBytePos_ = std::min(target, text_.size());
             if (!shift) selectionStart_ = cursorBytePos_;
             break;
-        case keyValue(Key::End):    // VK_END → 行尾
-            cursorBytePos_ = text_.size();
+        }
+        case keyValue(Key::End): {    // VK_END → 当前行尾（不含行尾换行符）
+            ensureTextLayout();
+            std::size_t target = text_.size();
+            if (textResult_ && !textResult_->lines.empty()) {
+                int li = lineForByte(cursorBytePos_);
+                if (li >= 0 && li < static_cast<int>(textResult_->lines.size())) {
+                    const auto &sl = textResult_->lines[li];
+                    target = std::min<std::size_t>(sl.clusterEnd, text_.size());
+                    if (li < static_cast<int>(textResult_->lines.size()) - 1 && target > 0 && target <= text_.size()
+                        && text_[target - 1] == '\n')
+                        --target;
+                }
+            }
+            cursorBytePos_ = target;
             if (!shift) selectionStart_ = cursorBytePos_;
             break;
+        }
         case keyValue(Key::KeyA):    // 'A' — Ctrl 组合全选
             if (ctrl && !text_.empty()) {
                 selectionStart_ = 0;
@@ -559,8 +652,13 @@ bool TextArea::onEvent(const DispatchEvent &event) {
                 if (auto *clip = clipOf(*this); clip && !props_.readOnly) {
                     std::string clipText;
                     if (clip->getText(clipText) && !clipText.empty()) {
-                        pushUndo();
-                        if (insertAtCursor(clipText)) fireChange();
+                        // 粘贴校验：过滤控制符/规整换行（与 CharInput 同规则），
+                        // 再由 insertAtCursor 按剩余 maxLength 截断
+                        std::string clean = sanitizeTextAreaPaste(clipText);
+                        if (!clean.empty()) {
+                            pushUndo();
+                            if (insertAtCursor(clean)) fireChange();
+                        }
                     }
                 }
             }
@@ -625,7 +723,9 @@ void TextArea::onDraw(Graphics &graphics) {
     if (text_.empty() && !props_.placeholder.empty()) {
         TextLayoutConfig pcfg;
         pcfg.maxWidth = maxW;
-        placeholderResult_ = pipe.layoutText(props_.placeholder, fid, fs, pcfg);
+        if (!placeholderResult_ || !placeholderResult_->matchesKey(props_.placeholder, fid, fs, pcfg)) {
+            placeholderResult_ = pipe.layoutText(props_.placeholder, fid, fs, pcfg);
+        }
         if (placeholderResult_) {
             pipe.ensureGlyphs(*placeholderResult_);
             graphics.save();
@@ -768,6 +868,7 @@ void TextArea::scheduleBlinkTick() {
 // fireChange — 调用 JS onChange 回调
 // ════════════════════════════════════════════════════════
 void TextArea::fireChange() {
+    requestLayout();    // 文本变更影响行数/自动尺寸（border-box 自适应测量）
     // 引擎中立回调: JS 侧收到裸 string (契约由 bridge/event_adapter 保证)
     if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{text_}}); }
 }
@@ -822,6 +923,7 @@ bool TextArea::setPropertyTyped(const char *name, const TypedProp &value) {
         if (auto *d = std::get_if<double>(&value)) {
             props_.fontSize = static_cast<float>(*d);
             markDirty();
+            requestLayout();    // 字号影响自动宽/行高测量
             return true;
         }
         return false;
@@ -830,6 +932,7 @@ bool TextArea::setPropertyTyped(const char *name, const TypedProp &value) {
         if (auto *i = std::get_if<std::int64_t>(&value)) {
             props_.rows = static_cast<int>(*i);
             markDirty();
+            requestLayout();    // rows 直接决定自动高度
             return true;
         }
         return false;
@@ -850,14 +953,13 @@ void TextArea::applyTextAreaProps(const TextAreaProps &p) {
         textResult_.reset();           // 重排占位/正文
         placeholderResult_.reset();
         // 光标夹紧到新文本末（外部改值语义），并对齐到码点边界防劈开字符
-        cursorBytePos_ = std::min(cursorBytePos_, text_.size());
-        while (cursorBytePos_ > 0 && cursorBytePos_ < text_.size() && (text_[cursorBytePos_] & 0xC0) == 0x80)
-            --cursorBytePos_;
+        cursorBytePos_ = clampToUtf8Boundary(text_, std::min(cursorBytePos_, text_.size()));
+        selectionStart_ = cursorBytePos_;    // 换值选区失效（偏移随旧文本作废）
     }
-    // 光标越界防御：文本变短后越界光标会使 insertAtCursor 抛 out_of_range
-    // 穿 WndProc terminate
-    cursorBytePos_ = std::min(cursorBytePos_, text_.size());
-    selectionStart_ = std::min(selectionStart_, text_.size());    // 换值选区同钳（偏移随旧文本）
+    // 光标/选区越界防御：文本变短后越界偏移会使删除/移动抛 out_of_range
+    // 或劈开 UTF-8 码点；统一夹紧到长度内并回退到码点边界（仅越界时生效）
+    cursorBytePos_ = clampToUtf8Boundary(text_, std::min(cursorBytePos_, text_.size()));
+    selectionStart_ = clampToUtf8Boundary(text_, std::min(selectionStart_, text_.size()));
     markDirty();
     requestLayout();
 }

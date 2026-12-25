@@ -126,8 +126,7 @@ protected:
 
     void onDraw(Graphics &g) override {
         if (!props.visible) return;
-        g.save();
-        if (props.opacity < 1.0f) g.setOpacity(props.opacity);
+        g.save();    // transform/opacity 由 View::encodeList 统一应用
 
         const TreeMenuProps &tp = owner_.treeProps();
         float rowH = tp.rowHeight;

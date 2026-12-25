@@ -27,7 +27,7 @@ export const meta = {
     },
     props: [
         { title: { zh: '显隐与模式', en: 'Visibility & Mode' }, rows: [
-            ['active（别名 open）', 'boolean | ref', 'false', { zh: '是否显示', en: 'Visible' }],
+            ['active（别名 open）', 'boolean | ref', 'false', { zh: '是否显示（初始 true 在树服务接线后自动激活）', en: 'Visible (initial true activates when tree services wire up)' }],
             ['modal', 'boolean', 'false', { zh: '遮罩 + 阻断背景（false=穿透）', en: 'Mask + block (false = pass-through)' }],
             ['maskColor / maskClosable', 'color / boolean', 'rgba(0,0,0,0.4) / true', { zh: '遮罩色 / 点遮罩关闭', en: 'Mask color / tap-to-close' }],
             ['transparent', 'boolean', 'false', { zh: '无遮罩无容器全穿透（tooltip/toast）', en: 'No mask/container, full pass-through' }],
