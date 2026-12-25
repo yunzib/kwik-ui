@@ -36,6 +36,7 @@ export const meta = {
         ] },
         { title: { zh: '运行时', en: 'Runtime' }, rows: [
             ['scrollX / scrollY', 'number', '-', { zh: 'getProp / setProp 读写滚动偏移（写超界自动 clamp）', en: 'Read/write scroll offset via getProp/setProp (clamped)' }],
+            ['min·max / padding / margin（通用）', 'number | 百分比', '-', { zh: 'min/max 宽高限制视口；百分比 padding/margin 基准 = 父内容宽', en: 'min/max limit viewport; percentage padding/margin resolve against parent content width' }],
         ] },
     ],
 };

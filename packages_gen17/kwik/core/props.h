@@ -22,6 +22,9 @@ enum class BorderStyle {
  */
 enum class PointerEvents { Auto, None, BoxNone };
 
+/** @brief 子项裁剪策略（overflow）：Visible=不裁剪（默认）；Hidden=裁剪到内容盒（圆角随 borderRadius） */
+enum class Overflow { Visible, Hidden };
+
 enum class FontWeight { Thin, ExtraLight, Light, Normal, Medium, SemiBold, Bold, ExtraBold, Black };
 enum class FontStyle { Normal, Italic, Oblique };
 enum class TextAlign { Left, Center, Right, Justify, Start, End };
@@ -31,7 +34,8 @@ enum class TextVerticalAlign { Top, Center, Bottom };
 enum class FlexDirection { Row, Column };
 enum class FlexWrap { NoWrap, Wrap };    // JS: "nowrap" | "wrap"（v1 不做 wrapReverse）
 enum class LayoutAlign { Start, Center, End, SpaceBetween, SpaceAround, SpaceEvenly };
-enum class CrossAlign { Start, Center, End, Stretch };
+/** @brief 交叉轴/格内对齐；Auto = 子项未显式覆盖，继承容器 alignItems/justifyItems */
+enum class CrossAlign { Start, Center, End, Stretch, Auto };
 enum class ScrollDirection { Vertical, Horizontal, Both };
 /** @brief Grid 自动排布方向 — JS: "row" | "column" | "row dense" | "column dense" */
 enum class GridAutoFlow { Row, Column, RowDense, ColumnDense };
@@ -98,6 +102,11 @@ struct ViewProps {
     // 基准 = 父容器 content 尺寸，父自适应（约束无界）时不解析、回退内容自适应。
     std::optional<float> widthPct;
     std::optional<float> heightPct;
+    // ── 尺寸上下限（px；缺省=不限；最终尺寸 clamp：先 max 后 min，min 优先）──
+    std::optional<float> minWidth;
+    std::optional<float> maxWidth;
+    std::optional<float> minHeight;
+    std::optional<float> maxHeight;
     // ── 显示 ──
     Color background = Color::transparent();    // 默认透明，避免不透明黑色
     std::optional<Gradient> gradient;   // 背景渐变（存在时优先于 background 填充，border 照常叠加）
@@ -127,12 +136,18 @@ struct ViewProps {
     float flexGrow = 0.0f;
     float flexShrink = 0.0f;    // 0 = 不收缩（默认与旧行为一致）
     float flexBasis = -1.0f;
+    bool flexBasisAuto = false;    ///< flexBasis:"auto"：grow 项按显式尺寸/内容自然主轴尺寸起步
+    // 子项级对齐覆盖（Auto=继承容器）：alignSelf 覆盖 Flex alignItems / Grid alignItems(纵)；
+    // justifySelf 覆盖 Grid justifyItems(横)
+    CrossAlign alignSelf = CrossAlign::Auto;
+    CrossAlign justifySelf = CrossAlign::Auto;
     int gridRow = -1, gridColumn = -1;    // -1=auto（未写坐标）；>=0 显式从 0 起（越界由布局夹紧）
     int gridRowSpan = 1, gridColumnSpan = 1;
     bool absolute = false;               ///< position:"absolute"：脱离所在容器流布局
     // 绝对定位四边 inset（相对直接父内容区，-1=自动）；同轴两侧都设且无显式尺寸时拉伸
     float absTop = -1, absLeft = -1, absRight = -1, absBottom = -1;
     int z = 0;    // 层叠优先级 (默认 0, 值越高越优先命中)
+    Overflow overflow = Overflow::Visible;    ///< 子级裁剪策略（Hidden 才裁剪，替代 borderRadius 隐式裁剪）
 
     // ── 动画 / 变换 ──
     std::optional<Transform> transform;    // 位移变换
@@ -189,6 +204,69 @@ struct ButtonStateProps {
     bool hasBackground = false;    // JS 显式给了 background（含透明——幽灵/描边款）：主题兜底填色的让位标记
 };
 
+/** @brief Grid 轨道尺寸单位：固定 px / fr 剩余份额 / auto 内容 / 百分比（父内容尺寸） */
+enum class GridTrackUnit : std::uint8_t { Fixed, Fr, Auto, Percent };
+
+/** @brief Grid 单轨尺寸（min/max 槽；普通轨道两槽等值，minmax(a,b) 分别填写） */
+struct GridTrackSize {
+    GridTrackUnit unit = GridTrackUnit::Fixed;
+    float value = 0.0f;    // Fixed=px；Fr=份额；Percent=0..1 比例；Auto 忽略
+
+    constexpr GridTrackSize() = default;
+    constexpr GridTrackSize(GridTrackUnit u, float v = 0.0f) : unit(u), value(v) {}
+
+#if __cplusplus >= 202002L
+    constexpr bool operator==(const GridTrackSize &) const = default;
+#else
+    constexpr bool operator==(const GridTrackSize &o) const { return unit == o.unit && value == o.value; }
+#endif
+};
+
+/**
+ * @brief Grid 单条轨道定义
+ *
+ * 简化构造：Fixed/Percent/Auto 令 min=max；Fr 令 min=Fixed(0)、max=Fr(份额)；
+ * minmax(min,max) 保留两槽（支持 minmax(80px, 1fr) / minmax(auto, 200px) 等）。
+ */
+struct GridTrack {
+    GridTrackSize min{GridTrackUnit::Auto, 0.0f};
+    GridTrackSize max{GridTrackUnit::Auto, 0.0f};
+
+    constexpr GridTrack() = default;
+    constexpr GridTrack(const GridTrackSize &mn, const GridTrackSize &mx) : min(mn), max(mx) {}
+
+    static constexpr GridTrack fixed(float px) {
+        return GridTrack{{GridTrackUnit::Fixed, px}, {GridTrackUnit::Fixed, px}};
+    }
+    static constexpr GridTrack fr(float shares) {
+        return GridTrack{{GridTrackUnit::Fixed, 0.0f}, {GridTrackUnit::Fr, shares}};
+    }
+    static constexpr GridTrack autoSize() {
+        return GridTrack{{GridTrackUnit::Auto, 0.0f}, {GridTrackUnit::Auto, 0.0f}};
+    }
+    static constexpr GridTrack percent(float ratio) {
+        return GridTrack{{GridTrackUnit::Percent, ratio}, {GridTrackUnit::Percent, ratio}};
+    }
+    static constexpr GridTrack minmax(const GridTrackSize &mn, const GridTrackSize &mx) { return GridTrack{mn, mx}; }
+
+#if __cplusplus >= 202002L
+    constexpr bool operator==(const GridTrack &) const = default;
+#else
+    constexpr bool operator==(const GridTrack &o) const { return min == o.min && max == o.max; }
+#endif
+};
+
+/**
+ * @brief 解析 Grid 轨道列表字符串（空格分隔，支持 100 / 100px / 1fr / auto / 50% / minmax(a,b)）
+ * @param spec 轨道描述串（如 "100px 1fr auto minmax(80px, 2fr)"）
+ * @param out  解析结果（至少一条才返回 true；失败时 out 不变）
+ * @return 是否成功解析
+ */
+bool parseGridTrackList(const std::string &spec, std::vector<GridTrack> &out);
+
+/** @brief 轨道列表格式化为字符串（getProperty("columns"/"rows") 回显用；与解析器同源） */
+std::string formatGridTrackList(const std::vector<GridTrack> &tracks);
+
 /**
  * @brief 容器布局 — FlexLayout / GridLayout / ScrollView 使用
  */
@@ -199,7 +277,11 @@ struct ContainerProps {
     CrossAlign crossAxisAlignment = CrossAlign::Start;
     float gap = 0.0f;
     int gridCols = 1, gridRows = 1;
-    float columnGap = 0.0f, rowGap = 0.0f;
+    // 轴向 gap：-1 = 未单独指定（Flex 回退 gap；Grid 有效值取 max(0, ...)）。显式 0 有效。
+    float columnGap = -1.0f, rowGap = -1.0f;
+    // Grid 显式轨道（空 = 按 gridCols/gridRows 等分/内容自动行高旧语义）
+    std::vector<GridTrack> columnTracks;
+    std::vector<GridTrack> rowTracks;
     // Grid 自动排布与格内对齐（默认 stretch 保持自动填满旧行为；与 Flex alignItems 同名
     // 但默认值不同——解析器对 alignItems 只 getEnum 一次并同时写入两处）
     GridAutoFlow gridAutoFlow = GridAutoFlow::Row;
@@ -211,6 +293,30 @@ struct ContainerProps {
     Color dividerColor{0, 0, 0, 0};    // 分割线颜色（空=不绘制）
     float dividerHeight = 0;           // 分割线高度
 };
+
+/** @brief Grid 有效轨道数：显式轨道列表优先，否则 gridCols/gridRows（至少 1） */
+inline int containerGridColumns(const ContainerProps &cp) {
+    return !cp.columnTracks.empty() ? static_cast<int>(cp.columnTracks.size()) : std::max(1, cp.gridCols);
+}
+inline int containerGridRows(const ContainerProps &cp) {
+    return !cp.rowTracks.empty() ? static_cast<int>(cp.rowTracks.size()) : std::max(1, cp.gridRows);
+}
+
+/**
+ * @brief 应用 min/max 宽高限制（px；有限非负值才生效；先 max 后 min——min 优先）
+ */
+inline float applySizeLimitAxis(float value, const std::optional<float> &minV,
+                                       const std::optional<float> &maxV) {
+    if (maxV.has_value() && std::isfinite(*maxV)) value = std::min(value, std::max(0.0f, *maxV));
+    if (minV.has_value() && std::isfinite(*minV)) value = std::max(value, std::max(0.0f, *minV));
+    return value;
+}
+
+/** @brief 对 Size 应用 ViewProps min/max 宽高限制 */
+inline Size applySizeLimits(const ViewProps &p, Size size) {
+    return {applySizeLimitAxis(size.width, p.minWidth, p.maxWidth),
+            applySizeLimitAxis(size.height, p.minHeight, p.maxHeight)};
+}
 
 // ==================== 图像属性 ====================
 /**

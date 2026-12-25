@@ -22,6 +22,10 @@ docsite: list（四节：垂直堆叠与分割线 / 水平列表 / 固定 header
 
 注意：**List 不消费 gap**——行距用 dividerHeight 或子项 margin 实现。
 
+容器属性 `scrollDirection` / `dividerColor` / `dividerHeight` 支持 `setProp` /
+`getProp` / ref 运行期修改（修改触发重排）；通用 `minWidth` / `maxWidth` /
+`minHeight` / `maxHeight` 与百分比 `padding` / `margin`（基准 = 父内容宽）同样生效。
+
 ## 语义要点
 
 - **堆叠与拉伸**：垂直模式子项宽度 = 内容区宽（高度按内容测量）；

@@ -56,6 +56,10 @@ Rect solveOutOfFlow(const ViewProps &props, Size measured, float contentX, float
                        hasExplicitW, x, w);
     solveOutOfFlowAxis(contentY, contentH, props.absTop, props.absBottom, hasExplicitH ? explicitH : measured.height,
                        hasExplicitH, y, h);
+    // min/max 宽高限制（显式/内容/拉伸结果统一钳制）
+    Size limited = applySizeLimits(props, {w, h});
+    w = limited.width;
+    h = limited.height;
     // x/y 统一为最终位置偏移：在流式/绝对定位结果之上叠加
     x += props.x;
     y += props.y;

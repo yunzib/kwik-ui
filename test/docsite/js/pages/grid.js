@@ -18,18 +18,19 @@ export const meta = {
             + '子项可显式写 gridRow / gridColumn 定位，也可省略坐标按 gridAutoFlow 自动排布'
             + '（row / column / dense）；gridRowSpan / gridColumnSpan 跨行跨列（占位含 gap），'
             + 'justifyItems / alignItems 控制格内对齐（默认 stretch 填满格子）；'
+            + '支持轨道列表 fixed/fr/auto/%/minmax 与子项 justifySelf/alignSelf 覆盖；'
             + '不写 height 且父无界时按各行内容高自动测高。',
         en: 'Two-dimensional grid: columns × rows define explicit tracks with columnGap / '
             + 'rowGap between them; children can address cells by zero-based gridRow / gridColumn '
             + 'or omit coordinates for gridAutoFlow auto-placement (row / column / dense); '
             + 'gridRowSpan / gridColumnSpan merge cells across gaps; justifyItems / alignItems '
             + 'align items inside cells (default stretch fills the cell); without an explicit '
-            + 'height and under an unbounded parent the grid sizes each auto row to its content.',
+            + 'height and under an unbounded parent the grid sizes each auto row to its content; '
+            + 'explicit tracks accept fixed / fr / auto / % / minmax and children may override alignment via justifySelf / alignSelf.',
     },
     props: [
         { title: { zh: '容器属性', en: 'Container' }, rows: [
-            ['columns', 'number', '1', { zh: '显式列数', en: 'Explicit column count' }],
-            ['rows', 'number', '1', { zh: '显式行数', en: 'Explicit row count' }],
+            ['columns / rows', 'number | string | array', '1', { zh: '显式轨道：数字 = 等分 fr；或 "100px 1fr auto minmax(80px,2fr) 50%" / 数组', en: 'Explicit tracks: number = equal fr; or track string/array (100px / 1fr / auto / % / minmax)' }],
             ['columnGap', 'number', '0', { zh: '列间距 px', en: 'Column gap' }],
             ['rowGap', 'number', '0', { zh: '行间距 px', en: 'Row gap' }],
             ['gridAutoFlow', 'string', 'row', { zh: '自动排布：row / column / row dense / column dense', en: 'Auto flow: row / column / row dense / column dense' }],
@@ -40,7 +41,8 @@ export const meta = {
         { title: { zh: '子项属性', en: 'Child' }, rows: [
             ['gridRow / gridColumn', 'number', 'auto', { zh: '从 0 起的显式行 / 列坐标；省略或负数 = 自动排布', en: 'Zero-based explicit row / column; omitted or negative = auto placement' }],
             ['gridRowSpan / gridColumnSpan', 'number', '1', { zh: '跨行 / 跨列数（占位含中间 gap，越界夹紧到剩余轨道）', en: 'Row / column span (gaps included, clamped to remaining tracks)' }],
-            ['margin（子项）', 'number | [四向]', '0', { zh: '在格内内缩', en: 'Inset within the cell' }],
+            ['justifySelf / alignSelf', '"auto" | "start" | "center" | "end" | "stretch"', '"auto"', { zh: '覆盖容器 justifyItems / alignItems（auto 继承）', en: 'Override container justifyItems / alignItems (auto inherits)' }],
+            ['margin（子项）', 'number | [四向] | 百分比', '0', { zh: '在格内内缩；百分比基准 = 父内容宽', en: 'Inset within the cell; percentages use parent content width' }],
         ] },
     ],
 };

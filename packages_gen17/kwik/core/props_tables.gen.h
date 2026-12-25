@@ -32,33 +32,40 @@ inline constexpr KW17Reader kW17GenReaders[] = {
     nullptr,  /* 11 rotate（手写行） */
     nullptr,  /* 12 width（手写行） */
     nullptr,  /* 13 height（手写行） */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{p.padding}; },  /* 14 padding */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{p.margin}; },  /* 15 margin */
-    nullptr,  /* 16 x（手写行） */
-    nullptr,  /* 17 y（手写行） */
-    nullptr,  /* 18 top（手写行） */
-    nullptr,  /* 19 left（手写行） */
-    nullptr,  /* 20 right（手写行） */
-    nullptr,  /* 21 bottom（手写行） */
-    nullptr,  /* 22 position（手写行） */
-    nullptr,  /* 23 z（手写行） */
-    nullptr,  /* 24 textColor（手写行） */
-    nullptr,  /* 25 fontSize（手写行） */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropBlur)}; },  /* 26 backdropBlur */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropRefraction)}; },  /* 27 backdropRefraction */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropSpecular)}; },  /* 28 backdropSpecular */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexGrow)}; },  /* 29 flexGrow */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexShrink)}; },  /* 30 flexShrink */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexBasis)}; },  /* 31 flexBasis */
-    nullptr,  /* 32 gridRow（手写行） */
-    nullptr,  /* 33 gridColumn（手写行） */
-    nullptr,  /* 34 gridRowSpan（手写行） */
-    nullptr,  /* 35 gridColumnSpan（手写行） */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.transitionDuration)}; },  /* 36 transitionDuration */
-    nullptr,  /* 37 align（手写行） */
-    nullptr,  /* 38 borderStyle（手写行） */
-    nullptr,  /* 39 gradient（手写行） */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{p.disabled}; },  /* 40 disabled */
+    nullptr,  /* 14 minWidth（手写行） */
+    nullptr,  /* 15 maxWidth（手写行） */
+    nullptr,  /* 16 minHeight（手写行） */
+    nullptr,  /* 17 maxHeight（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{p.padding}; },  /* 18 padding */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{p.margin}; },  /* 19 margin */
+    nullptr,  /* 20 x（手写行） */
+    nullptr,  /* 21 y（手写行） */
+    nullptr,  /* 22 top（手写行） */
+    nullptr,  /* 23 left（手写行） */
+    nullptr,  /* 24 right（手写行） */
+    nullptr,  /* 25 bottom（手写行） */
+    nullptr,  /* 26 position（手写行） */
+    nullptr,  /* 27 z（手写行） */
+    nullptr,  /* 28 textColor（手写行） */
+    nullptr,  /* 29 fontSize（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropBlur)}; },  /* 30 backdropBlur */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropRefraction)}; },  /* 31 backdropRefraction */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropSpecular)}; },  /* 32 backdropSpecular */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexGrow)}; },  /* 33 flexGrow */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexShrink)}; },  /* 34 flexShrink */
+    nullptr,  /* 35 flexBasis（手写行） */
+    nullptr,  /* 36 gridRow（手写行） */
+    nullptr,  /* 37 gridColumn（手写行） */
+    nullptr,  /* 38 gridRowSpan（手写行） */
+    nullptr,  /* 39 gridColumnSpan（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.transitionDuration)}; },  /* 40 transitionDuration */
+    nullptr,  /* 41 align（手写行） */
+    nullptr,  /* 42 alignSelf（手写行） */
+    nullptr,  /* 43 justifySelf（手写行） */
+    nullptr,  /* 44 overflow（手写行） */
+    nullptr,  /* 45 borderStyle（手写行） */
+    nullptr,  /* 46 gradient（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{p.disabled}; },  /* 47 disabled */
 };
 
 inline constexpr KW17Writer kW17GenWriters[] = {
@@ -71,6 +78,10 @@ inline constexpr KW17Writer kW17GenWriters[] = {
     [](ViewProps &p, const TypedProp &v) { p.borderColor = std::get<Color>(v); },
     nullptr,
     [](ViewProps &p, const TypedProp &v) { p.transform = std::get<Transform>(v); },
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
     nullptr,
     nullptr,
     nullptr,
@@ -93,12 +104,15 @@ inline constexpr KW17Writer kW17GenWriters[] = {
     [](ViewProps &p, const TypedProp &v) { p.backdropSpecular = static_cast<float>(std::get<double>(v)); },
     [](ViewProps &p, const TypedProp &v) { p.flexGrow = static_cast<float>(std::get<double>(v)); },
     [](ViewProps &p, const TypedProp &v) { p.flexShrink = static_cast<float>(std::get<double>(v)); },
-    [](ViewProps &p, const TypedProp &v) { p.flexBasis = static_cast<float>(std::get<double>(v)); },
+    nullptr,
     nullptr,
     nullptr,
     nullptr,
     nullptr,
     [](ViewProps &p, const TypedProp &v) { p.transitionDuration = static_cast<float>(std::get<double>(v)); },
+    nullptr,
+    nullptr,
+    nullptr,
     nullptr,
     nullptr,
     nullptr,

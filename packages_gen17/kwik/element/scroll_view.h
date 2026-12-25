@@ -160,6 +160,9 @@ private:
     bool hasNotif_ = false;
     bool reachEndArmed_ = true;      // false = 已在末尾阈值内；离开后重新武装
 
+    /// @brief 解析百分比 padding（基准 = 父内容宽；无界回退 frame 宽）
+    EdgeInsets layoutPadding() const;
+
     /// @brief 是否保留垂直滚动条条带（direction != Horizontal）
     bool hasVBar() const { return sp_.showScrollbar && sp_.direction != ScrollDirection::Horizontal; }
     /// @brief 是否保留水平滚动条条带（direction != Vertical）

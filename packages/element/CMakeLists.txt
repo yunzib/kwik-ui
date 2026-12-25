@@ -52,6 +52,7 @@ target_sources(kwik_element
 
             layout/flex_layout.cppm
             layout/grid_layout.cppm
+            layout/container_props_bus.cppm
             layout/out_of_flow.cppm
             layout/stack_layout.cppm
             layout/list_layout.cppm
@@ -100,6 +101,7 @@ target_sources(kwik_element
 
         src/layout/flex_layout.cpp
         src/layout/grid_layout.cpp
+        src/layout/container_props_bus.cpp
         src/layout/out_of_flow.cpp
         src/layout/stack_layout.cpp
         src/layout/list_layout.cpp

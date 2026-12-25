@@ -9,18 +9,31 @@
 #include "kwik/core/types.h"
 #include "kwik/core/constraints.h"
 #include "kwik/element/layout/out_of_flow.h"
+#include "kwik/element/layout/container_props_bus.h"
 #include "kwik/render/graphics.h"
 #include "kwik/event/event.h"
 #include "kwik/core/log.h"
 
 #include "kwik/std_umbrella.h"
 
+namespace {
+// List 百分比 padding 解析（基准：父内容宽；布局相缓存约束无界时回退自身 frame 宽）
+EdgeInsets listResolvedPadding(const ListLayout &list) {
+    const Constraints &lc = list.lastLayoutConstraints();
+    float basis = lc.maxWidth < Constraints::INF ? lc.maxWidth : list.frame.width;
+    return list.props.padding.resolved(basis);
+}
+}    // namespace
+
 // ============================================================================
 // ListLayout::onMeasure — 测量内容尺寸
 // ============================================================================
 Size ListLayout::onMeasure(Constraints constraints) {
-    float padH = props.padding.horizontal();
-    float padV = props.padding.vertical();
+    // 百分比 padding/margin 基准 = 父内容宽（约束有界取上限；否则显式宽/0）
+    float padBasis = constraints.maxWidth < Constraints::INF ? constraints.maxWidth : props.width.value_or(0.0f);
+    EdgeInsets pad = props.padding.resolved(padBasis);
+    float padH = pad.horizontal();
+    float padV = pad.vertical();
 
     // ① 确定列表自身尺寸（不额外加 padding）
     float selfW = props.width.has_value() ? *props.width : constraints.maxWidth;
@@ -41,6 +54,7 @@ Size ListLayout::onMeasure(Constraints constraints) {
     float childMaxW = 0, childSumH = 0;    // vertical accumulators
     float childSumW = 0, childMaxH = 0;    // horizontal accumulators
     float absExtentW = 0, absExtentH = 0;  // absolute 子项相对内容区原点的最大右/下边界
+    float marginBasis = std::max(0.0f, contentAvailW);
 
     for (auto &child : children) {
         if (!child->props.visible) continue;
@@ -55,13 +69,14 @@ Size ListLayout::onMeasure(Constraints constraints) {
         float cMaxW = vert ? contentAvailW : std::numeric_limits<float>::max();
         float cMaxH = vert ? std::numeric_limits<float>::max() : contentAvailH;
         Size cs = child->measure(Constraints::loose(Size{cMaxW, cMaxH}));
+        EdgeInsets cm = child->props.margin.resolved(marginBasis);
 
         if (vert) {
-            childMaxW = std::max(childMaxW, cs.width + child->props.margin.horizontal());
-            childSumH += cs.height + child->props.margin.vertical();
+            childMaxW = std::max(childMaxW, cs.width + cm.horizontal());
+            childSumH += cs.height + cm.vertical();
         } else {
-            childSumW += cs.width + child->props.margin.horizontal();
-            childMaxH = std::max(childMaxH, cs.height + child->props.margin.vertical());
+            childSumW += cs.width + cm.horizontal();
+            childMaxH = std::max(childMaxH, cs.height + cm.vertical());
         }
 
         if (container_.dividerHeight > 0) {
@@ -84,21 +99,25 @@ Size ListLayout::onMeasure(Constraints constraints) {
     float resultH = props.height.has_value() ?
                         *props.height :
                         std::min((vert ? childSumH : childMaxH) + padV + hdrFtrH, constraints.maxHeight);
-
-    return constraints.constrain(Size{resultW, resultH});
+    Size limited = applySizeLimits(props, {resultW, resultH});
+    return constraints.constrain(limited);
 }
 
 // ============================================================================
 // ListLayout::onLayout — 布局子项（含滚动偏移裁剪）
 // ============================================================================
 void ListLayout::onLayout() {
-    float padH = props.padding.horizontal();
-    float padV = props.padding.vertical();
-    float contentX = frame.x + props.padding.left;
-    float contentY = frame.y + props.padding.top;
+    const Constraints &lc = lastLayoutConstraints();
+    float padBasis = lc.maxWidth < Constraints::INF ? lc.maxWidth : frame.width;
+    EdgeInsets pad = props.padding.resolved(padBasis);
+    float padH = pad.horizontal();
+    float padV = pad.vertical();
+    float contentX = frame.x + pad.left;
+    float contentY = frame.y + pad.top;
     float availW = frame.width - padH;
     float availH = frame.height - padV;
     bool vert = (container_.scrollDir == ScrollDirection::Vertical);
+    float marginBasis = std::max(0.0f, availW);
 
     // header 固定布局（顶部）
     if (header) {
@@ -112,22 +131,23 @@ void ListLayout::onLayout() {
         auto &child = children[i];
         if (!child->props.visible) continue;
         if (child->props.absolute) continue;
+        EdgeInsets cm = child->props.margin.resolved(marginBasis);
 
         Size cs = child->measure(Constraints::loose(
-            Size{vert ? availW - child->props.margin.horizontal() : std::numeric_limits<float>::max(),
-                 vert ? std::numeric_limits<float>::max() : availH - child->props.margin.vertical()}));
+            Size{vert ? availW - cm.horizontal() : std::numeric_limits<float>::max(),
+                 vert ? std::numeric_limits<float>::max() : availH - cm.vertical()}));
 
         if (vert) {
-            float childW = availW - child->props.margin.horizontal();
+            float childW = availW - cm.horizontal();
             // x/y 统一为最终位置偏移：叠加在流式排布结果之上
-            child->layout(Rect{contentX + child->props.margin.left + child->props.x,
-                               yCursor + child->props.margin.top + child->props.y, childW, cs.height});
-            yCursor += cs.height + child->props.margin.vertical();
+            child->layout(Rect{contentX + cm.left + child->props.x,
+                               yCursor + cm.top + child->props.y, childW, cs.height});
+            yCursor += cs.height + cm.vertical();
         } else {
-            float childH = availH - child->props.margin.vertical();
-            child->layout(Rect{xCursor + child->props.margin.left + child->props.x,
-                               contentY + child->props.margin.top + child->props.y, cs.width, childH});
-            xCursor += cs.width + child->props.margin.horizontal();
+            float childH = availH - cm.vertical();
+            child->layout(Rect{xCursor + cm.left + child->props.x,
+                               contentY + cm.top + child->props.y, cs.width, childH});
+            xCursor += cs.width + cm.horizontal();
         }
 
         if (container_.dividerHeight > 0 && i + 1 < children.size()) {
@@ -158,7 +178,7 @@ void ListLayout::onLayout() {
 
     // footer 固定布局（底部）
     if (footer) {
-        footer->layout(Rect{contentX, frame.y + frame.height - props.padding.bottom - footerMeasured_.height, availW,
+        footer->layout(Rect{contentX, frame.y + frame.height - pad.bottom - footerMeasured_.height, availW,
                             footerMeasured_.height});
     }
 
@@ -179,12 +199,16 @@ void ListLayout::onDraw(Graphics &g) {
     if (props.opacity < 1.0f) g.setOpacity(props.opacity);
 
     bool vert = (container_.scrollDir == ScrollDirection::Vertical);
+    const Constraints &lc = lastLayoutConstraints();
+    float padBasis = lc.maxWidth < Constraints::INF ? lc.maxWidth : frame.width;
+    EdgeInsets pad = props.padding.resolved(padBasis);
+    float marginBasis = std::max(0.0f, frame.width - pad.horizontal());
 
     // ── 实际可用区域（与 onLayout 保持一致） ──────────
-    float contentX = frame.x + props.padding.left;
-    float contentY = frame.y + props.padding.top;
-    float availW = frame.width - props.padding.horizontal();
-    float availH = frame.height - props.padding.vertical();
+    float contentX = frame.x + pad.left;
+    float contentY = frame.y + pad.top;
+    float availW = frame.width - pad.horizontal();
+    float availH = frame.height - pad.vertical();
 
     // ① 背景 + 阴影 + 边框（固定坐标系）
     Rect drawRect = frame;
@@ -223,15 +247,16 @@ void ListLayout::onDraw(Graphics &g) {
         if (!children[i]->frame.intersects(visRect)) return;    // 容器自管剔除（滚动感知）
         children[i]->drawForced(g);                             // 跳过全局脏区剔除
 
-        // divider 绘制
+        // divider 绘制（margin 百分比按内容宽解析）
         if (container_.dividerColor.isVisible() && container_.dividerHeight > 0 && i + 1 < children.size()) {
             Rect &childFrame = children[i]->frame;
+            EdgeInsets cm = children[i]->props.margin.resolved(marginBasis);
             if (vert) {
-                float divY = childFrame.y + childFrame.height + children[i]->props.margin.bottom;
+                float divY = childFrame.y + childFrame.height + cm.bottom;
                 Rect divRect = {contentX, divY, availW, container_.dividerHeight};
                 g.drawRect(divRect, container_.dividerColor);
             } else {
-                float divX = childFrame.x + childFrame.width + children[i]->props.margin.right;
+                float divX = childFrame.x + childFrame.width + cm.right;
                 Rect divRect = {divX, contentY, container_.dividerHeight, availH};
                 g.drawRect(divRect, container_.dividerColor);
             }
@@ -256,7 +281,7 @@ void ListLayout::onDraw(Graphics &g) {
 
     // ④ footer（固定，不滚动）
     if (footer) {
-        Rect ftrRect = {contentX, frame.y + frame.height - props.padding.bottom - footer->frame.height, availW,
+        Rect ftrRect = {contentX, frame.y + frame.height - pad.bottom - footer->frame.height, availW,
                         footer->frame.height};
         g.save();
         g.clipRoundedRect(ftrRect, 0);
@@ -290,9 +315,10 @@ bool ListLayout::onEvent(const DispatchEvent &event) {
 // 矩阵下重编（rebuild 分支无 translate）→ 幽灵帧。
 // ============================================================================
 bool ListLayout::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
+    EdgeInsets pad = listResolvedPadding(*this);
     // 单位归一：Line=行格×30（既有手感）/ Pixel=像素直滚 / Page=列表视口页
     if (container_.scrollDir == ScrollDirection::Vertical) {
-        const float extent = std::max(1.0f, frame.height - props.padding.vertical() - headerHeight() - footerHeight());
+        const float extent = std::max(1.0f, frame.height - pad.vertical() - headerHeight() - footerHeight());
         float factor = -30.0f;
         if (mode == ScrollDeltaMode::Pixel) factor = -1.0f;
         else if (mode == ScrollDeltaMode::Page) factor = -extent;
@@ -303,7 +329,7 @@ bool ListLayout::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
         markAllDirty();
         return std::abs(scrollOffset.y - before) >= std::abs(used) - 0.5f;    // 完整消费判定
     }
-    const float extent = std::max(1.0f, frame.width - props.padding.horizontal() - headerWidth() - footerWidth());
+    const float extent = std::max(1.0f, frame.width - pad.horizontal() - headerWidth() - footerWidth());
     float factor = -30.0f;
     if (mode == ScrollDeltaMode::Pixel) factor = -1.0f;
     else if (mode == ScrollDeltaMode::Page) factor = -extent;
@@ -321,9 +347,10 @@ bool ListLayout::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
 // 与 applyScroll 同口径在事件时 markAllDirty（绘制前重编行子树）。
 // ============================================================================
 Point ListLayout::dragScrollBy(float dx, float dy) {
+    EdgeInsets pad = listResolvedPadding(*this);
     if (container_.scrollDir == ScrollDirection::Vertical) {
         const float maxY = std::max(0.0f, contentSize.height
-                                                - (frame.height - props.padding.vertical() - headerHeight()
+                                                - (frame.height - pad.vertical() - headerHeight()
                                                    - footerHeight()));
         const float used = ScrollPhysics::consumeDragDelta(scrollOffset.y, dy, maxY);
         if (used != 0.0f) {
@@ -333,7 +360,7 @@ Point ListLayout::dragScrollBy(float dx, float dy) {
         return {0.0f, used};
     }
     const float maxX = std::max(0.0f, contentSize.width
-                                            - (frame.width - props.padding.horizontal() - headerWidth()
+                                            - (frame.width - pad.horizontal() - headerWidth()
                                                - footerWidth()));
     const float used = ScrollPhysics::consumeDragDelta(scrollOffset.x, dx, maxX);
     if (used != 0.0f) {
@@ -383,20 +410,38 @@ EventTarget *ListLayout::hitTest(Point p) {
 // ListLayout::setPropertyTyped — scrollX/scrollY 命令式通路（定位/贴底/动画）
 // markAllDirty 对齐 applyScroll：命令式滚动同样必须重编行子树
 // ============================================================================
+// ============================================================================
+// getProperty / setPropertyTyped — scrollX/scrollY + ContainerProps 运行时总线
+// ============================================================================
+std::string ListLayout::getProperty(const char *name) const {
+    if (strcmp(name, "scrollX") == 0) return std::to_string(scrollOffset.x);
+    if (strcmp(name, "scrollY") == 0) return std::to_string(scrollOffset.y);
+    if (isContainerPropertyName(name, ContainerPropsKind::List))
+        return getContainerProperty(container_, name, ContainerPropsKind::List);
+    return View::getProperty(name);
+}
+
 bool ListLayout::setPropertyTyped(const char *name, const TypedProp &value) {
     if (strcmp(name, "scrollX") == 0 || strcmp(name, "scrollY") == 0) {
         auto v = typedToFloat(value);
         if (!v) return false;
+        EdgeInsets pad = listResolvedPadding(*this);
         if (name[6] == 'X') {
-            float maxX = std::max(0.0f, contentSize.width - (frame.width - props.padding.horizontal() -
+            float maxX = std::max(0.0f, contentSize.width - (frame.width - pad.horizontal() -
                                                              headerWidth() - footerWidth()));
             scrollOffset.x = std::clamp(*v, 0.0f, maxX);
         } else {
-            float maxY = std::max(0.0f, contentSize.height - (frame.height - props.padding.vertical() -
+            float maxY = std::max(0.0f, contentSize.height - (frame.height - pad.vertical() -
                                                                headerHeight() - footerHeight()));
             scrollOffset.y = std::clamp(*v, 0.0f, maxY);
         }
         markAllDirty();
+        return true;
+    }
+    if (isContainerPropertyName(name, ContainerPropsKind::List)) {
+        if (!setContainerProperty(container_, name, value, ContainerPropsKind::List)) return false;
+        markDirty();
+        requestLayout();
         return true;
     }
     return View::setPropertyTyped(name, value);

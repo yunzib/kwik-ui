@@ -36,23 +36,32 @@ constexpr float kVelEma = 0.6f;
 // 视口 / 轨道几何
 // ============================================================================
 
+// 解析 padding（百分比基准 = 父内容宽；布局相缓存约束无界时回退自身 frame 宽）
+EdgeInsets ScrollView::layoutPadding() const {
+    const Constraints &lc = lastLayoutConstraints();
+    float basis = lc.maxWidth < Constraints::INF ? lc.maxWidth : frame.width;
+    return props.padding.resolved(basis);
+}
+
 Rect ScrollView::viewport() const {
     // 滚动条条带常驻保留（无论是否溢出），保证布局稳定（与 showScrollbar 开关联动）
     float barW = hasVBar() ? sp_.scrollbarThickness : 0.0f;
     float barH = hasHBar() ? sp_.scrollbarThickness : 0.0f;
-    return {frame.x + props.padding.left, frame.y + props.padding.top,
-            std::max(0.0f, frame.width - props.padding.horizontal() - barW),
-            std::max(0.0f, frame.height - props.padding.vertical() - barH)};
+    EdgeInsets pad = layoutPadding();
+    return {frame.x + pad.left, frame.y + pad.top, std::max(0.0f, frame.width - pad.horizontal() - barW),
+            std::max(0.0f, frame.height - pad.vertical() - barH)};
 }
 
 Rect ScrollView::vTrack() const {
     Rect vp = viewport();
-    return {frame.right() - props.padding.right - sp_.scrollbarThickness, vp.y, sp_.scrollbarThickness, vp.height};
+    EdgeInsets pad = layoutPadding();
+    return {frame.right() - pad.right - sp_.scrollbarThickness, vp.y, sp_.scrollbarThickness, vp.height};
 }
 
 Rect ScrollView::hTrack() const {
     Rect vp = viewport();
-    return {vp.x, frame.bottom() - props.padding.bottom - sp_.scrollbarThickness, vp.width, sp_.scrollbarThickness};
+    EdgeInsets pad = layoutPadding();
+    return {vp.x, frame.bottom() - pad.bottom - sp_.scrollbarThickness, vp.width, sp_.scrollbarThickness};
 }
 
 // ============================================================================
@@ -72,19 +81,22 @@ Constraints ScrollView::childConstraints(float availW, float availH) const {
 // 普通子项：内容原点 + x/y + margin；absolute：共享定位器相对内容区（x/y 由定位器叠加）
 // 返回相对内容区坐标系的矩形（contentX/contentY 传 0 时用于测量预算）
 // ============================================================================
-static Rect scrollChildRect(const ViewProps &p, Size cs, float contentX, float contentY, float areaW, float areaH) {
+static Rect scrollChildRect(const ViewProps &p, const EdgeInsets &margin, Size cs, float contentX, float contentY,
+                            float areaW, float areaH) {
     if (p.absolute) return solveOutOfFlow(p, cs, contentX, contentY, areaW, areaH);
-    return Rect{contentX + p.x + p.margin.left, contentY + p.y + p.margin.top, cs.width, cs.height};
+    return Rect{contentX + p.x + margin.left, contentY + p.y + margin.top, cs.width, cs.height};
 }
 
 // 内容总尺寸（相对内容区原点）：按子项实际 frame 的右/下边界取并集
-static Size scrollContentExtent(const std::vector<std::unique_ptr<View>> &children, float originX, float originY) {
+static Size scrollContentExtent(const std::vector<std::unique_ptr<View>> &children, float originX, float originY,
+                                float marginBasis) {
     float maxW = 0.0f, maxH = 0.0f;
     for (const auto &child : children) {
         if (!child->props.visible) continue;
         const Rect &f = child->frame;
-        maxW = std::max(maxW, f.x - originX + f.width + (child->props.absolute ? 0.0f : child->props.margin.right));
-        maxH = std::max(maxH, f.y - originY + f.height + (child->props.absolute ? 0.0f : child->props.margin.bottom));
+        EdgeInsets m = child->props.absolute ? EdgeInsets{} : child->props.margin.resolved(marginBasis);
+        maxW = std::max(maxW, f.x - originX + f.width + m.right);
+        maxH = std::max(maxH, f.y - originY + f.height + m.bottom);
     }
     return {maxW, maxH};
 }
@@ -96,44 +108,53 @@ Size ScrollView::onMeasure(Constraints constraints) {
     // ① 视口尺寸：props 指定或填满父容器（固定，不随内容自适应）
     float selfW = props.width.value_or(constraints.maxWidth);
     float selfH = props.height.value_or(constraints.maxHeight);
+    // padding 百分比基准 = 父内容宽
+    float padBasis = constraints.maxWidth < Constraints::INF ? constraints.maxWidth : props.width.value_or(0.0f);
+    EdgeInsets pad = props.padding.resolved(padBasis);
 
     // ② 可用内容区 = 视口 - padding - 滚动条占位
     float barW = hasVBar() ? sp_.scrollbarThickness : 0.0f;
     float barH = hasHBar() ? sp_.scrollbarThickness : 0.0f;
-    float availW = std::max(0.0f, selfW - props.padding.horizontal() - barW);
-    float availH = std::max(0.0f, selfH - props.padding.vertical() - barH);
+    float availW = std::max(0.0f, selfW - pad.horizontal() - barW);
+    float availH = std::max(0.0f, selfH - pad.vertical() - barH);
+    float marginBasis = std::max(0.0f, availW);
 
     // ③ 测量子节点并按最终摆放规则预算内容包围盒（absolute 相对内容区，普通子项内容原点 + x/y）
     float maxW = 0.0f, maxH = 0.0f;
     for (auto &child : children) {
         if (!child->props.visible) continue;
         Size cs = child->measure(childConstraints(availW, availH));
-        Rect r = scrollChildRect(child->props, cs, 0.0f, 0.0f, availW, availH);
-        maxW = std::max(maxW, r.x + r.width + (child->props.absolute ? 0.0f : child->props.margin.right));
-        maxH = std::max(maxH, r.y + r.height + (child->props.absolute ? 0.0f : child->props.margin.bottom));
+        EdgeInsets margin = child->props.absolute ? EdgeInsets{} : child->props.margin.resolved(marginBasis);
+        Rect r = scrollChildRect(child->props, margin, cs, 0.0f, 0.0f, availW, availH);
+        maxW = std::max(maxW, r.x + r.width + (child->props.absolute ? 0.0f : margin.right));
+        maxH = std::max(maxH, r.y + r.height + (child->props.absolute ? 0.0f : margin.bottom));
     }
     contentSize_ = {maxW, maxH};
 
-    // ④ 自身尺寸固定（填满约束或 props 显式尺寸）
-    return constraints.constrain({selfW, selfH});
+    // ④ 自身尺寸固定（填满约束或 props 显式尺寸；min/max 钳制）
+    Size limited = applySizeLimits(props, {selfW, selfH});
+    return constraints.constrain(limited);
 }
 
 // ============================================================================
 // onLayout — 普通子项内容原点 + x/y；absolute 共享定位器；contentSize_ 按实际 frame 包围盒刷新
 // ============================================================================
 void ScrollView::onLayout() {
-    float contentX = frame.x + props.padding.left;
-    float contentY = frame.y + props.padding.top;
+    EdgeInsets pad = layoutPadding();
+    float contentX = frame.x + pad.left;
+    float contentY = frame.y + pad.top;
     Rect vp = viewport();
+    float marginBasis = std::max(0.0f, frame.width - pad.horizontal());
 
     for (auto &child : children) {
         if (!child->props.visible) continue;
         Size cs = child->measure(childConstraints(vp.width, vp.height));
+        EdgeInsets margin = child->props.absolute ? EdgeInsets{} : child->props.margin.resolved(marginBasis);
         // 子节点 frame 使用"未滚动坐标系"（与 onDraw 的 translate(-scrollOffset) 对应）
-        child->layout(scrollChildRect(child->props, cs, contentX, contentY, vp.width, vp.height));
+        child->layout(scrollChildRect(child->props, margin, cs, contentX, contentY, vp.width, vp.height));
     }
     // 内容总尺寸由实际 frame 包围盒计算（含 absolute 定位/拉伸与 x/y 偏移后的真实范围）
-    contentSize_ = scrollContentExtent(children, contentX, contentY);
+    contentSize_ = scrollContentExtent(children, contentX, contentY, marginBasis);
 
     clampScroll();
 }

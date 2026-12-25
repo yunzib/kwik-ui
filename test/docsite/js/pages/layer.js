@@ -37,7 +37,7 @@ export const meta = {
             ['position', '9 锚点 | out-top/bottom/left/right', "'center'", { zh: '视口或锚定方位', en: 'Viewport or anchored position' }],
             ['offsetX / offsetY', 'number', '0', { zh: '位置偏移', en: 'Position offset' }],
             ['width / height', 'number', '0', { zh: '容器尺寸（0=自适应）', en: 'Container size (0 = auto)' }],
-            ['background / borderRadius / padding', 'color / number / edge', "'#FFFFFF' / 8 / 24", { zh: '容器外观', en: 'Container styling' }],
+            ['background / borderRadius / padding', 'color / number / edge | 百分比', "'#FFFFFF' / 8 / 24", { zh: '容器外观；padding 百分比基准 = base 视口宽', en: 'Container styling; percentage padding uses base viewport width' }],
             ['onClose', '() => {}', '-', { zh: '遮罩 / ESC / active=false 关闭时触发', en: 'Fired on mask / ESC / close' }],
         ] },
         { title: { zh: '命令式', en: 'Imperative' }, rows: [

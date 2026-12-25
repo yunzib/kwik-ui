@@ -76,6 +76,8 @@ ScrollView({
   （padding 内可用区，缺省轴 0、同轴双边拉伸、显式尺寸优先、末尾叠加 `x`/`y`），
   并计入内容包围盒；内容尺寸在执行布局后按实际 frame 刷新。
 - `getProp`/`setProp` 支持 `scrollX` / `scrollY` / `direction`
+- 通用尺寸扩展：`minWidth` / `maxWidth` / `minHeight` / `maxHeight` 钳制视口尺寸；
+  `padding` / `margin` 支持百分比字符串（基准 = 父内容宽）
 - JS 示例（完整布局见 `test/ui/scrollview.js`）：
 
 ```js

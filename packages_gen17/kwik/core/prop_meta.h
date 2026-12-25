@@ -11,6 +11,26 @@
 
 #include "kwik/compat.h"    // KWIK_CONSTEVAL（须在 import std 之后——kwik::span 别名引用 std::span）
 
+// ── 对齐枚举字符串映射（alignSelf / justifySelf 手写行共用；与 parser 同口径）──
+inline const char *crossAlignName(CrossAlign a) {
+    switch (a) {
+    case CrossAlign::Start: return "start";
+    case CrossAlign::Center: return "center";
+    case CrossAlign::End: return "end";
+    case CrossAlign::Stretch: return "stretch";
+    default: return "auto";
+    }
+}
+inline bool parseCrossAlignString(const std::string &s, CrossAlign &out) {
+    if (s == "start" || s == "flex-start") out = CrossAlign::Start;
+    else if (s == "center") out = CrossAlign::Center;
+    else if (s == "end" || s == "flex-end") out = CrossAlign::End;
+    else if (s == "stretch") out = CrossAlign::Stretch;
+    else if (s == "auto") out = CrossAlign::Auto;
+    else return false;
+    return true;
+}
+
 /**
  * @brief 属性元数据 — 属性知识的唯一居所（反射生成 + 语义手写混合表）
  *
@@ -176,6 +196,31 @@ inline constexpr KeyMeta kPropKeys[] = {
          p.height = static_cast<float>(std::get<double>(v));
          p.heightPct.reset();    // 同 width：px 写入清除遗留百分比
      }},
+    // min/max 宽高：optional<float> 走手写行；Layout|Anim（参与重排/可补间）
+    {"minWidth",            PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
+     [](const ViewProps &p) -> TypedProp { return static_cast<double>(p.minWidth.value_or(0.0f)); },
+     [](ViewProps &p, const TypedProp &v) {
+         double d = std::get<double>(v);
+         if (std::isfinite(d)) p.minWidth = std::max(0.0f, static_cast<float>(d));
+     }},
+    {"maxWidth",            PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
+     [](const ViewProps &p) -> TypedProp { return static_cast<double>(p.maxWidth.value_or(0.0f)); },
+     [](ViewProps &p, const TypedProp &v) {
+         double d = std::get<double>(v);
+         if (std::isfinite(d)) p.maxWidth = std::max(0.0f, static_cast<float>(d));
+     }},
+    {"minHeight",           PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
+     [](const ViewProps &p) -> TypedProp { return static_cast<double>(p.minHeight.value_or(0.0f)); },
+     [](ViewProps &p, const TypedProp &v) {
+         double d = std::get<double>(v);
+         if (std::isfinite(d)) p.minHeight = std::max(0.0f, static_cast<float>(d));
+     }},
+    {"maxHeight",           PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
+     [](const ViewProps &p) -> TypedProp { return static_cast<double>(p.maxHeight.value_or(0.0f)); },
+     [](ViewProps &p, const TypedProp &v) {
+         double d = std::get<double>(v);
+         if (std::isfinite(d)) p.maxHeight = std::max(0.0f, static_cast<float>(d));
+     }},
 
     // ── 间距（变化后触发 re-layout）──
     {"padding",             PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false},      // 生成
@@ -274,7 +319,29 @@ inline constexpr KeyMeta kPropKeys[] = {
     // ── flex 布局参数（FlexLayout 消费；Layout 标志触发 re-layout）──
     {"flexGrow",            PropUnit::Ratio,  PropFlags::Layout | PropFlags::Anim, false},       // 生成
     {"flexShrink",          PropUnit::Ratio,  PropFlags::Layout | PropFlags::Anim, false},       // 生成
-    {"flexBasis",           PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false},       // 生成
+    // flexBasis：数字 px / "auto" 双形态手写行（auto 置 flexBasisAuto；reader 保持
+    // double 以支持数值动画插值，getProperty 的 "auto" 回显由 View 专有分支处理）
+    {"flexBasis",           PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
+     [](const ViewProps &p) -> TypedProp { return static_cast<double>(p.flexBasis); },
+     [](ViewProps &p, const TypedProp &v) {
+         if (auto *s = std::get_if<std::string>(&v)) {
+             if (*s == "auto") {
+                 p.flexBasisAuto = true;
+                 p.flexBasis = -1.0f;
+                 return;
+             }
+             char *end = nullptr;
+             double d = std::strtod(s->c_str(), &end);
+             if (end == s->c_str() || *end != '\0' || !std::isfinite(d)) return;
+             p.flexBasisAuto = false;
+             p.flexBasis = static_cast<float>(d);
+             return;
+         }
+         if (auto f = typedToFloat(v); f && std::isfinite(*f)) {
+             p.flexBasisAuto = false;
+             p.flexBasis = *f;
+         }
+     }},
 
     // ── Grid 子项定位（int 不在成员生成类型表：手写 int ↔ double reader/writer；
     //    Layout 标志：setProp/绑定改坐标须请求重排）──
@@ -318,6 +385,28 @@ inline constexpr KeyMeta kPropKeys[] = {
      [](const ViewProps &) -> TypedProp { return std::monostate{}; },
      [](ViewProps &p, const TypedProp &v) {
          if (auto *s = std::get_if<std::string>(&v)) { p.align = parseAlign(*s); }
+     }},
+    // 子项级对齐覆盖（Layout：改值须重排；字符串回显/写入与 parser 同口径）
+    {"alignSelf",           PropUnit::None,   PropFlags::Layout, false,
+     [](const ViewProps &p) -> TypedProp { return std::string(crossAlignName(p.alignSelf)); },
+     [](ViewProps &p, const TypedProp &v) {
+         if (auto *s = std::get_if<std::string>(&v)) { parseCrossAlignString(*s, p.alignSelf); }
+     }},
+    {"justifySelf",         PropUnit::None,   PropFlags::Layout, false,
+     [](const ViewProps &p) -> TypedProp { return std::string(crossAlignName(p.justifySelf)); },
+     [](ViewProps &p, const TypedProp &v) {
+         if (auto *s = std::get_if<std::string>(&v)) { parseCrossAlignString(*s, p.justifySelf); }
+     }},
+    // overflow：子级裁剪控制（"visible" 默认 / "hidden"）——仅重绘，不影响布局
+    {"overflow",            PropUnit::None,   PropFlags::None,   false,
+     [](const ViewProps &p) -> TypedProp {
+         return std::string(p.overflow == Overflow::Hidden ? "hidden" : "visible");
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         if (auto *s = std::get_if<std::string>(&v)) {
+             if (*s == "hidden") p.overflow = Overflow::Hidden;
+             else if (*s == "visible") p.overflow = Overflow::Visible;
+         }
      }},
     {"borderStyle",         PropUnit::None,   PropFlags::None,   false,
      [](const ViewProps &) -> TypedProp { return std::monostate{}; },

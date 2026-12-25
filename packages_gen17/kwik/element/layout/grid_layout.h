@@ -17,6 +17,10 @@ public:
     Size onMeasure(Constraints constraints) override;
     void onLayout() override;
 
+    /// @brief ContainerProps 运行时属性总线（columns/rows/gap/gridAutoFlow/justifyItems/alignItems）
+    std::string getProperty(const char *name) const override;
+    bool setPropertyTyped(const char *name, const TypedProp &value) override;
+
     ElementType type() const override {
         return ElementType::GridLayout;
     }

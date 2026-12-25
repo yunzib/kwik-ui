@@ -28,6 +28,7 @@ target_sources(kwik_core
             series_math.cppm
             keys.cppm
     PRIVATE
+        src/props.cpp
         src/log.cpp
         src/scheduler.cpp
         src/path.cpp

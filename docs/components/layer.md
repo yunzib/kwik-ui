@@ -28,7 +28,7 @@ docsite: layer（四节：模态浮层 / 锚定 tooltip / 视口通知 / 自由�
     "height": "number",                        // 容器高 px（0=自适应，默认 0）
     "background": "#rrggbb",                   // 容器背景色（默认 "#ffffff"）
     "borderRadius": "number",                  // 容器圆角 px（默认 8）
-    "padding": "number | [h,v] | {top,right,bottom,left}",  // 容器内边距（默认 24）
+    "padding": "number | [h,v] | {top,right,bottom,left} | 百分比",  // 容器内边距（默认 24；百分比基准 = base 视口宽）
     "onClose": "() => {}"                      // 关闭回调（maskClosable / ESC / active=false 触发）
 }
 ```
@@ -89,6 +89,7 @@ active 完全由 JS 事件控制，Layer 本身不检测悬停/点击：
 - Layer 经 LayerStack（全局单例）注册为独立图层，按注册序底→顶绘制、顶→底命中，始终绘制在 View 树最上层，不被祖先裁剪
 - 测量/摆放恒为 base 全屏（onMeasure 忽略挂载点父约束，挂任意节点结果一致）；关闭时返回 {0,0}
 - 容器模式 children 在 contentBounds 内容区内布局，容器高度上限为视口高 90%；
+  padding 支持百分比（基准 = base 视口宽）；
   `position:"absolute"` 子项脱离流、不参与容器自动宽高，按共享 out-of-flow 规则相对内容区定位
 - 自由模式/容器模式都可混用流式子项与 `position:"absolute"` 子项；x/y 统一为最终位置偏移
 - Layer 自身的 `position` / `anchor` 是浮层锚点字符串，与通用 ViewProps 的 `position` 脱离流属性解耦

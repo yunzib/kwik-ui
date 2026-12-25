@@ -1,9 +1,12 @@
+
 #include "kwik/element/layout/grid_layout.h"
+
 #include "kwik/element/view.h"
 #include "kwik/core/props.h"
 #include "kwik/core/types.h"
 #include "kwik/core/constraints.h"
 #include "kwik/element/layout/out_of_flow.h"
+#include "kwik/element/layout/container_props_bus.h"
 #include "kwik/std_umbrella.h"
 
 namespace {
@@ -35,8 +38,8 @@ struct GridPlan {
 GridPlan planGrid(const std::vector<std::unique_ptr<View>> &children, const ContainerProps &cp) {
     GridPlan plan;
     plan.items.resize(children.size());
-    const int baseCols = std::max(1, cp.gridCols);
-    const int baseRows = std::max(1, cp.gridRows);
+    const int baseCols = containerGridColumns(cp);
+    const int baseRows = containerGridRows(cp);
     const bool columnFlow =
         cp.gridAutoFlow == GridAutoFlow::Column || cp.gridAutoFlow == GridAutoFlow::ColumnDense;
     const bool dense = cp.gridAutoFlow == GridAutoFlow::RowDense || cp.gridAutoFlow == GridAutoFlow::ColumnDense;
@@ -196,36 +199,147 @@ GridPlan planGrid(const std::vector<std::unique_ptr<View>> &children, const Cont
     return plan;
 }
 
-/**
- * @brief 测量所有可见子项并生成自然行高（内容驱动，含跨行 span 占位）
- *
- * - 子项宽度约束 = 跨列矩形宽 - 水平 margin（修正旧实现误用 rowSpan 作宽度）
- * - 单行项直接并入所在行包络；跨行项按跨度升序补齐跨区高度缺口到末行
- *   （保留其它行自然高，跨行矩形 = 各行高之和 + 内部 rowGap ≥ 子项需求）
- * @param rowHeights 输出：长度 plan.rows 的行高数组
- */
-void measureGridChildren(const std::vector<std::unique_ptr<View>> &children, const GridPlan &plan, float cellW,
-                         float columnGap, float rowGap, std::vector<float> &rowHeights) {
-    rowHeights.assign(static_cast<std::size_t>(plan.rows), 0.0f);
+// 有效轴间距：显式 columnGap/rowGap >= 0 优先；未设默认 -1 → 0
+float gridColumnGap(const ContainerProps &cp) { return cp.columnGap >= 0.0f ? cp.columnGap : 0.0f; }
+float gridRowGap(const ContainerProps &cp) { return cp.rowGap >= 0.0f ? cp.rowGap : 0.0f; }
+
+// 轨道规格：显式轨道列表优先；未设则按 count 生成 count 条 1fr（等价旧等分语义；
+// 高度无界时 fr 按内容自适应，等价旧自动行高）。显式轨道不足 count 时补隐形 auto。
+std::vector<GridTrack> buildTrackSpecs(const std::vector<GridTrack> &explicitTracks, int count,
+                                       GridTrackUnit defaultUnit, float defaultValue) {
+    if (!explicitTracks.empty()) {
+        std::vector<GridTrack> out = explicitTracks;
+        while (static_cast<int>(out.size()) < count) out.push_back(GridTrack::autoSize());
+        if (static_cast<int>(out.size()) > count) out.resize(static_cast<std::size_t>(count));
+        return out;
+    }
+    GridTrack def = (defaultUnit == GridTrackUnit::Fr) ? GridTrack::fr(defaultValue) : GridTrack::fixed(defaultValue);
+    return std::vector<GridTrack>(static_cast<std::size_t>(std::max(1, count)), def);
+}
+
+// 解析轨道尺寸（自动/百分比/固定/fr/minmax 统一求解）
+// available：父内容轴尺寸；definite=false（无界/内容自适应）时 fr/percent 回退 autoNeed。
+std::vector<float> resolveTracks(const std::vector<GridTrack> &specs, float available,
+                                 const std::vector<float> &autoNeed, float gap, bool definite) {
+    const int n = static_cast<int>(specs.size());
+    std::vector<float> sizes(static_cast<std::size_t>(n), 0.0f);
+    std::vector<float> frWeights(static_cast<std::size_t>(n), 0.0f);
+    const bool availFinite = std::isfinite(available) && available < Constraints::INF;
+    const bool pctUsable = definite && availFinite && available >= 0.0f;
+    auto needAt = [&](int i) { return i >= 0 && i < static_cast<int>(autoNeed.size()) ? autoNeed[i] : 0.0f; };
+    auto resolveMin = [&](const GridTrackSize &s, int i) {
+        switch (s.unit) {
+        case GridTrackUnit::Fixed: return std::max(0.0f, s.value);
+        case GridTrackUnit::Percent: return pctUsable ? std::max(0.0f, available * s.value) : needAt(i);
+        case GridTrackUnit::Auto: return needAt(i);
+        case GridTrackUnit::Fr: default: return 0.0f;
+        }
+    };
+    for (int i = 0; i < n; ++i) {
+        const GridTrack &tr = specs[i];
+        float minSz = resolveMin(tr.min, i);
+        float sz = minSz;
+        switch (tr.max.unit) {
+        case GridTrackUnit::Fr:
+            frWeights[i] = std::max(0.0f, tr.max.value);
+            if (definite) sz = minSz;    // 参与下方 fr 分配；min 作基础尺寸
+            else sz = std::max(minSz, needAt(i));    // 无界：fr 回退内容尺寸
+            break;
+        case GridTrackUnit::Auto:
+            sz = std::max(minSz, needAt(i));
+            break;
+        case GridTrackUnit::Percent: {
+            float p = pctUsable ? std::max(0.0f, available * tr.max.value) : needAt(i);
+            sz = std::max(minSz, p);
+            break;
+        }
+        case GridTrackUnit::Fixed: default:
+            sz = std::max(minSz, std::max(0.0f, tr.max.value));
+            break;
+        }
+        sizes[i] = sz;
+    }
+    float frSum = 0;
+    for (float w : frWeights) frSum += w;
+    if (definite && availFinite && frSum > 0.0f) {
+        float used = gap * static_cast<float>(std::max(0, n - 1));
+        for (float s : sizes) used += s;
+        float remain = available - used;
+        if (remain > 0.0f) {
+            for (int i = 0; i < n; ++i)
+                if (frWeights[i] > 0.0f) sizes[i] += remain * frWeights[i] / frSum;
+        }
+    }
+    return sizes;
+}
+
+// 子项 margin/父 padding 百分比基准 = 父内容宽（实际布局相用 frame 内容宽）
+EdgeInsets gridPadding(const ViewProps &props, const Constraints &c) {
+    float basis = c.maxWidth < Constraints::INF ? c.maxWidth
+                 : ((props.width || props.widthPct) ? props.width.value_or(0.0f) : 0.0f);
+    return props.padding.resolved(basis);
+}
+
+// 列 auto 轨道需求：测量流内子项自然内容宽（按跨度均摊近似）
+std::vector<float> computeColumnAutoNeeds(const std::vector<std::unique_ptr<View>> &children, const GridPlan &plan,
+                                          float contentW) {
+    std::vector<float> need(static_cast<std::size_t>(plan.cols), 0.0f);
+    const bool boundedW = std::isfinite(contentW) && contentW < Constraints::INF && contentW > 0.0f;
+    float marginBasis = boundedW ? contentW : 0.0f;
+    float measureMaxW = boundedW ? contentW : Constraints::INF;
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        const auto &child = children[i];
+        if (!child->props.visible || child->props.absolute) continue;
+        const GridItemPlacement &p = plan.items[i];
+        EdgeInsets margin = child->props.margin.resolved(marginBasis);
+        Size cs = child->measure(Constraints::loose(Size{measureMaxW, Constraints::INF}));
+        float natW = std::isfinite(cs.width) ? cs.width : (boundedW ? contentW : 0.0f);
+        float totalW = natW + margin.horizontal();
+        if (p.colSpan <= 1) {
+            if (p.col >= 0 && p.col < plan.cols) need[p.col] = std::max(need[p.col], totalW);
+        } else {
+            float share = totalW / static_cast<float>(p.colSpan);
+            for (int k = 0; k < p.colSpan; ++k) {
+                int c = p.col + k;
+                if (c >= 0 && c < plan.cols) need[c] = std::max(need[c], share);
+            }
+        }
+    }
+    return need;
+}
+
+// 行自然高：按最终列轨尺寸测量流内子项，跨行项按跨度升序补缺口到末跨行
+std::vector<float> computeRowNeeds(const std::vector<std::unique_ptr<View>> &children, const GridPlan &plan,
+                                   const std::vector<float> &colSizes, float colGap, float rowGap, float marginBasis) {
+    std::vector<float> rowNeed(static_cast<std::size_t>(plan.rows), 0.0f);
     struct SpanNeed {
         int row;
         int span;
         float needed;
     };
     std::vector<SpanNeed> spanNeeds;
+    auto spanWidth = [&](int col, int colSpan) {
+        float w = colGap * static_cast<float>(std::max(0, colSpan - 1));
+        for (int k = 0; k < colSpan; ++k) {
+            int c = col + k;
+            if (c >= 0 && c < static_cast<int>(colSizes.size())) w += colSizes[c];
+        }
+        return w;
+    };
     for (std::size_t i = 0; i < children.size(); ++i) {
         const auto &child = children[i];
-        if (!child->props.visible || child->props.absolute) continue;    // absolute 不占格、不参与行高
+        if (!child->props.visible || child->props.absolute) continue;
         const GridItemPlacement &p = plan.items[i];
-        float spanW = cellW * p.colSpan + columnGap * (p.colSpan - 1);
-        float innerW = std::max(0.0f, spanW - child->props.margin.horizontal());
+        EdgeInsets margin = child->props.margin.resolved(marginBasis);
+        float spanW = spanWidth(p.col, p.colSpan);
+        float innerW = std::max(0.0f, spanW - margin.horizontal());
         Size cs = child->measure(Constraints::loose(Size{innerW, Constraints::INF}));
         // 无显式高度且高度无界的空 View 会把"填满可用高"量成 INF；自动行高按 0 贡献，
         // 避免整行/整表被一个自适应占位撑成无穷高（有界高度/显式高度不受影响）
         float measuredH = std::isfinite(cs.height) ? cs.height : 0.0f;
-        float totalH = measuredH + child->props.margin.vertical();
+        float totalH = measuredH + margin.vertical();
         if (p.rowSpan <= 1) {
-            rowHeights[p.row] = std::max(rowHeights[p.row], totalH);
+            if (p.row >= 0 && p.row < plan.rows) rowNeed[p.row] = std::max(rowNeed[p.row], totalH);
         } else {
             spanNeeds.push_back({p.row, p.rowSpan, totalH});
         }
@@ -234,11 +348,43 @@ void measureGridChildren(const std::vector<std::unique_ptr<View>> &children, con
         return a.span < b.span;
     });
     for (const auto &s : spanNeeds) {
-        float have = rowGap * (s.span - 1);
-        for (int k = 0; k < s.span; ++k) have += rowHeights[s.row + k];
+        float have = rowGap * static_cast<float>(std::max(0, s.span - 1));
+        for (int k = 0; k < s.span; ++k) {
+            int r = s.row + k;
+            if (r >= 0 && r < plan.rows) have += rowNeed[r];
+        }
         float deficit = s.needed - have;
-        if (deficit > 0) rowHeights[s.row + s.span - 1] += deficit;
+        if (deficit > 0.0f) {
+            int last = s.row + s.span - 1;
+            if (last >= 0 && last < plan.rows) rowNeed[last] += deficit;
+        }
     }
+    return rowNeed;
+}
+
+std::vector<float> trackOffsets(const std::vector<float> &sizes, float gap, float start) {
+    std::vector<float> off(sizes.size(), start);
+    float cur = start;
+    for (std::size_t i = 0; i < sizes.size(); ++i) {
+        off[i] = cur;
+        cur += sizes[i] + (i + 1 < sizes.size() ? gap : 0.0f);
+    }
+    return off;
+}
+
+float trackTotal(const std::vector<float> &sizes, float gap) {
+    float total = gap * static_cast<float>(std::max<int>(0, static_cast<int>(sizes.size()) - 1));
+    for (float s : sizes) total += s;
+    return total;
+}
+
+float spanMain(const std::vector<float> &sizes, int start, int span, float gap) {
+    float total = gap * static_cast<float>(std::max(0, span - 1));
+    for (int k = 0; k < span; ++k) {
+        int idx = start + k;
+        if (idx >= 0 && idx < static_cast<int>(sizes.size())) total += sizes[idx];
+    }
+    return total;
 }
 
 }    // namespace
@@ -246,87 +392,92 @@ void measureGridChildren(const std::vector<std::unique_ptr<View>> &children, con
 Size GridLayout::onMeasure(Constraints constraints) {
     // 显式 px / 百分比统一换算（与基类同源；显式高度优先，绝不被内容高顶掉）
     auto [w, h] = View::resolveEffectiveSize(props, constraints);
+    EdgeInsets pad = gridPadding(props, constraints);
     const GridPlan plan = planGrid(children, container_);
     const int cols = plan.cols;
     const int rows = plan.rows;
-    float contentW = w - props.padding.horizontal();
-    float cellW = (contentW - container_.columnGap * (cols - 1)) / cols;
-    if (cellW < 0) cellW = 0;
+    const float colGap = gridColumnGap(container_);
+    const float rowGap = gridRowGap(container_);
+    float contentW = w - pad.horizontal();
+    if (!std::isfinite(contentW) || contentW < 0.0f) contentW = 0.0f;
 
-    // 测各子项 → 自动行高（跨行项补齐）→ 内容高包络
-    std::vector<float> rowHeights;
-    measureGridChildren(children, plan, cellW, container_.columnGap, container_.rowGap, rowHeights);
-    float contentH = container_.rowGap * (rows - 1);
-    for (float m : rowHeights) contentH += m;
+    // 列轨道求解（auto 轨道先按自然内容宽估算；fr/percent 按内容区宽）
+    auto colSpecs = buildTrackSpecs(container_.columnTracks, cols, GridTrackUnit::Fr, 1.0f);
+    auto colAutoNeed = computeColumnAutoNeeds(children, plan, contentW);
+    bool widthDefinite = std::isfinite(contentW) && contentW < Constraints::INF && contentW > 0.0f;
+    auto colSizes = resolveTracks(colSpecs, contentW, colAutoNeed, colGap, widthDefinite);
 
-    // 无界父且无显式高度 → 内容高（有界）；显式 px/百分比保持换算值
-    heightContentSized_ =
-        !props.height.has_value() && !props.heightPct.has_value() && constraints.maxHeight >= Constraints::INF;
-    float resultH = heightContentSized_ ? contentH + props.padding.vertical() : h;
-    return constraints.constrain(Size{w, resultH});
+    // 行自然高（按最终列宽测子项）→ 行轨道求解
+    float marginBasis = widthDefinite ? contentW : 0.0f;
+    auto rowNeed = computeRowNeeds(children, plan, colSizes, colGap, rowGap, marginBasis);
+    auto rowSpecs = buildTrackSpecs(container_.rowTracks, rows, GridTrackUnit::Fr, 1.0f);
+
+    bool hasExplicitH = props.height.has_value() || props.heightPct.has_value();
+    heightContentSized_ = !hasExplicitH && constraints.maxHeight >= Constraints::INF;
+    float resultW = w;
+    float resultH = h;
+    if (heightContentSized_) {
+        bool rowDefinite = false;    // 高度无界：fr/percent 回退行自然高（旧自动行高语义）
+        auto rowSizes = resolveTracks(rowSpecs, Constraints::INF, rowNeed, rowGap, rowDefinite);
+        resultH = trackTotal(rowSizes, rowGap) + pad.vertical();
+    }
+    Size limited = applySizeLimits(props, {resultW, resultH});
+    return constraints.constrain(limited);
 }
 
 void GridLayout::onLayout() {
     const GridPlan plan = planGrid(children, container_);
     const int cols = plan.cols;
     const int rows = plan.rows;
-    const float contentX = frame.x + props.padding.left;
-    const float contentY = frame.y + props.padding.top;
-    const float contentW = frame.width - props.padding.horizontal();
-    const float contentH = frame.height - props.padding.vertical();
-    float cellW = (contentW - container_.columnGap * (cols - 1)) / cols;
-    if (cellW < 0) cellW = 0;
+    const Constraints &lc = lastLayoutConstraints();
+    EdgeInsets pad = gridPadding(props, lc);
+    const float contentX = frame.x + pad.left;
+    const float contentY = frame.y + pad.top;
+    const float contentW = std::max(0.0f, frame.width - pad.horizontal());
+    const float contentH = std::max(0.0f, frame.height - pad.vertical());
+    const float colGap = gridColumnGap(container_);
+    const float rowGap = gridRowGap(container_);
+    const bool widthDefinite = std::isfinite(contentW) && contentW < Constraints::INF && contentW > 0.0f;
+    const float marginBasis = widthDefinite ? contentW : 0.0f;
 
-    // 行高：先按实际成帧宽度重算内容包络（与 onMeasure 子项约束同源）
-    std::vector<float> rowHeights;
-    measureGridChildren(children, plan, cellW, container_.columnGap, container_.rowGap, rowHeights);
-    float naturalH = container_.rowGap * (rows - 1);
-    for (float m : rowHeights) naturalH += m;
+    // 列轨道最终尺寸（与 onMeasure 同口径；frame 宽为准，百分比/auto 按实际内容区）
+    auto colSpecs = buildTrackSpecs(container_.columnTracks, cols, GridTrackUnit::Fr, 1.0f);
+    auto colAutoNeed = computeColumnAutoNeeds(children, plan, contentW);
+    auto colSizes = resolveTracks(colSpecs, contentW, colAutoNeed, colGap, widthDefinite);
+    auto colOffsets = trackOffsets(colSizes, colGap, contentX);
 
-    // 高度语义：
-    // - 自适应高度（上次测量按内容高：无显式 height 且父无界，成帧内容高 = 自然包络）：
-    //   各行按自身内容高排，不再被总高均分抹平（自动行高，跨行项内部 rowGap 含在跨度高度内）
-    // - 显式 height/百分比 或被父约束撑高/压缩：维持旧"格子等高"均分语义
-    const bool contentSized = heightContentSized_ && std::abs(contentH - naturalH) <= 0.5f;
-    if (!contentSized) {
-        float cellH = (contentH - container_.rowGap * (rows - 1)) / rows;
-        if (cellH < 0) cellH = 0;
-        rowHeights.assign(static_cast<std::size_t>(rows), cellH);
-    }
-
-    // 各行起点前缀和（行高可不等）
-    std::vector<float> rowY(static_cast<std::size_t>(rows), contentY);
-    float y = contentY;
-    for (int r = 0; r < rows; ++r) {
-        rowY[r] = y;
-        y += rowHeights[r] + container_.rowGap;
-    }
-    auto spanHeight = [&](int r, int rs) {
-        float sum = container_.rowGap * (rs - 1);
-        for (int k = 0; k < rs; ++k) sum += rowHeights[r + k];
-        return sum;
-    };
+    // 行自然高与行轨道：
+    // - 无界高（上次测量按内容高）且帧内容高 ≈ 自然总高 → 行按内容高（fr 亦回退内容）
+    // - 有界/显式高度 → fixed/percent 按值、auto 保持内容高、fr 分剩余空间
+    auto rowNeed = computeRowNeeds(children, plan, colSizes, colGap, rowGap, marginBasis);
+    float naturalH = trackTotal(rowNeed, rowGap);
+    bool rowDefinite = !heightContentSized_ || std::abs(contentH - naturalH) > 0.5f;
+    auto rowSpecs = buildTrackSpecs(container_.rowTracks, rows, GridTrackUnit::Fr, 1.0f);
+    auto rowSizes = resolveTracks(rowSpecs, contentH, rowNeed, rowGap, rowDefinite);
+    auto rowOffsets = trackOffsets(rowSizes, rowGap, contentY);
 
     for (std::size_t i = 0; i < children.size(); ++i) {
         auto &child = children[i];
         if (!child->props.visible || child->props.absolute) continue;    // absolute 另行脱离流定位
         const GridItemPlacement &p = plan.items[i];
-        // 跨格矩形（含中间 gap），margin 在格内内缩得到可用区
-        float cellX = contentX + p.col * (cellW + container_.columnGap);
-        float cellRectW = cellW * p.colSpan + container_.columnGap * (p.colSpan - 1);
-        float cellY = rowY[p.row];
-        float cellRectH = spanHeight(p.row, p.rowSpan);
-        float ix = cellX + child->props.margin.left;
-        float iy = cellY + child->props.margin.top;
-        float iw = std::max(0.0f, cellRectW - child->props.margin.horizontal());
-        float ih = std::max(0.0f, cellRectH - child->props.margin.vertical());
+        float cellX = colOffsets[p.col];
+        float cellRectW = spanMain(colSizes, p.col, p.colSpan, colGap);
+        float cellY = rowOffsets[p.row];
+        float cellRectH = spanMain(rowSizes, p.row, p.rowSpan, rowGap);
+        EdgeInsets margin = child->props.margin.resolved(marginBasis);
+        float ix = cellX + margin.left;
+        float iy = cellY + margin.top;
+        float iw = std::max(0.0f, cellRectW - margin.horizontal());
+        float ih = std::max(0.0f, cellRectH - margin.vertical());
 
         // 在格内可用区重新测量（百分比子项以格内尺寸为基准）
         Size ms = child->measure(Constraints::loose(Size{iw, ih}));
-        // 格内对齐：stretch 占满可用区（默认，旧行为）；start/center/end 按子项
-        // 自身测量尺寸摆放（横轴 justifyItems / 纵轴 alignItems）
-        const CrossAlign hAlign = container_.gridJustifyItems;
-        const CrossAlign vAlign = container_.gridAlignItems;
+        // 子项级 justifySelf/alignSelf 优先，否则继承容器 justifyItems/alignItems；
+        // stretch 占满可用区（默认），start/center/end 按自身测量尺寸摆放
+        const CrossAlign hAlign = child->props.justifySelf != CrossAlign::Auto ? child->props.justifySelf
+                                                                               : container_.gridJustifyItems;
+        const CrossAlign vAlign = child->props.alignSelf != CrossAlign::Auto ? child->props.alignSelf
+                                                                              : container_.gridAlignItems;
         float fw = hAlign == CrossAlign::Stretch ? iw : std::min(ms.width, iw);
         float fh = vAlign == CrossAlign::Stretch ? ih : std::min(ms.height, ih);
         float fx = ix;
@@ -345,4 +496,24 @@ void GridLayout::onLayout() {
         Size cs = child->measure(Constraints::loose(Size{contentW, contentH}));
         child->layout(solveOutOfFlow(child->props, cs, contentX, contentY, contentW, contentH));
     }
+}
+
+// ============================================================================
+// 容器属性运行时总线（columns/rows/columnGap/rowGap/gridAutoFlow/justifyItems/
+// alignItems）：setProp / ref 绑定与 getProp 回显
+// ============================================================================
+std::string GridLayout::getProperty(const char *name) const {
+    if (isContainerPropertyName(name, ContainerPropsKind::Grid))
+        return getContainerProperty(container_, name, ContainerPropsKind::Grid);
+    return View::getProperty(name);
+}
+
+bool GridLayout::setPropertyTyped(const char *name, const TypedProp &value) {
+    if (isContainerPropertyName(name, ContainerPropsKind::Grid)) {
+        if (!setContainerProperty(container_, name, value, ContainerPropsKind::Grid)) return false;
+        markDirty();
+        requestLayout();
+        return true;
+    }
+    return View::setPropertyTyped(name, value);
 }

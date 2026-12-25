@@ -160,10 +160,16 @@ struct Color {
  * 用于表示padding（内边距）和margin（外边距）
  */
 struct EdgeInsets {
-    float left = 0;      // 左边距
-    float top = 0;       // 上边距
-    float right = 0;     // 右边距
-    float bottom = 0;    // 下边距
+    float left = 0;      // 左边距（px）
+    float top = 0;       // 上边距（px）
+    float right = 0;     // 右边距（px）
+    float bottom = 0;    // 下边距（px）
+    // 百分比边距（0..1 比例；非 0 时覆盖对应 px 值，按父内容宽解析——CSS 同款）。
+    // 独立字段而非改写 px 字段：parse 期不知道父宽度，布局期经 resolved() 同源换算。
+    float leftPct = 0;
+    float topPct = 0;
+    float rightPct = 0;
+    float bottomPct = 0;
 
     constexpr EdgeInsets() = default;
 
@@ -178,17 +184,38 @@ struct EdgeInsets {
     constexpr EdgeInsets(float left, float top, float right, float bottom) :
         left(left), top(top), right(right), bottom(bottom) {}
 
-    // 水平总边距
+    // 水平总边距（px 口径；含百分比边距时须先经 resolved(basisW)）
     constexpr float horizontal() const { return left + right; }
 
-    // 垂直总边距
+    // 垂直总边距（px 口径；同上）
     constexpr float vertical() const { return top + bottom; }
+
+    // 是否含任一边百分比
+    constexpr bool hasPct() const { return leftPct != 0 || topPct != 0 || rightPct != 0 || bottomPct != 0; }
+
+    /**
+     * @brief 按父内容宽解析百分比边距（CSS：四边百分比均以 containing block 宽为基准）
+     * @param basisWidth 父内容区宽度（无界/未知时传 0 → 百分比边距退化为 0）
+     * @return 解析后的纯 px EdgeInsets（百分比字段清零）
+     */
+    constexpr EdgeInsets resolved(float basisWidth) const {
+        if (!hasPct()) return *this;
+        EdgeInsets out = *this;
+        out.leftPct = out.topPct = out.rightPct = out.bottomPct = 0;
+        if (leftPct != 0) out.left = basisWidth * leftPct;
+        if (topPct != 0) out.top = basisWidth * topPct;
+        if (rightPct != 0) out.right = basisWidth * rightPct;
+        if (bottomPct != 0) out.bottom = basisWidth * bottomPct;
+        return out;
+    }
 
 #if __cplusplus >= 202002L
     constexpr bool operator==(const EdgeInsets &other) const = default;
 #else
     constexpr bool operator==(const EdgeInsets &other) const {
-        return left == other.left && top == other.top && right == other.right && bottom == other.bottom;
+        return left == other.left && top == other.top && right == other.right && bottom == other.bottom &&
+               leftPct == other.leftPct && topPct == other.topPct && rightPct == other.rightPct &&
+               bottomPct == other.bottomPct;
     }
 #endif
 };

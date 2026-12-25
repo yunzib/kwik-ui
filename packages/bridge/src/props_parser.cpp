@@ -156,32 +156,85 @@ const std::vector<std::string> &PropsExtractor::diagnose(const char *component) 
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// parseEdgeInsets — 多重形态解析（数值/数组/对象）
+// parseEdgeInsets — 多重形态解析（数值 / 字符串 / 数组 / 对象；支持 px 与百分比）
 // ═══════════════════════════════════════════════════════════════════════════
+namespace {
+std::string trimPropsString(std::string s) {
+    std::size_t b = 0, e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
+// 解析单个边距值：数字/数字串 → px；"10%" → pct=0.1；非法值保持 0
+void parseEdgeSide(const JSValueRef &v, float &px, float &pct) {
+    if (v.isNull() || v.isUndefined()) return;
+    if (v.isNumber()) {
+        float f = v.toFloat();
+        if (std::isfinite(f)) px = f;
+        return;
+    }
+    if (!v.isString()) return;
+    std::string s = trimPropsString(v.toString());
+    if (s.empty()) return;
+    bool isPct = s.back() == '%';
+    std::string num = isPct ? s.substr(0, s.size() - 1) : s;
+    if (num.size() > 2) {
+        std::string low = num;
+        for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low.compare(low.size() - 2, 2, "px") == 0) num = num.substr(0, num.size() - 2);
+    }
+    char *end = nullptr;
+    double d = std::strtod(num.c_str(), &end);
+    if (end == num.c_str() || *end != '\0' || !std::isfinite(d)) return;
+    if (isPct) pct = static_cast<float>(d) / 100.0f;
+    else px = static_cast<float>(d);
+}
+}    // namespace
 
 EdgeInsets parseEdgeInsets(const JSValueRef &value) {
-    if (value.isNull() || value.isUndefined()) { return EdgeInsets{}; }
-    if (value.isNumber()) { return EdgeInsets(value.toFloat()); }
+    EdgeInsets out;
+    if (value.isNull() || value.isUndefined()) { return out; }
+    if (value.isNumber() || value.isString()) {
+        parseEdgeSide(value, out.left, out.leftPct);
+        out.top = out.right = out.bottom = out.left;
+        out.topPct = out.rightPct = out.bottomPct = out.leftPct;
+        return out;
+    }
     if (value.isArray()) {
         int len = value.getArrayLength();
-        if (len == 1) return EdgeInsets(value.getArrayElement(0).toFloat());
+        if (len == 1) {
+            parseEdgeSide(value.getArrayElement(0), out.left, out.leftPct);
+            out.top = out.right = out.bottom = out.left;
+            out.topPct = out.rightPct = out.bottomPct = out.leftPct;
+            return out;
+        }
         if (len == 2) {
-            float h = value.getArrayElement(0).toFloat();
-            float v = value.getArrayElement(1).toFloat();
-            return EdgeInsets(h, v);
+            // [horizontal, vertical]
+            parseEdgeSide(value.getArrayElement(0), out.left, out.leftPct);
+            parseEdgeSide(value.getArrayElement(1), out.top, out.topPct);
+            out.right = out.left;
+            out.rightPct = out.leftPct;
+            out.bottom = out.top;
+            out.bottomPct = out.topPct;
+            return out;
         }
         if (len >= 4) {
-            return EdgeInsets(value.getArrayElement(3).toFloat(),     // left   = arr[3]
-                              value.getArrayElement(0).toFloat(),     // top    = arr[0]
-                              value.getArrayElement(1).toFloat(),     // right  = arr[1]
-                              value.getArrayElement(2).toFloat());    // bottom = arr[2]
+            // CSS 顺时针 [top, right, bottom, left]
+            parseEdgeSide(value.getArrayElement(0), out.top, out.topPct);
+            parseEdgeSide(value.getArrayElement(1), out.right, out.rightPct);
+            parseEdgeSide(value.getArrayElement(2), out.bottom, out.bottomPct);
+            parseEdgeSide(value.getArrayElement(3), out.left, out.leftPct);
+            return out;
         }
     }
     if (value.isObject()) {
-        return EdgeInsets(value.getProperty("left").toFloat(), value.getProperty("top").toFloat(),
-                          value.getProperty("right").toFloat(), value.getProperty("bottom").toFloat());
+        parseEdgeSide(value.getProperty("left"), out.left, out.leftPct);
+        parseEdgeSide(value.getProperty("top"), out.top, out.topPct);
+        parseEdgeSide(value.getProperty("right"), out.right, out.rightPct);
+        parseEdgeSide(value.getProperty("bottom"), out.bottom, out.bottomPct);
+        return out;
     }
-    return EdgeInsets{};
+    return out;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -292,6 +345,33 @@ ViewProps parseViewProps(PropsExtractor &ex) {
             }
         }
     }
+    {
+        // min/max 宽高（px；字符串可带 px 后缀，% 暂不在此批）：有限非负才落地
+        auto parseLimit = [&](const char *name, std::optional<float> &out) {
+            if (!ex.raw().hasProperty(name)) return;
+            auto v = ex.raw().getProperty(name);
+            if (v.isNumber()) {
+                float f = 0;
+                if (ex.get(name, f) && std::isfinite(f) && f >= 0.0f) out = f;
+            } else if (v.isString()) {
+                std::string s;
+                if (!ex.get(name, s)) return;
+                s = trimPropsString(s);
+                if (s.size() > 2) {
+                    std::string low = s;
+                    for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    if (low.compare(low.size() - 2, 2, "px") == 0) s = s.substr(0, s.size() - 2);
+                }
+                char *end = nullptr;
+                double d = std::strtod(s.c_str(), &end);
+                if (end != s.c_str() && *end == '\0' && std::isfinite(d) && d >= 0.0) out = static_cast<float>(d);
+            }
+        };
+        parseLimit("minWidth", result.minWidth);
+        parseLimit("maxWidth", result.maxWidth);
+        parseLimit("minHeight", result.minHeight);
+        parseLimit("maxHeight", result.maxHeight);
+    }
     ex.get("background", result.background);
     ex.get("backdropBlur", result.backdropBlur);
     ex.get("backdropRefraction", result.backdropRefraction);
@@ -388,7 +468,35 @@ ViewProps parseViewProps(PropsExtractor &ex) {
         float tmp = 0;
         if (ex.get("flex", tmp)) result.flexGrow = tmp;
     }
-    ex.get("flexBasis", result.flexBasis);
+    {
+        // flexBasis：数字 px 或字符串 "auto"（auto 让 grow 项按内容/显式尺寸起步）
+        if (ex.raw().hasProperty("flexBasis")) {
+            auto v = ex.raw().getProperty("flexBasis");
+            if (v.isString()) {
+                std::string s;
+                if (ex.get("flexBasis", s)) {
+                    s = trimPropsString(s);
+                    if (s == "auto") {
+                        result.flexBasisAuto = true;
+                        result.flexBasis = -1.0f;
+                    } else {
+                        char *end = nullptr;
+                        double d = std::strtod(s.c_str(), &end);
+                        if (end != s.c_str() && *end == '\0' && std::isfinite(d)) {
+                            result.flexBasisAuto = false;
+                            result.flexBasis = static_cast<float>(d);
+                        }
+                    }
+                }
+            } else {
+                float tmp = 0;
+                if (ex.get("flexBasis", tmp) && std::isfinite(tmp)) {
+                    result.flexBasisAuto = false;
+                    result.flexBasis = tmp;
+                }
+            }
+        }
+    }
     ex.get("flexShrink", result.flexShrink);
     {
         int tmp = 0;
@@ -422,6 +530,33 @@ ViewProps parseViewProps(PropsExtractor &ex) {
     }
     // align 已废弃：保留解析以消费旧属性（不报未知属性），但不再参与布局/脱流
     if (ex.has("align")) result.align = parseAlign(ex.raw().getProperty("align").toString());
+    // 子项级对齐覆盖（auto=继承容器；start/center/end/stretch）
+    ex.getEnum("alignSelf", result.alignSelf,
+               {
+                   {"auto", CrossAlign::Auto},
+                   {"start", CrossAlign::Start},
+                   {"center", CrossAlign::Center},
+                   {"end", CrossAlign::End},
+                   {"flex-start", CrossAlign::Start},
+                   {"flex-end", CrossAlign::End},
+                   {"stretch", CrossAlign::Stretch},
+               });
+    ex.getEnum("justifySelf", result.justifySelf,
+               {
+                   {"auto", CrossAlign::Auto},
+                   {"start", CrossAlign::Start},
+                   {"center", CrossAlign::Center},
+                   {"end", CrossAlign::End},
+                   {"flex-start", CrossAlign::Start},
+                   {"flex-end", CrossAlign::End},
+                   {"stretch", CrossAlign::Stretch},
+               });
+    // overflow：子级裁剪（hidden 才裁剪；替代 borderRadius 隐式裁剪）
+    ex.getEnum("overflow", result.overflow,
+               {
+                   {"visible", Overflow::Visible},
+                   {"hidden", Overflow::Hidden},
+               });
 
     // x/y 统一为最终位置偏移（叠加在流式/绝对定位结果上，不再置显式定位标志）
     ex.get("x", result.x);
@@ -514,17 +649,73 @@ ButtonStateProps parseButtonState(PropsExtractor &ex) {
 // ═══════════════════════════════════════════════════════════════════════════
 // parseContainerProps
 // ═══════════════════════════════════════════════════════════════════════════
+namespace {
+// columns / rows：数字（等分轨道数）| 字符串（轨道列表或单整数）| 数组（每项数字/轨道串）
+void parseGridTracksProp(PropsExtractor &ex, const char *name, int &count, std::vector<GridTrack> &tracks) {
+    if (!ex.raw().hasProperty(name)) return;
+    auto v = ex.raw().getProperty(name);
+    if (v.isNumber()) {
+        int tmp = 0;
+        if (ex.get(name, tmp)) {
+            count = std::max(1, tmp);
+            tracks.clear();
+        }
+        return;
+    }
+    if (v.isString()) {
+        std::string s;
+        if (!ex.get(name, s)) return;
+        s = trimPropsString(s);
+        bool allDigits = !s.empty();
+        for (char c : s)
+            if (!std::isdigit(static_cast<unsigned char>(c))) allDigits = false;
+        if (allDigits) {
+            count = std::max(1, std::atoi(s.c_str()));
+            tracks.clear();
+            return;
+        }
+        std::vector<GridTrack> parsed;
+        if (parseGridTrackList(s, parsed)) {
+            tracks = std::move(parsed);
+            count = static_cast<int>(tracks.size());
+        }
+        return;
+    }
+    if (v.isArray()) {
+        ex.has(name);    // 消费登记（数组轨道不支持 ref 绑定类型推断）
+        std::vector<GridTrack> parsed;
+        int len = v.getArrayLength();
+        for (int i = 0; i < len; ++i) {
+            JSValueRef el = v.getArrayElement(i);
+            if (el.isNumber()) {
+                float f = el.toFloat();
+                if (std::isfinite(f) && f >= 0.0f) parsed.push_back(GridTrack::fixed(f));
+            } else if (el.isString()) {
+                std::vector<GridTrack> one;
+                if (parseGridTrackList(trimPropsString(el.toString()), one) && one.size() == 1)
+                    parsed.push_back(one[0]);
+            }
+        }
+        if (!parsed.empty()) {
+            tracks = std::move(parsed);
+            count = static_cast<int>(tracks.size());
+        }
+    }
+}
+}    // namespace
 
 ContainerProps parseContainerProps(PropsExtractor &ex) {
     ContainerProps result;
-    if (ex.has("direction")) {
-        std::string dir = ex.raw().getProperty("direction").toString();
-        if (dir == "column") {
-            result.flexDirection = FlexDirection::Column;
-        } else if (dir == "row") {
-            result.flexDirection = FlexDirection::Row;
-        } else {
-            ex.warnEnum("direction", dir);
+    if (ex.raw().hasProperty("direction")) {
+        std::string dir;
+        if (ex.get("direction", dir)) {
+            if (dir == "column") {
+                result.flexDirection = FlexDirection::Column;
+            } else if (dir == "row") {
+                result.flexDirection = FlexDirection::Row;
+            } else {
+                ex.warnEnum("direction", dir);
+            }
         }
     }
     ex.getEnum("flexWrap", result.flexWrap,
@@ -583,11 +774,8 @@ ContainerProps parseContainerProps(PropsExtractor &ex) {
                    {"column-dense", GridAutoFlow::ColumnDense},
                });
     ex.get("gap", result.gap);
-    {
-        int tmp = 0;
-        if (ex.get("columns", tmp)) result.gridCols = std::max(1, tmp);
-        if (ex.get("rows", tmp)) result.gridRows = std::max(1, tmp);
-    }
+    parseGridTracksProp(ex, "columns", result.gridCols, result.columnTracks);
+    parseGridTracksProp(ex, "rows", result.gridRows, result.rowTracks);
     ex.get("columnGap", result.columnGap);
     ex.get("rowGap", result.rowGap);
     ex.getEnum("scrollDirection", result.scrollDir,

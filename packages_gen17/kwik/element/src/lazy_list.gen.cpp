@@ -27,6 +27,15 @@
 
 #include "kwik/std_umbrella.h"
 
+namespace {
+// 百分比 padding 解析（基准 = 父内容宽；布局相缓存约束无界时回退 frame 宽）
+EdgeInsets lazyListPadding(const LazyList &list) {
+    const Constraints &lc = list.lastLayoutConstraints();
+    float basis = lc.maxWidth < Constraints::INF ? lc.maxWidth : list.frame.width;
+    return list.props.padding.resolved(basis);
+}
+}    // namespace
+
 // ============================================================================
 // LazyListRow
 // ============================================================================
@@ -144,8 +153,9 @@ int LazyList::findFirstVisible() const {
 // ============================================================================
 void LazyList::updateWindow() {
     const bool vert = sp_.direction == ScrollDirection::Vertical;
-    const float avail = vert ? (frame.height - props.padding.vertical() - headerHeight() - footerHeight()) :
-                               (frame.width - props.padding.horizontal() - headerHeight() - footerHeight());
+    EdgeInsets pad = lazyListPadding(*this);
+    const float avail = vert ? (frame.height - pad.vertical() - headerHeight() - footerHeight()) :
+                               (frame.width - pad.horizontal() - headerHeight() - footerHeight());
     const int count = source_ ? source_->itemCount() : 0;
 
     // 数据源就地增长（JS items.push 未经 reconcile）时补齐实测缓存，
@@ -229,8 +239,8 @@ void LazyList::updateWindow() {
     });
 
     // ── ⑥ 布局全部在窗行（可变模式实测长度 → sizes_ 缓存）──
-    const float contentX = frame.x + props.padding.left;
-    const float contentY = frame.y + props.padding.top + headerHeight();
+    const float contentX = frame.x + pad.left;
+    const float contentY = frame.y + pad.top + headerHeight();
     float pos = rowPos(start);
     for (auto &c : children) {
         auto *row = static_cast<LazyListRow *>(c.get());
@@ -266,8 +276,9 @@ void LazyList::updateWindow() {
 /// @brief 是否已进入末尾阈值（列表不足以滚动时不报"触底"）
 bool LazyList::atScrollEnd() const {
     const bool vert = sp_.direction == ScrollDirection::Vertical;
-    const float vpW = std::max(0.0f, frame.width - props.padding.horizontal());
-    const float vpH = std::max(0.0f, frame.height - props.padding.vertical());
+    EdgeInsets pad = lazyListPadding(*this);
+    const float vpW = std::max(0.0f, frame.width - pad.horizontal());
+    const float vpH = std::max(0.0f, frame.height - pad.vertical());
     const float maxMain = vert ? std::max(0.0f, contentSize_.height - vpH)
                                : std::max(0.0f, contentSize_.width - vpW);
     if (maxMain <= 0.5f) return false;
@@ -289,8 +300,9 @@ void LazyList::notifyScroll() {
     notifY_ = scrollOffset_.y;
     hasNotif_ = true;
 
-    const float vpW = std::max(0.0f, frame.width - props.padding.horizontal());
-    const float vpH = std::max(0.0f, frame.height - props.padding.vertical());
+    EdgeInsets pad = lazyListPadding(*this);
+    const float vpW = std::max(0.0f, frame.width - pad.horizontal());
+    const float vpH = std::max(0.0f, frame.height - pad.vertical());
     ScrollArgs a;
     a.offsetX = scrollOffset_.x;
     a.offsetY = scrollOffset_.y;
@@ -332,19 +344,23 @@ Size LazyList::onMeasure(Constraints constraints) {
     // 视口固定尺寸（与 ScrollView 一致）：props 指定或填满父容器，不随内容自适应
     const float selfW = props.width.value_or(constraints.maxWidth);
     const float selfH = props.height.value_or(constraints.maxHeight);
-    const float availW = std::max(0.0f, selfW - props.padding.horizontal());
+    float padBasis = constraints.maxWidth < Constraints::INF ? constraints.maxWidth : props.width.value_or(0.0f);
+    EdgeInsets pad = props.padding.resolved(padBasis);
+    const float availW = std::max(0.0f, selfW - pad.horizontal());
 
     if (header_) headerMeasured_ = header_->measure(Constraints::loose(Size{availW, constraints.maxHeight}));
     if (footer_) footerMeasured_ = footer_->measure(Constraints::loose(Size{availW, constraints.maxHeight}));
 
-    return constraints.constrain(Size{selfW, selfH});
+    Size limited = applySizeLimits(props, {selfW, selfH});
+    return constraints.constrain(limited);
 }
 
 void LazyList::onLayout() {
-    const float contentX = frame.x + props.padding.left;
-    const float contentY = frame.y + props.padding.top;
-    const float availW = std::max(0.0f, frame.width - props.padding.horizontal());
-    const float availH = std::max(0.0f, frame.height - props.padding.vertical());
+    EdgeInsets pad = lazyListPadding(*this);
+    const float contentX = frame.x + pad.left;
+    const float contentY = frame.y + pad.top;
+    const float availW = std::max(0.0f, frame.width - pad.horizontal());
+    const float availH = std::max(0.0f, frame.height - pad.vertical());
 
     // header 固定顶部
     if (header_) { header_->layout(Rect{contentX, contentY, availW, headerMeasured_.height}); }
@@ -352,7 +368,7 @@ void LazyList::onLayout() {
     updateWindow();
     // footer 固定底部
     if (footer_) {
-        footer_->layout(Rect{contentX, frame.y + frame.height - props.padding.bottom - footerMeasured_.height, availW,
+        footer_->layout(Rect{contentX, frame.y + frame.height - pad.bottom - footerMeasured_.height, availW,
                              footerMeasured_.height});
     }
 }
@@ -367,10 +383,11 @@ void LazyList::onDraw(Graphics &g) {
     if (props.opacity < 1.0f) g.setOpacity(props.opacity);
 
     const bool vert = sp_.direction == ScrollDirection::Vertical;
-    const float contentX = frame.x + props.padding.left;
-    const float contentY = frame.y + props.padding.top;
-    const float availW = frame.width - props.padding.horizontal();
-    const float availH = frame.height - props.padding.vertical();
+    EdgeInsets pad = lazyListPadding(*this);
+    const float contentX = frame.x + pad.left;
+    const float contentY = frame.y + pad.top;
+    const float availW = frame.width - pad.horizontal();
+    const float availH = frame.height - pad.vertical();
 
     // ① 背景 + 阴影 + 边框（固定坐标系）
     const Rect drawRect = frame;
@@ -420,7 +437,7 @@ void LazyList::onDraw(Graphics &g) {
     // ④ footer（固定，不滚动）
     if (footer_) {
         g.save();
-        g.clipRoundedRect(Rect{contentX, frame.y + frame.height - props.padding.bottom - footer_->frame.height, availW,
+        g.clipRoundedRect(Rect{contentX, frame.y + frame.height - pad.bottom - footer_->frame.height, availW,
                                footer_->frame.height},
                           0);
         footer_->drawForced(g);
@@ -461,8 +478,8 @@ bool LazyList::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
     const bool vert = sp_.direction == ScrollDirection::Vertical;
     // 单位归一：Line=行格×30（手感基线）/ Pixel=像素直滚 / Page=视口页
     const float raw = vert ? (dy != 0 ? dy : dx) : (dx != 0 ? dx : dy);
-    const float extent = std::max(1.0f, vert ? frame.height - props.padding.vertical()
-                                             : frame.width - props.padding.horizontal());
+    EdgeInsets pad = lazyListPadding(*this);
+    const float extent = std::max(1.0f, vert ? frame.height - pad.vertical() : frame.width - pad.horizontal());
     float factor = -30.0f;
     if (mode == ScrollDeltaMode::Pixel) factor = -1.0f;
     else if (mode == ScrollDeltaMode::Page) factor = -extent;

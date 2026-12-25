@@ -84,6 +84,8 @@ LazyList({
 - 定位边界：虚拟行槽位由数据源与窗口算法驱动，**仅支持流内**（item 根节点的
   `position:"absolute"` 不参与脱流；根节点 x/y 仅作为最终位置偏移叠加在行槽位上）；
   行内子节点正常接入统一 absolute 定位与 x/y 最终偏移。
+- 通用尺寸扩展：`minWidth` / `maxWidth` / `minHeight` / `maxHeight` 钳制视口尺寸；
+  `padding` / `margin` 支持百分比字符串（基准 = 父内容宽，无界回退 0）。
 - 已知取舍：v1 无滚动条；方向切换全量重建；header/footer 仅滚动区外固定、不随主轴滚动。
 
 ## 示例

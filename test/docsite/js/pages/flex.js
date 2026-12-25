@@ -26,16 +26,18 @@ export const meta = {
         { title: { zh: '容器属性', en: 'Container props' }, rows: [
             ['direction', '"row" | "column"', '"row"', { zh: '主轴方向（row 水平 / column 垂直）', en: 'Main axis (row / column)' }],
             ['gap', 'number', '0', { zh: '子项间距 px（换行时兼作行间距）', en: 'Item gap (line gap when wrapped)' }],
+            ['columnGap / rowGap', 'number', '-1（回退 gap）', { zh: '分轴间距：row 主轴/column 行间 & column 主轴/row 行间；未设回退 gap', en: 'Per-axis gaps: row main / column cross and vice versa; unset falls back to gap' }],
             ['justifyContent', '"start" | "center" | "end" | "spaceBetween" | "spaceAround" | "spaceEvenly"', '"start"', { zh: '主轴分布（多行时逐行生效）', en: 'Main-axis distribution (per line)' }],
-            ['alignItems', '"start" | "center" | "end" | "stretch"', '"start"', { zh: '交叉轴对齐（stretch 无条件拉伸到行区高，覆盖显式尺寸）', en: 'Cross-axis alignment (stretch overrides explicit sizes)' }],
+            ['alignItems', '"start" | "center" | "end" | "stretch"', '"start"', { zh: '交叉轴对齐（stretch 不覆盖子项显式交叉轴尺寸；可用 alignSelf 覆盖）', en: 'Cross-axis alignment (stretch keeps explicit cross sizes; override per child via alignSelf)' }],
             ['flexWrap', '"nowrap" | "wrap"', '"nowrap"', { zh: '主轴放不下时换行（主轴无界时不换）', en: 'Wrap when main axis overflows (needs bounded axis)' }],
         ] },
         { title: { zh: '子项属性', en: 'Child props' }, rows: [
             ['flexGrow', 'number', '0', { zh: '行内剩余空间按权重分配（0 = 不生长）', en: 'Share per-line remaining space by weight' }],
-            ['flexShrink', 'number', '1', { zh: '行内溢出按权重收缩（下限 0）', en: 'Shrink per-line overflow by weight (floor 0)' }],
-            ['flexBasis', 'number', '0', { zh: 'grow 项的主轴起步尺寸 / 最小值', en: 'Main-axis start size for grow items' }],
+            ['flexShrink', 'number', '0', { zh: '行内溢出按权重收缩（下限 0；默认 0 = 不收缩）', en: 'Shrink per-line overflow by weight (floor 0; default 0 = no shrink)' }],
+            ['flexBasis', 'number | "auto"', '-1 / "auto"', { zh: '数字 = 主轴起步尺寸；"auto" = 按显式尺寸/内容自然主轴尺寸起步', en: 'Numeric main-axis start size, or "auto" from explicit/content natural main size' }],
+            ['alignSelf', '"auto" | "start" | "center" | "end" | "stretch"', '"auto"', { zh: '子项级交叉轴对齐覆盖（auto 继承容器 alignItems）', en: 'Per-child cross-axis override (auto inherits alignItems)' }],
             ['width / height（子项）', 'number | 百分比', '-', { zh: '显式尺寸（百分比基准 = 父 content）；不写则按内容测量', en: 'Explicit size (percent of parent content); content-sized otherwise' }],
-            ['margin（子项）', 'number | [四向]', '0', { zh: '参与主轴占位与交叉轴定位', en: 'Counts in main-axis space & cross positioning' }],
+            ['margin（子项）', 'number | [四向] | 百分比', '0', { zh: '参与主轴占位与交叉轴定位；百分比基准 = 父内容宽', en: 'Counts in main-axis space & cross positioning; percentages use parent content width' }],
         ] },
     ],
 };
@@ -49,9 +51,9 @@ const L = {
     s6: { zh: '组合实例', en: 'Composition' },
     hint1: { zh: 'row 主轴水平、column 垂直；gap 是子项间距（换行时也是行间距），首尾不加', en: 'row = horizontal main axis, column = vertical; gap sits between items (and between lines), never at the ends' },
     hint2: { zh: '六种主轴分布：start / center / end / 首尾贴边中均分（spaceBetween）/ 每项两侧等半距（spaceAround）/ 所有间隔相等（spaceEvenly）', en: 'Six modes: start / center / end / edges-then-even (spaceBetween) / half-space around each item (spaceAround) / all gaps equal (spaceEvenly)' },
-    hint3: { zh: '交叉轴对齐：start 顶 / center 居中 / end 底 / stretch 无条件拉伸到行区高度'
-            + '（子项即使显式写了交叉轴尺寸也会被覆盖——需要保留高度请用 start/center/end）',
-             en: 'Cross axis: start / center / end / stretch unconditionally fills the line height (explicit cross size is overridden — use start/center/end to keep it)' },
+    hint3: { zh: '交叉轴对齐：start 顶 / center 居中 / end 底 / stretch 拉伸未写交叉轴尺寸的子项到行区'
+            + '（显式写了交叉轴尺寸的子项保留原值；需要单独特例可用子项 alignSelf）',
+             en: 'Cross axis: start / center / end / stretch fills auto-sized children to the line height (explicit cross sizes are kept; use per-child alignSelf for overrides)' },
     hint4: { zh: '上：flexGrow 1:2:1 按权重分剩余；中：flexShrink 1:2——总宽 488（含 gap 8）溢出容器 68px，'
             + '按权重收缩（琥珀块收两倍）；下：flexBasis 120 作 grow 项起步尺寸',
              en: 'Top: flexGrow 1:2:1 shares the remainder; middle: flexShrink 1:2 — items total 488 (gap incl.) '
@@ -182,7 +184,7 @@ Flex({ direction: 'column', gap: 10 }, [
         Flex({ flexGrow: 2, height: 40, background: '#16A34A', borderRadius: 6 }, [label('2')]),
         Flex({ flexGrow: 1, height: 40, background: '#E5484D', borderRadius: 6 }, [label('1')]),
     ]),
-    // flexShrink（默认 1）：总宽 488（含 gap 8）溢出容器 68px，琥珀块收两倍
+    // flexShrink（默认 0 不收缩，本例显式设 1/2）：总宽 488（含 gap 8）溢出容器 68px，琥珀块收两倍
     Flex({ direction: 'row', gap: 8, width: 420 }, [
         Flex({ width: 200, flexShrink: 1, height: 36, background: '#2563EB', borderRadius: 6 },
              [label('shrink 1')]),

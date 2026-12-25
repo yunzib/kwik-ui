@@ -23,6 +23,9 @@ export const meta = {
         { title: { zh: '尺寸解析', en: 'Size resolution' }, rows: [
             ['number', 'number', '-', { zh: '固定像素尺寸', en: 'Fixed pixel size' }],
             ['"50%"', 'string', '-', { zh: '相对父 content 尺寸；父无界时回退自适应', en: 'Relative to parent content; falls back when unbounded' }],
+            ['minWidth / maxWidth / minHeight / maxHeight', 'number', '-', { zh: '尺寸上下限 px（先 max 后 min，min 优先）', en: 'Size limits px (max then min; min wins)' }],
+            ['百分比 margin / padding', 'string', '-', { zh: '布局容器支持；四边均按父内容宽解析（CSS 口径）', en: 'Supported by layout containers; all edges resolve against parent content width' }],
+            ['overflow', '"visible" | "hidden"', '"visible"', { zh: '仅 hidden 将子级绘制与命中裁剪到内容盒（替代 borderRadius 隐式裁剪）', en: 'Only hidden clips child paint & hit-test to the content box (replaces implicit borderRadius clipping)' }],
             ['null / 不设', '-', '自适应', { zh: '随内容或父约束', en: 'Content- or parent-driven' }],
         ] },
         { title: { zh: '容器选型', en: 'Container selection' }, rows: [
@@ -35,7 +38,7 @@ export const meta = {
         ] },
         { title: { zh: '常见坑', en: 'Pitfalls' }, rows: [
             ['无界父内 "50%"', { zh: '不生效', en: 'No effect' }, '-', { zh: '父给固定尺寸或换有界轴', en: 'Give parent fixed size or bounded axis' }],
-            ['margin/padding "5%"', { zh: 'v1 不支持', en: 'v1 unsupported' }, '-', { zh: '改用 px 四元组', en: 'Use pixel edge values' }],
+            ['margin/padding "5%" 基准不是父高', 'CSS 口径四边均按父内容宽解析', '-', { zh: '需按高比例时用 px 或 absolute 定位', en: 'Use px or absolute placement for height ratios' }],
             ['Table 行数过多', { zh: '无内置滚动', en: 'No built-in scroll' }, '-', { zh: '外包 List / ScrollView', en: 'Wrap in List / ScrollView' }],
             ['双轴画布内百分比定位', { zh: 'both 双轴无界', en: 'both = unbounded' }, '-', { zh: '用 position:"absolute" + x/y 绝对摆放', en: 'Use position:"absolute" + x/y' }],
             ['满宽卡片内文本居中看不出', { zh: '未显式 width', en: 'No explicit width' }, '-', { zh: '设 width（含 "50%"）', en: 'Set width (incl. "50%")' }],
@@ -76,7 +79,7 @@ const L = {
     dExit: { zh: '出口', en: 'Fix' },
 
     pct1: { zh: '父容器尺寸有界（固定宽/高或 tight 约束）才解析；父为自适应（无界）时百分比回退为内容自适应，不报错。', en: 'Resolved only when parent is bounded; falls back to content-driven when parent is unbounded, no error.' },
-    pct2: { zh: 'v1 仅支持 View/Flex 自身的 width/height 百分比；margin/padding 百分比暂不支持。', en: 'v1 supports width/height percentages on View/Flex only; not on margin/padding.' },
+    pct2: { zh: '布局容器（View / Flex / Grid / Stack / List / ScrollView / LazyList / Layer）支持百分比 margin/padding，四边均以父内容宽为基准；min/max 宽高为 px 上下限；overflow:"hidden" 显式裁剪子级绘制与命中。', en: 'Layout containers support percentage margin/padding resolved against parent content width; min/max sizes are px limits; overflow:"hidden" explicitly clips child paint and hit-testing.' },
 
     pos1: { zh: 'position: "relative"（默认）参与所在容器布局；"absolute" 脱离布局（不占流位/不参与父自动宽高），由共享定位器相对直接父内容区用 top/left/right/bottom（-1 = 自动；缺省轴 0、同轴双边无显式尺寸拉伸、显式尺寸优先）定位；x/y 为最终位置偏移。', en: 'relative (default) participates in container layout; absolute leaves flow (no slot, ignored by auto size), positioned by shared out-of-flow rules via top/left/right/bottom (-1 = auto; default axis 0, stretch both insets without explicit size, explicit size wins); x/y are final offsets.' },
     pos1b: { zh: '所有布局容器（View / Flex / Grid / Stack / ScrollView / Layer / List）共用同一定位模型；align 已废弃（仅保留解析，不再触发布局/脱流）；LazyList 虚拟行仅流内。', en: 'All layout containers (View / Flex / Grid / Stack / ScrollView / Layer / List) share one positioning model; align is deprecated (parsed only, no layout/out-of-flow effect); LazyList virtual rows stay in-flow.' },
@@ -177,7 +180,7 @@ const dirTable = (w) => {
 // 7.6 常见坑表
 const PIT_ROWS = [
     [{ zh: '无界父内 "50%" 不生效', en: '"50%" in unbounded parent' }, { zh: '百分比回退规则', en: 'Percentage fallback rule' }, { zh: '父给固定尺寸或换有界轴', en: 'Give parent fixed size or bounded axis' }],
-    [{ zh: 'margin/padding 写 "5%"', en: 'margin/padding "5%"' }, { zh: 'v1 不支持其百分比', en: 'v1 does not support % on these' }, { zh: '用 px 四元组', en: 'Use pixel edge values' }],
+    [{ zh: 'margin/padding "5%" 基准不是父高', en: 'Percentage m/p base is not parent height' }, { zh: 'CSS 口径四边均按父内容宽', en: 'All edges use parent content width' }, { zh: '需按高比例用 px 或 absolute', en: 'Use px or absolute for height ratios' }],
     [{ zh: '满宽卡片内文本居中看不出偏移', en: 'Centered text in full-width card' }, { zh: '未显式 width，文本自适应收紧', en: 'No explicit width, text shrinks' }, { zh: '设 width（含 "50%"）', en: 'Set width (incl. "50%")' }],
     [{ zh: 'Table 行数多显示不全', en: 'Table too many rows' }, { zh: '无内置滚动', en: 'No built-in scroll' }, { zh: '外包 List / ScrollView', en: 'Wrap in List / ScrollView' }],
     [{ zh: '双轴画布内靠百分比定位', en: 'Percentage in dual-axis canvas' }, { zh: 'both 双轴无界', en: 'both = unbounded' }, { zh: '用 position:"absolute" + x/y 绝对摆放', en: 'Use position:"absolute" + x/y' }],

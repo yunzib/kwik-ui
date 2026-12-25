@@ -4717,6 +4717,77 @@ static void test_grid_props_parse() {
     }
 }
 
+// ── 行为锁: 165a/165b 布局属性解析（min/max、alignSelf/justifySelf、overflow、
+//    flexBasis:auto、百分比 margin/padding、Grid 轨道列表）──
+static void test_layout_165_parse() {
+    JSContext *c = g_ctx->getPtr();
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "minWidth", JS_NewFloat64(c, 80));
+        JS_SetPropertyStr(c, props, "maxHeight", JS_NewString(c, "120px"));
+        JS_SetPropertyStr(c, props, "alignSelf", JS_NewString(c, "center"));
+        JS_SetPropertyStr(c, props, "justifySelf", JS_NewString(c, "end"));
+        JS_SetPropertyStr(c, props, "overflow", JS_NewString(c, "hidden"));
+        JS_SetPropertyStr(c, props, "flexBasis", JS_NewString(c, "auto"));
+        JS_SetPropertyStr(c, props, "padding", JS_NewString(c, "10%"));
+        JSValue margin = JS_NewObject(c);
+        JS_SetPropertyStr(c, margin, "left", JS_NewString(c, "5%"));
+        JS_SetPropertyStr(c, margin, "top", JS_NewFloat64(c, 4));
+        JS_SetPropertyStr(c, props, "margin", margin);
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ViewProps vp = parseViewProps(ex);
+        CHECK(vp.minWidth.has_value() && vp.minWidth.value() == 80.0f);
+        CHECK(vp.maxHeight.has_value() && vp.maxHeight.value() == 120.0f);
+        CHECK(vp.alignSelf == CrossAlign::Center && vp.justifySelf == CrossAlign::End);
+        CHECK(vp.overflow == Overflow::Hidden);
+        CHECK(vp.flexBasisAuto);
+        CHECK(std::abs(vp.padding.leftPct - 0.1f) < 1e-4f && vp.padding.left == 0.0f);
+        CHECK(std::abs(vp.margin.leftPct - 0.05f) < 1e-4f && vp.margin.top == 4.0f);
+        CHECK(ex.diagnose("View").empty());
+
+        EdgeInsets resolved = vp.padding.resolved(200.0f);
+        CHECK(std::abs(resolved.left - 20.0f) < 0.01f && std::abs(resolved.horizontal() - 40.0f) < 0.01f);
+    }
+    {
+        // Grid 轨道：字符串 / 数组 / 单整数；缺口/格线默认 -1 哨兵
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "columns", JS_NewString(c, "100px 1fr auto minmax(80px, 2fr) 50%"));
+        JSValue rows = JS_NewArray(c);
+        JS_SetPropertyUint32(c, rows, 0, JS_NewFloat64(c, 40));
+        JS_SetPropertyUint32(c, rows, 1, JS_NewString(c, "1fr"));
+        JS_SetPropertyStr(c, props, "rows", rows);
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ContainerProps cp = parseContainerProps(ex);
+        CHECK(cp.gridCols == 5 && cp.columnTracks.size() == 5);
+        CHECK(cp.rowTracks.size() == 2 && cp.gridRows == 2);
+        CHECK(cp.columnTracks[0] == GridTrack::fixed(100));
+        CHECK(cp.columnTracks[1].max.unit == GridTrackUnit::Fr);
+        CHECK(cp.columnTracks[2].max.unit == GridTrackUnit::Auto);
+        CHECK(cp.columnTracks[3].min.unit == GridTrackUnit::Fixed && cp.columnTracks[3].min.value == 80.0f);
+        CHECK(cp.columnTracks[3].max.unit == GridTrackUnit::Fr && cp.columnTracks[3].max.value == 2.0f);
+        CHECK(cp.columnTracks[4].max.unit == GridTrackUnit::Percent);
+        CHECK(cp.rowTracks[0] == GridTrack::fixed(40));
+        CHECK(cp.rowTracks[1].max.unit == GridTrackUnit::Fr);
+        CHECK(cp.columnGap < 0.0f && cp.rowGap < 0.0f);    // 未设哨兵（Flex 回退 gap / Grid 取 0）
+        CHECK(ex.diagnose("Grid").empty());
+    }
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "columns", JS_NewString(c, "3"));
+        JS_SetPropertyStr(c, props, "rows", JS_NewFloat64(c, 2));
+        JS_SetPropertyStr(c, props, "columnGap", JS_NewFloat64(c, 0));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ContainerProps cp = parseContainerProps(ex);
+        CHECK(cp.gridCols == 3 && cp.columnTracks.empty());
+        CHECK(cp.gridRows == 2 && cp.rowTracks.empty());
+        CHECK(cp.columnGap == 0.0f);    // 显式 0 与未设哨兵区分
+        CHECK(ex.diagnose("Grid").empty());
+    }
+}
+
 // ── 行为锁: View 定位与 z 属性解析（消费集合 + 字段落地）──
 // z 原未消费 → 触发未知属性告警且不生效；position 走 get<string> 同时登记
 // PropType::String 元数据；z 走 float 提取（四舍五入 + 非有限拒绝）。
@@ -4765,6 +4836,7 @@ int main() {
     test_js_exception_report();          // 异常诊断统一取 .stack（文件名可定位）
     test_props_diagnostics();            // 未知属性拼写建议 / 未知枚举告警 / 别名零误报
     test_grid_props_parse();             // Grid 坐标 auto 哨兵 / 自动流 / 格内对齐解析
+    test_layout_165_parse();             // 165 布局属性解析（min/max/对齐/轨道/百分比边距）
     test_view_position_z_parse();        // View position/top/z 解析与未知属性收口
     test_dump_tree_observability();      // dumpTree 观测出口（F16 地基；须在 storm 前保纯净 VM）
     test_state_update_enumerates_string_keys();

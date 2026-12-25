@@ -56,6 +56,8 @@ public:
 
     // ─── scrollX/scrollY 命令式通路（定位/贴底/动画；无此通路 JS 无法滚动） ───
     bool setPropertyTyped(const char *name, const TypedProp &value) override;
+    /// @brief ContainerProps 运行时属性总线（scrollDirection/dividerColor/dividerHeight/gap 等）
+    std::string getProperty(const char *name) const override;
 
     // ─── 命中测试：子 frame 为内容坐标（onDraw 平移 -scrollOffset），
     //     命中点先转回内容系——原实现缺失，滚动后点击偏移一个 scrollOffset ───

@@ -134,7 +134,8 @@ void Button::onDraw(Graphics &graphics) {
 
     Rect contentRect = {frame.x + props.padding.left, frame.y + props.padding.top,
                         frame.width - props.padding.horizontal(), frame.height - props.padding.vertical()};
-    if (props.borderRadius > 0) { graphics.clipRoundedRect(contentRect, props.borderRadius); }
+    // 子级裁剪仅由显式 overflow:"hidden" 开启（替代旧 borderRadius 隐式裁剪）
+    if (props.overflow == Overflow::Hidden) { graphics.clipRoundedRect(contentRect, props.borderRadius); }
 
     for (auto &child : children) { child->draw(graphics); }
 

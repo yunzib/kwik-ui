@@ -34,7 +34,8 @@ export const meta = {
             ['header / footer', '元素值', '-', { zh: '固定首 / 尾栏（滚动区外，作为属性传入而非子项）', en: 'Fixed bars outside the scroll region (props, not children)' }],
         ] },
         { title: { zh: '尺寸（通用）', en: 'Sizing' }, rows: [
-            ['width / height', 'number | 百分比', '-', { zh: '显式尺寸；不写 height（且父无界）时 = 内容高 + 首尾栏 + padding，不再内滚', en: 'Explicit size; height falls back to content + bars + padding' }],
+            ['width / height / min·max', 'number | 百分比', '-', { zh: '显式尺寸与 px 上下限；不写 height（且父无界）时 = 内容高 + 首尾栏 + padding，不再内滚', en: 'Explicit size and px limits; height falls back to content + bars + padding' }],
+            ['padding / margin', 'edge | 百分比', '0', { zh: '布局容器支持百分比（四边基准 = 父内容宽）', en: 'Percentages resolve against parent content width' }],
         ] },
         { title: { zh: '命令式', en: 'Imperative' }, rows: [
             ['setProp(id, "scrollX" / "scrollY", v)', '-', '-', { zh: '滚动定位（超界自动 clamp，传大数即贴底）', en: 'Scroll positioning (clamped; large value = bottom)' }],

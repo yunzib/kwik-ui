@@ -96,10 +96,10 @@ export default Root(View({ width: 1280, height: 800 }, [
     ]),
 
     // ── ⑤ 圆角容器内的玻璃：验证 stencil/scissor 保活与捕获求交 ──
-    // 注：引擎无 overflow 属性——borderRadius>0 即把子级裁剪到内容盒
-    //     （frame 内缩 padding；首条彩条 x=-30 故意越界演示裁剪）
+    // 注：显式 overflow:hidden 把子级裁剪到内容盒（frame 内缩 padding，圆角随 borderRadius；
+    //     首条彩条 x=-30 故意越界演示裁剪）
     View({ position: 'absolute', x: 640, y: 230, width: 600, height: 480, borderRadius: 28,
-           background: '#0f1118', padding: 20 }, [
+           overflow: 'hidden', background: '#0f1118', padding: 20 }, [
         Text({ text: '圆角容器（子级裁剪到内容盒，stencil/scissor）', fontSize: 15,
                fontWeight: 'bold', color: '#ffffffee', margin: [0, 0, 8, 0] }),
         Text({ text: '首条彩条故意越出容器左缘→被裁齐；玻璃卡片压住右下圆角，'

@@ -186,13 +186,14 @@ static void test_prop_meta_consistency() {
     CHECK(propIdFromName("w") == kPropInvalid);
     CHECK(propIdFromName("__nonexistent__") == kPropInvalid);
 
-    // ② 布局属性行为锁：Layout 标志必须恰好钉在这 19 个属性上
+    // ② 布局属性行为锁：Layout 标志必须恰好钉在这 25 个属性上
     //    （防误改标志改变 relayout 行为；x/y/top/left/right/bottom/position 双源事故的回归防线；
-    //    flexGrow/flexShrink/flexBasis 由 FlexLayout 直接消费；gridRow/gridColumn/
-    //    gridRowSpan/gridColumnSpan 由 GridLayout 直接消费；align 已废弃不再参与布局）
-    const char *kLayoutNames[] = {"width", "height", "padding", "margin",
-                                  "x", "y", "top", "left", "right", "bottom", "position",
-                                  "flexGrow", "flexShrink", "flexBasis", "visible",
+    //    min/max 宽高与 alignSelf/justifySelf 为 165 新增布局语义；flexGrow/flexShrink/
+    //    flexBasis 由 FlexLayout 直接消费；gridRow/gridColumn/gridRowSpan/gridColumnSpan
+    //    由 GridLayout 直接消费；align 已废弃不再参与布局）
+    const char *kLayoutNames[] = {"width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight",
+                                  "padding", "margin", "x", "y", "top", "left", "right", "bottom", "position",
+                                  "flexGrow", "flexShrink", "flexBasis", "alignSelf", "justifySelf", "visible",
                                   "gridRow", "gridColumn", "gridRowSpan", "gridColumnSpan"};
     for (int pi = 0; pi < static_cast<int>(kPropInvalid); ++pi) {
         auto id = static_cast<PropId>(pi);
@@ -2089,6 +2090,414 @@ static void test_unified_out_of_flow_model() {
             CHECK(near(fp->frame.x, 110) && near(fp->frame.y, 140));
             CHECK(near(ap->frame.x, 115) && near(ap->frame.y, 146) && near(ap->frame.height, 15));
         }
+    }
+}
+
+// ============================================================================
+// 行为锁: 165a/165b 布局能力补齐
+// min/max 宽高、Flex（per-axis gap / alignSelf / flexBasis:auto / stretch 显式尺寸）、
+// Grid 轨道（fixed/fr/auto/%/minmax、有界高度自动行高、justifySelf/alignSelf）、
+// ContainerProps 运行时总线、百分比 margin/padding、overflow 裁剪与命中。
+// ============================================================================
+static void test_layout_165_capabilities() {
+    auto near = [](float a, float b) { return std::abs(a - b) < 0.01f; };
+    auto run = [](View &v, float w, float h) {
+        Constraints c = Constraints::loose(Size{w, h});
+        View::setMeasurePhase(false);
+        Size s = v.measure(c);
+        View::setMeasurePhase(true);
+        v.measure(c);
+        v.layout(Rect{0, 0, s.width, s.height});
+        View::setMeasurePhase(false);
+        return s;
+    };
+    auto makeBox = [](float w, float h) {
+        auto v = std::make_unique<View>();
+        v->props.width = w;
+        v->props.height = h;
+        return v;
+    };
+
+    // ① min/max 宽高：显式值与内容自适应同口径钳制（max 后 min，min 优先）
+    {
+        View v;
+        v.props.width = 100;
+        v.props.height = 50;
+        v.props.minWidth = 150;
+        v.props.maxHeight = 30;
+        Size s = run(v, 400, 400);
+        CHECK(near(s.width, 150) && near(s.height, 30));
+
+        View autoP;
+        autoP.props.maxWidth = 80;
+        autoP.addChild(makeBox(120, 20));
+        s = run(autoP, 200, 200);
+        CHECK(near(s.width, 80) && near(s.height, 20));
+
+        // 属性总线运行期写入 + Layout 标志
+        View mv;
+        CHECK(mv.setProperty("minWidth", "60"));
+        CHECK(mv.setProperty("maxHeight", "40"));
+        CHECK(mv.props.minWidth.has_value() && near(*mv.props.minWidth, 60));
+        CHECK(mv.props.maxHeight.has_value() && near(*mv.props.maxHeight, 40));
+        CHECK(mv.getProperty("minWidth") == "60");
+    }
+
+    // ② Flex：per-axis gap（row 方向 columnGap 主轴 / rowGap 行间）
+    {
+        ContainerProps cp;
+        cp.flexDirection = FlexDirection::Row;
+        cp.flexWrap = FlexWrap::Wrap;
+        cp.gap = 2;
+        cp.columnGap = 10;
+        cp.rowGap = 20;
+        FlexLayout fl{ViewProps{}, cp};
+        fl.props.width = 200;
+        fl.props.height = 200;
+        auto a = makeBox(90, 30);
+        auto b = makeBox(90, 30);
+        auto c = makeBox(90, 30);
+        View *ap = a.get(), *bp = b.get(), *cp2 = c.get();
+        fl.addChild(std::move(a));
+        fl.addChild(std::move(b));
+        fl.addChild(std::move(c));
+        run(fl, 200, 200);
+        CHECK(near(ap->frame.x, 0) && near(ap->frame.y, 0));
+        CHECK(near(bp->frame.x, 100) && near(bp->frame.y, 0));
+        CHECK(near(cp2->frame.x, 0) && near(cp2->frame.y, 50));    // 第二行：30 + rowGap 20
+    }
+
+    // ③ Flex：alignSelf 覆盖容器对齐；stretch 不覆盖显式交叉轴尺寸
+    {
+        ContainerProps cp;
+        cp.flexDirection = FlexDirection::Row;
+        cp.crossAxisAlignment = CrossAlign::Stretch;
+        FlexLayout fl{ViewProps{}, cp};
+        fl.props.width = 200;
+        fl.props.height = 100;
+        auto a = makeBox(20, 30);    // 显式高 30：stretch 不得拉到 100（按 start 放 y=0）
+        auto b = makeBox(20, 40);
+        b->props.alignSelf = CrossAlign::Center;
+        auto c = std::make_unique<View>();    // 内容高 10：alignSelf stretch 拉满 100
+        c->props.width = 20;
+        c->addChild(makeBox(20, 10));
+        View *ap = a.get(), *bp = b.get(), *cp2 = c.get();
+        fl.addChild(std::move(a));
+        fl.addChild(std::move(b));
+        fl.addChild(std::move(c));
+        run(fl, 200, 100);
+        CHECK(near(ap->frame.height, 30) && near(ap->frame.y, 0));
+        CHECK(near(bp->frame.height, 40) && near(bp->frame.y, 30));
+        CHECK(near(cp2->frame.height, 100) && near(cp2->frame.y, 0));
+    }
+
+    // ④ Flex：flexBasis:auto 按内容自然主轴尺寸起步，再按 grow 权重分配剩余
+    {
+        struct NaturalBox final : View {
+            float natW = 0;
+            Size onMeasure(Constraints c) override { return c.constrain(Size{natW, 20}); }
+        };
+        ContainerProps cp;
+        cp.flexDirection = FlexDirection::Row;
+        FlexLayout fl{ViewProps{}, cp};
+        fl.props.width = 350;
+        fl.props.height = 100;
+        auto a = std::make_unique<NaturalBox>();
+        a->natW = 50;
+        a->props.flexGrow = 1;
+        a->props.flexBasisAuto = true;
+        auto b = std::make_unique<NaturalBox>();
+        b->natW = 100;
+        b->props.flexGrow = 1;
+        b->props.flexBasisAuto = true;
+        View *ap = a.get(), *bp = b.get();
+        fl.addChild(std::move(a));
+        fl.addChild(std::move(b));
+        run(fl, 350, 100);
+        CHECK(near(ap->frame.width, 150) && near(bp->frame.width, 200));    // 50+100 起步，余 200 均分
+        CHECK(near(bp->frame.x, 150));
+
+        View bv;
+        CHECK(bv.setProperty("flexBasis", "auto"));
+        CHECK(bv.props.flexBasisAuto && bv.getProperty("flexBasis") == "auto");
+        CHECK(bv.setProperty("flexBasis", "120"));
+        CHECK(!bv.props.flexBasisAuto && near(bv.props.flexBasis, 120) && bv.getProperty("flexBasis") == "120");
+    }
+
+    // ⑤ Grid 轨道语法解析/格式化
+    {
+        std::vector<GridTrack> tracks;
+        CHECK(parseGridTrackList("100px 1fr auto minmax(80px, 2fr) 50%", tracks));
+        CHECK(tracks.size() == 5);
+        CHECK(tracks[0] == GridTrack::fixed(100));
+        CHECK(tracks[1].max.unit == GridTrackUnit::Fr && near(tracks[1].max.value, 1));
+        CHECK(tracks[2].max.unit == GridTrackUnit::Auto);
+        CHECK(tracks[3].min.unit == GridTrackUnit::Fixed && near(tracks[3].min.value, 80));
+        CHECK(tracks[3].max.unit == GridTrackUnit::Fr && near(tracks[3].max.value, 2));
+        CHECK(tracks[4].max.unit == GridTrackUnit::Percent && near(tracks[4].max.value, 0.5f));
+        CHECK(formatGridTrackList(tracks) == "100px 1fr auto minmax(80px,2fr) 50%");
+        std::vector<GridTrack> bad;
+        CHECK(!parseGridTrackList("100px nope", bad));
+        std::vector<GridTrack> none;
+        CHECK(parseGridTrackList("   ", none) == false);
+    }
+
+    // ⑥ Grid：fixed / fr / 百分比 / auto / minmax 轨道尺寸
+    {
+        // fixed + 1fr + 2fr（gap 0）：100 / 70 / 140
+        ContainerProps cp;
+        cp.columnTracks = {GridTrack::fixed(100), GridTrack::fr(1), GridTrack::fr(2)};
+        cp.gridCols = 3;
+        cp.gridRows = 1;
+        ViewProps gp;
+        gp.width = 310;
+        gp.height = 50;
+        GridLayout g{gp, cp};
+        auto a = makeBox(0, 20);
+        a->props.width.reset();
+        auto b = makeBox(0, 20);
+        b->props.width.reset();
+        auto c = makeBox(0, 20);
+        c->props.width.reset();
+        View *ap = a.get(), *bp = b.get(), *cp2 = c.get();
+        g.addChild(std::move(a));
+        g.addChild(std::move(b));
+        g.addChild(std::move(c));
+        run(g, 310, 50);
+        CHECK(near(ap->frame.x, 0) && near(ap->frame.width, 100));
+        CHECK(near(bp->frame.x, 100) && near(bp->frame.width, 70));
+        CHECK(near(cp2->frame.x, 170) && near(cp2->frame.width, 140));
+
+        // 百分比 + fixed + fr：200 → 50 / 50 / 100
+        ContainerProps pct;
+        pct.columnTracks = {GridTrack::percent(0.25f), GridTrack::fixed(50), GridTrack::fr(1)};
+        pct.gridCols = 3;
+        pct.gridRows = 1;
+        ViewProps pgp;
+        pgp.width = 200;
+        pgp.height = 40;
+        GridLayout pg{pgp, pct};
+        auto p0 = makeBox(0, 20);
+        p0->props.width.reset();
+        auto p1 = makeBox(0, 20);
+        p1->props.width.reset();
+        auto p2 = makeBox(0, 20);
+        p2->props.width.reset();
+        View *p0p = p0.get(), *p1p = p1.get(), *p2p = p2.get();
+        pg.addChild(std::move(p0));
+        pg.addChild(std::move(p1));
+        pg.addChild(std::move(p2));
+        run(pg, 200, 40);
+        CHECK(near(p0p->frame.x, 0) && near(p0p->frame.width, 50));
+        CHECK(near(p1p->frame.x, 50) && near(p1p->frame.width, 50));
+        CHECK(near(p2p->frame.x, 100) && near(p2p->frame.width, 100));
+
+        // auto + fixed：auto 按子项自然内容宽（60），fixed 100
+        ContainerProps acp;
+        acp.columnTracks = {GridTrack::autoSize(), GridTrack::fixed(100)};
+        acp.gridCols = 2;
+        acp.gridRows = 1;
+        ViewProps agp;
+        agp.width = 300;
+        agp.height = 40;
+        GridLayout ag{agp, acp};
+        auto c0 = makeBox(60, 20);
+        auto c1 = makeBox(100, 20);
+        View *ac0 = c0.get(), *ac1 = c1.get();
+        ag.addChild(std::move(c0));
+        ag.addChild(std::move(c1));
+        run(ag, 300, 40);
+        CHECK(near(ac0->frame.x, 0) && near(ac0->frame.width, 60));
+        CHECK(near(ac1->frame.x, 60) && near(ac1->frame.width, 100));
+
+        // minmax(80px, 1fr) + 1fr：300 - 80 基础后均分剩余 → 190 / 110
+        ContainerProps mcp;
+        mcp.columnTracks = {GridTrack::minmax({GridTrackUnit::Fixed, 80}, {GridTrackUnit::Fr, 1}), GridTrack::fr(1)};
+        mcp.gridCols = 2;
+        mcp.gridRows = 1;
+        ViewProps mgp;
+        mgp.width = 300;
+        mgp.height = 40;
+        GridLayout mg{mgp, mcp};
+        auto m0 = makeBox(0, 20);
+        m0->props.width.reset();
+        auto m1 = makeBox(0, 20);
+        m1->props.width.reset();
+        View *m0p = m0.get(), *m1p = m1.get();
+        mg.addChild(std::move(m0));
+        mg.addChild(std::move(m1));
+        run(mg, 300, 40);
+        CHECK(near(m0p->frame.width, 190) && near(m1p->frame.x, 190) && near(m1p->frame.width, 110));
+    }
+
+    // ⑦ Grid：有界高度自动行高（auto 行保内容高、fr 行分剩余、fixed 行定值）
+    {
+        ContainerProps cp;
+        cp.columnTracks = {GridTrack::fr(1)};
+        cp.rowTracks = {GridTrack::autoSize(), GridTrack::fr(1), GridTrack::fixed(30)};
+        cp.gridCols = 1;
+        cp.gridRows = 3;
+        cp.rowGap = 10;
+        ViewProps gp;
+        gp.width = 100;
+        gp.height = 200;
+        GridLayout g{gp, cp};
+        auto r0 = makeBox(50, 20);
+        r0->props.gridRow = 0;
+        auto r1 = makeBox(50, 10);
+        r1->props.gridRow = 1;
+        auto r2 = makeBox(50, 30);
+        r2->props.gridRow = 2;
+        View *r0p = r0.get(), *r1p = r1.get(), *r2p = r2.get();
+        g.addChild(std::move(r0));
+        g.addChild(std::move(r1));
+        g.addChild(std::move(r2));
+        run(g, 100, 200);
+        CHECK(near(r0p->frame.height, 20) && near(r0p->frame.y, 0));
+        CHECK(near(r1p->frame.height, 130) && near(r1p->frame.y, 30));
+        CHECK(near(r2p->frame.height, 30) && near(r2p->frame.y, 170));
+
+        // 无界高 + 显式 auto/fixed 行轨道：总高 = 内容行高 + 固定行 + gap
+        ContainerProps ucp;
+        ucp.columnTracks = {GridTrack::fr(1)};
+        ucp.rowTracks = {GridTrack::autoSize(), GridTrack::fixed(20)};
+        ucp.gridCols = 1;
+        ucp.gridRows = 2;
+        ucp.rowGap = 5;
+        ViewProps ugp;
+        ugp.width = 100;
+        GridLayout ug{ugp, ucp};
+        auto u0 = makeBox(50, 30);
+        u0->props.gridRow = 0;
+        auto u1 = makeBox(50, 10);
+        u1->props.gridRow = 1;
+        ug.addChild(std::move(u0));
+        ug.addChild(std::move(u1));
+        Size us = run(ug, 100, Constraints::INF);
+        CHECK(near(us.height, 55));    // 30 + 5 + 20
+    }
+
+    // ⑧ Grid：justifySelf / alignSelf 覆盖容器 justifyItems / alignItems
+    {
+        ContainerProps cp;
+        cp.gridCols = 1;
+        cp.gridRows = 1;
+        cp.gridJustifyItems = CrossAlign::Start;
+        cp.gridAlignItems = CrossAlign::Start;
+        ViewProps gp;
+        gp.width = 200;
+        gp.height = 100;
+        GridLayout g{gp, cp};
+        auto child = makeBox(20, 10);
+        child->props.justifySelf = CrossAlign::Center;
+        child->props.alignSelf = CrossAlign::End;
+        View *cp2 = child.get();
+        g.addChild(std::move(child));
+        run(g, 200, 100);
+        CHECK(near(cp2->frame.x, 90) && near(cp2->frame.y, 90));
+        CHECK(near(cp2->frame.width, 20) && near(cp2->frame.height, 10));
+
+        ContainerProps cp2c;
+        cp2c.gridCols = 1;
+        cp2c.gridRows = 1;
+        cp2c.gridJustifyItems = CrossAlign::Center;
+        cp2c.gridAlignItems = CrossAlign::Center;
+        GridLayout g2{gp, cp2c};
+        auto c2 = makeBox(20, 10);
+        c2->props.justifySelf = CrossAlign::Stretch;
+        c2->props.alignSelf = CrossAlign::Stretch;
+        View *c2p = c2.get();
+        g2.addChild(std::move(c2));
+        run(g2, 200, 100);
+        CHECK(near(c2p->frame.width, 200) && near(c2p->frame.height, 100));
+    }
+
+    // ⑨ ContainerProps 运行时属性总线（Flex / Grid / List 各自白名单）
+    {
+        FlexLayout fl;
+        CHECK(fl.setProperty("direction", "column"));
+        CHECK(fl.setProperty("flexWrap", "wrap"));
+        CHECK(fl.setProperty("justifyContent", "spaceBetween"));
+        CHECK(fl.setProperty("alignItems", "end"));
+        CHECK(fl.setProperty("gap", "12"));
+        CHECK(fl.getProperty("direction") == "column");
+        CHECK(fl.getProperty("flexWrap") == "wrap");
+        CHECK(fl.getProperty("justifyContent") == "spaceBetween");
+        CHECK(fl.getProperty("alignItems") == "end");
+        CHECK(fl.getProperty("gap") == "12");
+        CHECK(fl.getProperty("columnGap") == "12");    // 未单设回退 gap
+        CHECK(fl.setProperty("columnGap", "0"));
+        CHECK(fl.getProperty("columnGap") == "0");    // 显式 0 不回退 gap
+        CHECK(!fl.setProperty("direction", "diagonal"));
+        CHECK(!fl.setProperty("columns", "2"));       // 非 Flex 白名单
+
+        GridLayout gr;
+        CHECK(gr.setProperty("columns", "100px 1fr"));
+        CHECK(gr.getProperty("columns") == "100px 1fr");
+        CHECK(gr.setProperty("rows", "2"));
+        CHECK(gr.getProperty("rows") == "2");
+        CHECK(gr.setProperty("gridAutoFlow", "column dense"));
+        CHECK(gr.getProperty("gridAutoFlow") == "column dense");
+        CHECK(gr.setProperty("justifyItems", "center"));
+        CHECK(gr.setProperty("alignItems", "end"));
+        CHECK(gr.getProperty("justifyItems") == "center");
+        CHECK(gr.getProperty("alignItems") == "end");
+        CHECK(gr.setPropertyTyped("columnGap", TypedProp{5.0}));
+        CHECK(gr.getProperty("columnGap") == "5");
+        CHECK(!gr.setProperty("columns", "100px nope"));
+
+        ListLayout list;
+        CHECK(list.setProperty("scrollDirection", "horizontal"));
+        CHECK(list.getProperty("scrollDirection") == "horizontal");
+        CHECK(list.setProperty("dividerHeight", "2"));
+        CHECK(list.getProperty("dividerHeight") == "2");
+        CHECK(list.setProperty("dividerColor", "#ff0000"));
+        CHECK(list.props.visible);    // 仅容器属性写入，无副作用
+        CHECK(!list.setProperty("direction", "row"));
+    }
+
+    // ⑩ 百分比 padding/margin（基准 = 父内容宽；CSS 同款四边均按宽）
+    {
+        View parent;
+        parent.props.width = 200;
+        parent.props.height = 100;
+        parent.props.padding.leftPct = 0.1f;
+        parent.props.padding.topPct = 0.1f;
+        parent.props.padding.rightPct = 0.1f;
+        parent.props.padding.bottomPct = 0.1f;
+        auto child = makeBox(50, 20);
+        child->props.margin.leftPct = 0.05f;
+        child->props.margin.topPct = 0.05f;
+        View *cp2 = child.get();
+        parent.addChild(std::move(child));
+        run(parent, 200, 100);
+        CHECK(near(cp2->frame.x, 28) && near(cp2->frame.y, 28));    // 20 + 160*5%=8
+        EdgeInsets parsed = parent.props.padding.resolved(200);
+        CHECK(near(parsed.left, 20) && near(parsed.horizontal(), 40));
+    }
+
+    // ⑪ overflow 裁剪控制：默认 visible 子级越界可命中；hidden 仅内容盒命中
+    {
+        View parent;
+        parent.props.width = 100;
+        parent.props.height = 100;
+        parent.props.padding = EdgeInsets{10};
+        auto child = makeBox(50, 30);
+        child->props.absolute = true;
+        child->props.absLeft = 70;
+        child->props.absTop = 0;
+        View *cp2 = child.get();
+        parent.addChild(std::move(child));
+        run(parent, 100, 100);
+        View &pv = parent;
+        CHECK(near(cp2->frame.x, 80) && near(cp2->frame.y, 10));
+        CHECK(pv.hitTest(Point{95, 15}) == cp2);    // visible：越出内容盒仍命中
+        parent.props.overflow = Overflow::Hidden;
+        CHECK(pv.hitTest(Point{95, 15}) == &parent);
+        CHECK(pv.hitTest(Point{85, 15}) == cp2);    // 内容盒内正常命中
+        CHECK(parent.setProperty("overflow", "visible"));
+        CHECK(parent.props.overflow == Overflow::Visible);
+        CHECK(parent.getProperty("overflow") == "visible");
     }
 }
 
@@ -8107,6 +8516,7 @@ int main() {
     test_c3_visible_relayout();
     test_c1_out_of_flow_measure_mirror();
     test_unified_out_of_flow_model();
+    test_layout_165_capabilities();
     test_c4_grid_measure_children();
     test_grid_layout_full();    // Grid auto-flow/dense/span 占位/夹紧/对齐/自动行高
     test_4b_list_hittest_and_boundary();

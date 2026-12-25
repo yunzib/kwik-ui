@@ -28,6 +28,8 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
     // ── 尺寸（border-box：显式值 = 含 padding 的总尺寸；null/缺省 = 自适应 = 内容 + padding）──
     "width": "number | \"50%\" | null",    // 固定宽 px / 百分比(基准=父 content) / null=自动
     "height": "number | \"50%\" | null",   // 固定高 px / 百分比(基准=父 content) / null=自动
+    "minWidth / maxWidth": "number | \"120px\" | null",    // 宽度上下限 px（缺省不限；最终尺寸先 max 后 min，min 优先）
+    "minHeight / maxHeight": "number | \"120px\" | null",  // 高度上下限 px（同口径）
 
     // ── 显示 ──
     "id": "string",                    // 全局唯一标识
@@ -37,8 +39,9 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
     "borderWidth": "number",           // 边框线宽 px (默认 0)
     "borderColor": "#rrggbb",          // 边框颜色（支持 @ 主题引用）
     "borderStyle": "\"solid\" | \"dashed\" | \"none\"",  // 边框样式
-    "padding": "14 | [12,8] | {top,right,bottom,left}",  // 内边距
-    "margin": "14 | [12,8] | {top,right,bottom,left}",   // 外边距
+    "overflow": "\"visible\" | \"hidden\"",              // 子级裁剪控制：仅 hidden 裁剪到内容盒（圆角随 borderRadius）；默认 visible
+    "padding": "14 | [12,8] | {top,right,bottom,left} | \"10%\"",  // 内边距；布局容器支持百分比（基准=父内容宽）
+    "margin": "14 | [12,8] | {top,right,bottom,left} | \"10%\"",   // 外边距；布局容器支持百分比（基准=父内容宽）
     "visible": "boolean",              // 是否可见 (默认 true)
     "opacity": "0.0-1.0",              // 透明度 (默认 1.0)
     "pointerEvents": "\"auto\" | \"none\" | \"box-none\"",  // 指针命中 (默认 auto；见下节)
@@ -64,10 +67,13 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
     "x": "number",                     // 最终位置偏移 X（叠加在流式/绝对定位结果上，不触发脱流）
     "y": "number",                     // 最终位置偏移 Y
     "align": "string",                 // 已废弃：保留解析以兼容旧代码，不再触发布局或脱离流
+    "alignSelf": "\"auto\" | \"start\" | \"center\" | \"end\" | \"stretch\"",    // 子项级交叉轴/格内垂直对齐覆盖（默认 auto 继承容器）
+    "justifySelf": "\"auto\" | \"start\" | \"center\" | \"end\" | \"stretch\"",  // Grid 格内水平对齐覆盖（默认 auto 继承容器）
 
     // ── Flex 子项 ──
     "flexGrow": "number",              // Flex 放大因子 (默认 0)
-    "flexBasis": "number",             // Flex 基准尺寸 (默认 -1)
+    "flexShrink": "number",            // Flex 收缩因子 (默认 0=不收缩)
+    "flexBasis": "number | \"auto\"",  // Flex 主轴基准：数字 px；"auto"=按显式尺寸/内容自然主轴尺寸起步（默认 -1 旧语义）
 
     // ── Grid 子项 ──
     "gridRow": "number",               // 行索引
@@ -236,6 +242,19 @@ View({
     hover: { background: "#1D4ED8" },
     pressed: { background: "#1E3A8A", scale: 0.97 },
 })
+```
+
+## overflow 裁剪控制
+
+`overflow: "visible"`（默认）不裁剪子级：越出父 frame 的子项仍正常绘制与命中；
+`overflow: "hidden"` 将子级绘制与命中裁剪到内容盒（frame 内缩 padding，圆角随
+`borderRadius - padding` 内缩，CSS 同款）。旧版 `borderRadius > 0` 的隐式子树裁剪
+已移除——依赖裁剪的圆角容器需显式写 `overflow: "hidden"`。
+
+```js
+View({ width: 120, height: 72, borderRadius: 12, overflow: "hidden", padding: 8 }, [
+    View({ position: "absolute", x: -20, y: 0, width: 200, height: 40, background: "#2563EB" }),
+])
 ```
 
 ## pointerEvents 指针命中
@@ -416,7 +435,11 @@ View({
 
 - 父容器尺寸有界（固定宽/高或 tight 约束）才解析；父为自适应（无界约束）时
   百分比回退为内容自适应（CSS 同款，不报错）
-- v1 仅支持 View/Flex 自身的 width/height 百分比；margin/padding 百分比暂不支持
+- 布局容器（View / Flex / Grid / Stack / List / ScrollView / LazyList / Layer）的
+  `margin` / `padding` 支持百分比字符串（单值/数组/对象任一侧均可写 `"10%"`），
+  四边均以**父内容宽**为基准（CSS containing block 口径），无界父回退 0
+- `minWidth` / `maxWidth` / `minHeight` / `maxHeight` 为 px 上下限（不支持百分比），
+  对显式尺寸与内容自适应结果统一钳制（`min` 与 `max` 冲突时 `min` 优先）
 
 示例（摘自 `test/ui/flex_wrap.js`，跑 `example.exe flexwrap`；
 百分比常与 flexWrap 折行配合做流式布局）：

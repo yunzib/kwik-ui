@@ -129,7 +129,8 @@ Size View::resolveEffectiveSize(const ViewProps &p, const Constraints &c) {
     if (p.widthPct.has_value() && c.maxWidth < Constraints::INF)
         w = c.maxWidth * *p.widthPct;    // "50%" → maxWidth * 0.5
     if (p.heightPct.has_value() && c.maxHeight < Constraints::INF) h = c.maxHeight * *p.heightPct;
-    return {w, h};
+    // min/max 宽高在尺寸解析出口统一钳制（内容自适应路径在各自 onMeasure 末尾再钳一次）
+    return applySizeLimits(p, {w, h});
 }
 
 // ============================================================================
@@ -140,8 +141,13 @@ Size View::onMeasure(Constraints constraints) {
     // 尺寸口径 border-box：显式 width/height = 含 padding 的总尺寸（与
     // FlexLayout 等全库统一）；无显式尺寸时走内容自适应 = 内容 + padding
     auto [w, h] = View::resolveEffectiveSize(props, constraints);
+    // 百分比 padding 基准 = 父内容宽（约束有界取约束上限；否则无界回退显式宽/0）
+    float padBasis = constraints.maxWidth < Constraints::INF
+                         ? constraints.maxWidth
+                         : ((props.width.has_value() || props.widthPct.has_value()) ? w : 0.0f);
+    EdgeInsets pad = props.padding.resolved(padBasis);
     if (!children.empty()) {
-        Constraints childConstraints = constraints.inset(props.padding);
+        Constraints childConstraints = constraints.inset(pad);
         // 父有显式尺寸（px/百分比）时，子约束上限收敛到自身有效内容尺寸——
         // 否则上游宽松约束直透子级，自适应子级（wordWrap 文本）按错误宽度
         // 测量、绘制期再按 frame 实宽重排，两套排版宽行数不一致 → 盒高不足
@@ -150,14 +156,16 @@ Size View::onMeasure(Constraints constraints) {
         // 不受影响（resolveEffectiveSize 显式值优先于约束上限）
         if (props.width.has_value() || props.widthPct.has_value()) {
             float effW = std::min(w, constraints.maxWidth);    // w 已含 padding
-            childConstraints.maxWidth = std::min(childConstraints.maxWidth, effW - props.padding.horizontal());
+            childConstraints.maxWidth = std::min(childConstraints.maxWidth, effW - pad.horizontal());
             childConstraints.minWidth = std::min(childConstraints.minWidth, childConstraints.maxWidth);
         }
         if (props.height.has_value() || props.heightPct.has_value()) {
             float effH = std::min(h, constraints.maxHeight);
-            childConstraints.maxHeight = std::min(childConstraints.maxHeight, effH - props.padding.vertical());
+            childConstraints.maxHeight = std::min(childConstraints.maxHeight, effH - pad.vertical());
             childConstraints.minHeight = std::min(childConstraints.minHeight, childConstraints.maxHeight);
         }
+        // 子项 margin 百分比基准 = 父内容宽（本容器最终内容宽预估；有界 max 兜底）
+        float marginBasis = std::isfinite(w) && w < Constraints::INF ? std::max(0.0f, w - pad.horizontal()) : 0.0f;
         float maxChildWidth = 0;
         float totalChildHeight = 0;
         for (auto &child : children) {
@@ -168,25 +176,33 @@ Size View::onMeasure(Constraints constraints) {
             // absolute 子项脱离流：仍需测量（onLayout 使用）但不参与父自动宽高；
             // 统一只认 position:"absolute"，旧 align 不再脱流
             if (child->props.absolute) continue;
-            float cw = childSize.width + child->props.margin.horizontal();
-            float ch = childSize.height + child->props.margin.vertical();
+            EdgeInsets cm = child->props.margin.resolved(marginBasis);
+            float cw = childSize.width + cm.horizontal();
+            float ch = childSize.height + cm.vertical();
             maxChildWidth = std::max(maxChildWidth, cw);
             totalChildHeight += ch;
         }
         // 百分比口径优先：widthPct/heightPct 已在 resolveEffectiveSize 定尺寸，
         // 不再被内容自适应覆写（"50%" 挂 View 流式父下且带子级时被吞成
-        // 内容宽的根因——仅无任何显式尺寸声明时才回退内容自适应）
-        if (!props.width.has_value() && !props.widthPct.has_value()) w = maxChildWidth + props.padding.horizontal();
-        if (!props.height.has_value() && !props.heightPct.has_value())
-            h = totalChildHeight + props.padding.vertical();
+        // 内容宽——仅无任何显式尺寸声明时才回退内容自适应）
+        if (!props.width.has_value() && !props.widthPct.has_value()) w = maxChildWidth + pad.horizontal();
+        if (!props.height.has_value() && !props.heightPct.has_value()) h = totalChildHeight + pad.vertical();
+        // 内容自适应后再次钳 min/max（resolveEffectiveSize 出口只覆盖初始/显式值）
+        Size limited = applySizeLimits(props, {w, h});
+        w = limited.width;
+        h = limited.height;
     }
     return constraints.constrain({w, h});
 }
 void View::onLayout() {
-    float contentX = frame.x + props.padding.left;
-    float contentY = frame.y + props.padding.top;
-    float contentW = frame.width - props.padding.horizontal();
-    float contentH = frame.height - props.padding.vertical();
+    // 百分比 padding 基准 = 父内容宽（布局相缓存约束上限；无界回退自身 frame 宽）
+    const Constraints &lc = lastLayoutConstraints();
+    float padBasis = lc.maxWidth < Constraints::INF ? lc.maxWidth : frame.width;
+    EdgeInsets pad = props.padding.resolved(padBasis);
+    float contentX = frame.x + pad.left;
+    float contentY = frame.y + pad.top;
+    float contentW = frame.width - pad.horizontal();
+    float contentH = frame.height - pad.vertical();
     float yCursor = contentY;
     for (auto &child : children) {
         // 隐藏子级不布局不占位（与 onMeasure 跳过镜像）
@@ -198,9 +214,10 @@ void View::onLayout() {
             continue;
         }
         // 流式子项：垂直堆叠，x/y 作为最终位置偏移叠加（不占流、不改变父测高）
-        float ch = childSize.height + child->props.margin.vertical();
-        float px = contentX + child->props.margin.left + child->props.x;
-        float py = yCursor + child->props.margin.top + child->props.y;
+        EdgeInsets cm = child->props.margin.resolved(std::max(0.0f, contentW));
+        float ch = childSize.height + cm.vertical();
+        float px = contentX + cm.left + child->props.x;
+        float py = yCursor + cm.top + child->props.y;
         yCursor += ch;
         child->layout(Rect{px, py, childSize.width, childSize.height});
     }
@@ -501,14 +518,15 @@ void View::drawSelfContent(Graphics &graphics) {
         Color borderColor = (activeStyle && activeStyle->hasBorderColor) ? activeStyle->borderColor : props.borderColor;
         graphics.drawRoundedRectStroke(drawRect, props.borderRadius, borderColor, props.borderWidth);
     }
-    Rect contentRect = {frame.x + props.padding.left, frame.y + props.padding.top,
-                        frame.width - props.padding.horizontal(), frame.height - props.padding.vertical()};
-    if (props.borderRadius > 0) {
-        // 内容区圆角 = 外框圆角 − 内缩量：内容盒已在 padding 之内，直接套用
-        // 外框半径会把内缩后的四角再削一圈（padded 卡片首行文字左上被圆角弧
-        // 裁掉半像素级的一小块）。内缩 ≥ 半径时内容区应是直角——半径归零仍
-        // 保留矩形裁剪，维持子级不越出卡片的语义。
-        float inset = std::max({props.padding.left, props.padding.top, props.padding.right, props.padding.bottom});
+    // overflow 裁剪控制：仅显式 overflow:"hidden" 才裁剪子级（替代旧 borderRadius
+    // 隐式裁剪）；内容区 = padding 内可用区，圆角半径随 padding 内缩。
+    if (props.overflow == Overflow::Hidden) {
+        const Constraints &lc = lastLayoutConstraints();
+        float padBasis = lc.maxWidth < Constraints::INF ? lc.maxWidth : frame.width;
+        EdgeInsets pad = props.padding.resolved(padBasis);
+        Rect contentRect = {frame.x + pad.left, frame.y + pad.top, frame.width - pad.horizontal(),
+                            frame.height - pad.vertical()};
+        float inset = std::max({pad.left, pad.top, pad.right, pad.bottom});
         graphics.clipRoundedRect(contentRect, std::max(0.0f, props.borderRadius - inset));
     }
 }
@@ -663,8 +681,17 @@ EventTarget *View::hitTest(Point point) {
     if (hitTestNone()) return nullptr;     // pointerEvents:none → 自身+子树整体放行
 
     // ── 先遍历子节点 ──
-    // 子节点可能视觉上溢出当前 frame（如 Flex 布局中 gap 使子节点超出容器），
-    // 但点击时仍应命中该子节点（等同 CSS overflow: visible 语义）。
+    // overflow:visible（默认）：子节点视觉上溢出当前 frame 仍可命中（CSS 同款）；
+    // overflow:hidden：仅内容盒内命中子节点（与绘制裁剪同域）。
+    bool childrenInHitRegion = true;
+    if (props.overflow == Overflow::Hidden && !children.empty()) {
+        const Constraints &lc = lastLayoutConstraints();
+        float padBasis = lc.maxWidth < Constraints::INF ? lc.maxWidth : frame.width;
+        EdgeInsets pad = props.padding.resolved(padBasis);
+        Rect contentRect = {frame.x + pad.left, frame.y + pad.top, frame.width - pad.horizontal(),
+                            frame.height - pad.vertical()};
+        childrenInHitRegion = contentRect.contains(point);
+    }
     bool needSort = false;
     for (auto &c : children) {
         if (c->props.z != 0) {
@@ -672,7 +699,7 @@ EventTarget *View::hitTest(Point point) {
             break;
         }
     }
-    if (needSort) {
+    if (childrenInHitRegion && needSort) {
         // 有 z-index → 按 z 降序（高 z 优先）
         std::vector<View *> sorted;
         for (auto &c : children) sorted.push_back(c.get());
@@ -682,7 +709,7 @@ EventTarget *View::hitTest(Point point) {
             auto *hit = c->hitTest(point);
             if (hit) return hit;
         }
-    } else {
+    } else if (childrenInHitRegion) {
         // 无 z-index → 逆序（后添加的在上层）
         for (auto it = children.rbegin(); it != children.rend(); ++it) {
             if ((*it)->drawnElsewhere_) continue;    // 借根：由 LayerStack hitTest
@@ -893,6 +920,7 @@ std::string View::getProperty(const char *name) const {
     if (strcmp(name, "width") == 0) return std::to_string(frame.width);
     if (strcmp(name, "height") == 0) return std::to_string(frame.height);
     if (strcmp(name, "id") == 0) return props.id;
+    if (strcmp(name, "flexBasis") == 0 && props.flexBasisAuto) return "auto";
     PropId pid = propIdFromName(name);
     if (pid == kPropInvalid) return "";
     return formatPropValue(getPropMeta(pid).reader(props));
@@ -947,6 +975,33 @@ void View::clearBinding() {
 //   - textColor/fontSize 为桩 writer，字符串可解析但写入无效果、返回 true。
 // ============================================================================
 bool View::setPropertyTyped(const char *name, const TypedProp &value) {
+	// flexBasis 支持字符串 "auto"（reader 保持 double 供数值动画插值，这里显式兜底）
+	if (strcmp(name, "flexBasis") == 0) {
+		if (auto *s = std::get_if<std::string>(&value)) {
+			std::string t = *s;
+			std::size_t b = 0, e = t.size();
+			while (b < e && std::isspace(static_cast<unsigned char>(t[b]))) ++b;
+			while (e > b && std::isspace(static_cast<unsigned char>(t[e - 1]))) --e;
+			t = t.substr(b, e - b);
+			if (t == "auto") {
+				props.flexBasisAuto = true;
+				props.flexBasis = -1.0f;
+				markDirty();
+				requestLayout();
+				return true;
+			}
+			char *end = nullptr;
+			double d = std::strtod(t.c_str(), &end);
+			if (end != t.c_str() && *end == '\0' && std::isfinite(d)) {
+				props.flexBasisAuto = false;
+				props.flexBasis = static_cast<float>(d);
+				markDirty();
+				requestLayout();
+				return true;
+			}
+			return false;
+		}
+	}
 	PropId prop = propIdFromName(name);
 	if (prop == kPropInvalid) {
 		// 未知名或组件未实现运行时写入（parse-only 键）：dev 告警替代静默

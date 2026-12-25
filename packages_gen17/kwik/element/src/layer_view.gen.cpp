@@ -147,8 +147,10 @@ void LayerView::onLayout() {
     }
 
     // 容器模式：测量 children 算容器尺寸 → 定位 contentBounds → children 在容器内布局
+    // padding 百分比基准 = 容器所在 base 视口宽（CSS containing block 口径）
+    EdgeInsets pad = lp_.padding.resolved(std::max(0.0f, rf.width));
     float cw = lp_.width;
-    float iw = cw - lp_.padding.horizontal();
+    float iw = cw - pad.horizontal();
     if (iw < 0) iw = 0;
 
     Constraints cc = {0, iw > 0 ? iw : rf.width, 0, FLT_MAX};
@@ -165,8 +167,8 @@ void LayerView::onLayout() {
         sum += h;
         if (s.width > maxW) maxW = s.width;
     }
-    if (cw <= 0) cw = maxW + lp_.padding.horizontal();
-    float ch = (lp_.height > 0) ? lp_.height : (sum + lp_.padding.vertical());
+    if (cw <= 0) cw = maxW + pad.horizontal();
+    float ch = (lp_.height > 0) ? lp_.height : (sum + pad.vertical());
     float maxH = rf.height * 0.9f;
     if (ch > maxH) ch = maxH;
 
@@ -187,10 +189,10 @@ void LayerView::onLayout() {
     }
 
     // 容器内容区 = contentBounds 扣除 padding（absolute 子项相对该内容区定位）
-    float ix = contentBounds_.x + lp_.padding.left;
-    float iy = contentBounds_.y + lp_.padding.top;
-    float contentW = std::max(0.0f, iw > 0 ? iw : (cw - lp_.padding.horizontal()));
-    float contentH = std::max(0.0f, contentBounds_.height - lp_.padding.vertical());
+    float ix = contentBounds_.x + pad.left;
+    float iy = contentBounds_.y + pad.top;
+    float contentW = std::max(0.0f, iw > 0 ? iw : (cw - pad.horizontal()));
+    float contentH = std::max(0.0f, contentBounds_.height - pad.vertical());
     float y0 = iy;
     for (std::size_t i = 0; i < n; ++i) {
         auto &child = children[i];

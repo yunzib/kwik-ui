@@ -43,12 +43,18 @@ TypedProp lerpProp(const TypedProp &from, const TypedProp &to, float t) {
         auto fe = std::get<EdgeInsets>(from);
         auto te = std::get<EdgeInsets>(to);
         auto lerpF = [](float a, float b, float t) -> float { return a + (b - a) * t; };
-        return EdgeInsets{
+        EdgeInsets out{
             lerpF(fe.left, te.left, t),
             lerpF(fe.top, te.top, t),
             lerpF(fe.right, te.right, t),
             lerpF(fe.bottom, te.bottom, t),
         };
+        // 百分比边距字段同步插值（含百分比边距的 padding/margin 动画不跳变）
+        out.leftPct = lerpF(fe.leftPct, te.leftPct, t);
+        out.topPct = lerpF(fe.topPct, te.topPct, t);
+        out.rightPct = lerpF(fe.rightPct, te.rightPct, t);
+        out.bottomPct = lerpF(fe.bottomPct, te.bottomPct, t);
+        return out;
     }
 
     // ── Transform + Transform → 逐分量线性 ──

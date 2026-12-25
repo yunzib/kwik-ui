@@ -35,6 +35,7 @@ export const meta = {
             ['itemWidth', 'number', '0', { zh: '横向固定行宽', en: 'Fixed row width for horizontal mode' }],
             ['estimatedItemSize', 'number', '40', { zh: '可变模式未实测行估计长度', en: 'Estimated size in variable mode' }],
             ['overscan', 'number', '2', { zh: '视口外预构建行数', en: 'Extra rows built outside viewport' }],
+            ['min·max / padding / margin（通用）', 'number | 百分比', '-', { zh: 'min/max 宽高限制视口；百分比 padding/margin 基准 = 父内容宽', en: 'min/max limit viewport; percentage padding/margin resolve against parent content width' }],
         ] },
         { title: { zh: '装饰', en: 'Decoration' }, rows: [
             ['dividerHeight / dividerColor', 'number / #rrggbb', '0 / 透明', { zh: '行分割线', en: 'Row divider' }],

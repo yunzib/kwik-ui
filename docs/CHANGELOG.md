@@ -1,5 +1,28 @@
 # 更新日志
 
+# 0.6.37 — 2026-12-25
+
+### 新增（布局能力补齐）
+- **尺寸约束 min/max**：ViewProps 新增 `minWidth` / `maxWidth` / `minHeight` / `maxHeight`（px 或 `"120px"`），接入属性总线（`Layout` 标志）与运行期读写；对显式尺寸与内容自适应结果统一钳制（先 max 后 min，min 优先），View / Flex / Grid / Stack / List / ScrollView / LazyList 及 absolute 子项同口径生效。
+- **Flex 增强**：`ContainerProps` 新增分轴 `columnGap` / `rowGap`（`-1` 未设哨兵，回退 `gap`，显式 `0` 有效）；子项新增 `alignSelf`（覆盖容器 `alignItems`）与 `flexBasis: "auto"`（按显式尺寸或内容自然主轴尺寸起步，再按 grow 权重分配剩余）；`alignItems: "stretch"` 不再覆盖子项显式交叉轴尺寸。
+- **Grid 轨道与自动行高**：`columns` / `rows` 支持数字（等价等分 `fr`）、轨道字符串/数组：`100px` / `1fr` / `auto` / `50%` / `minmax(a,b)`；统一轨道求解器按固定/百分比/auto 先占位、fr 分剩余；有界高度下 auto 行取内容高、fr 行分剩余、fixed 行取定值，无界时保持内容包络自动行高。
+- **Grid 子项对齐覆盖**：新增 `justifySelf` / `alignSelf`（`auto` 继承容器 `justifyItems` / `alignItems`，其余 start/center/end/stretch 覆盖格内对齐）。
+- **百分比 margin/padding**：`EdgeInsets` 新增百分比字段与 `resolved(basisWidth)`，JS 支持单值/数组/对象边写 `"10%"`（含动画插值同步）；布局容器四边统一按父内容宽解析（CSS containing block 口径，无界回退 0）。
+- **overflow 裁剪控制**：ViewProps 新增 `overflow: "visible" | "hidden"`（默认 `visible`），接入属性总线；仅 `hidden` 将子级绘制与命中裁剪到 padding 内容盒（圆角随 `borderRadius - padding` 内缩），替代旧 `borderRadius > 0` 隐式子树裁剪。
+- **容器属性运行时总线**：新增 `kwik.layout.container_props_bus`；Flex / Grid / List 的容器属性（`direction` / `flexWrap` / `justifyContent` / `alignItems` / `gap` / `columnGap` / `rowGap` / `columns` / `rows` / `gridAutoFlow` / `justifyItems` / `scrollDirection` / `dividerColor` / `dividerHeight`）支持 `setProp` / `getProp` / ref 运行期修改并触发重排，非法值拒绝保持原值。
+- **文档与 demo**：View / Flex / Grid / Stack / List / ScrollView / LazyList / Layer 组件文档、布局系统文档与 docsite 属性表同步 min/max、对齐覆盖、Grid 轨道语法、百分比边距与 overflow 语义；`test/ui/glass.js` 迁移为显式 `overflow: "hidden"`。
+
+### 修复
+- **`alignItems: "stretch"` 覆盖显式交叉轴尺寸**：子项显式写有交叉轴尺寸时保留原尺寸（按 start 摆放），仅未写交叉轴尺寸的子项拉伸到行区。
+- **`columns` / `rows` 仅支持整数等分**：支持轨道列表语法并保留数字写法等价等分 fr 的旧行为；显式轨道不足时自动补隐性 auto 轨道。
+- **有界高度下 Grid 无法表达非等高行**：行轨道支持 auto / fr / fixed 混排求解，auto 行按内容、fr 行分剩余、fixed 行取定值。
+- **`borderRadius > 0` 隐式裁剪子树**：移除默认裁剪，改为显式 `overflow: "hidden"` 控制，默认 `visible` 时子级越界绘制与命中不再被圆角容器静默截断。
+- **Flex 子项无法单独覆盖对齐**：补齐 `alignSelf` 与 Grid `justifySelf` 解析、属性总线与布局消费。
+- **Flex 主轴/交叉轴间距不能独立设置**：`columnGap` / `rowGap` 独立生效，未设置回退 `gap`，显式 `0` 不被当成未设置。
+- **`flexBasis: "auto"` 缺失**：grow 项按显式尺寸或内容自然主轴尺寸起步；属性总线与 `getProperty` 同步回显 `"auto"`。
+- **百分比 margin/padding 不生效**：布局容器按父内容宽解析百分比边距，修正文档中"暂不支持"旧口径。
+- **容器属性无法运行期修改**：Flex / Grid / List 容器属性接入 `setProp` / `getProp` / ref 总线，修改触发重排。
+
 # 0.6.36 — 2026-12-25
 
 ### 新增（统一定位模型）

@@ -16,6 +16,10 @@ public:
     void onLayout() override;
     float getTotalMainSize() const;
 
+    /// @brief ContainerProps 运行时属性总线（direction/gap/justifyContent/alignItems/...）
+    std::string getProperty(const char *name) const override;
+    bool setPropertyTyped(const char *name, const TypedProp &value) override;
+
     ElementType type() const override {
         return ElementType::FlexLayout;
     }
