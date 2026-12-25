@@ -38,6 +38,92 @@ EdgeInsets lazyListPadding(const LazyList &list) {
 }    // namespace
 
 // ============================================================================
+// 几何辅助（统一垂直/水平轴口径：主轴 = 滚动方向，交叉轴 = 另一轴）
+// ============================================================================
+Rect LazyList::viewportRect() const {
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+    EdgeInsets pad = lazyListPadding(*this);
+    // 滚动条条带常驻保留（showScrollbar 联动；与 ScrollView 视口口径一致）
+    float barW = hasVBar() ? sp_.scrollbarThickness : 0.0f;
+    float barH = hasHBar() ? sp_.scrollbarThickness : 0.0f;
+    return {frame.x + pad.left, frame.y + pad.top, std::max(0.0f, frame.width - pad.horizontal() - barW),
+            std::max(0.0f, frame.height - pad.vertical() - barH)};
+}
+
+Rect LazyList::rowsViewport() const {
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+    Rect vp = viewportRect();
+    if (vert) {
+        return {vp.x, vp.y + headerHeight(), vp.width,
+                std::max(0.0f, vp.height - headerHeight() - footerHeight())};
+    }
+    return {vp.x + headerWidth(), vp.y, std::max(0.0f, vp.width - headerWidth() - footerWidth()), vp.height};
+}
+
+float LazyList::mainContentExtent() const {
+    return sp_.direction == ScrollDirection::Vertical ? contentSize_.height : contentSize_.width;
+}
+
+float LazyList::maxScrollMain() const {
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+    Rect vp = viewportRect();
+    const float viewMain = vert ? vp.height : vp.width;
+    return std::max(0.0f, mainContentExtent() - viewMain);
+}
+
+Rect LazyList::vTrack() const {
+    EdgeInsets pad = lazyListPadding(*this);
+    Rect rows = rowsViewport();
+    return {frame.right() - pad.right - sp_.scrollbarThickness, rows.y, sp_.scrollbarThickness, rows.height};
+}
+
+Rect LazyList::hTrack() const {
+    EdgeInsets pad = lazyListPadding(*this);
+    Rect rows = rowsViewport();
+    return {rows.x, frame.bottom() - pad.bottom - sp_.scrollbarThickness, rows.width, sp_.scrollbarThickness};
+}
+
+void LazyList::updateThumbs() {
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+    Rect rows = rowsViewport();
+    const float thickness = sp_.scrollbarThickness;
+    const float kMinLen = 24.0f;
+
+    if (hasVBar()) {
+        const float totalMain = std::max(0.0f, contentSize_.height - headerHeight() - footerHeight());
+        if (totalMain > rows.height + 0.5f) {
+            const float trackLen = rows.height;
+            const float thumbLen = std::min(trackLen, std::max(kMinLen, trackLen * trackLen / totalMain));
+            const float maxTravel = std::max(0.0f, trackLen - thumbLen);
+            const float maxScroll = std::max(0.0f, totalMain - trackLen);
+            const float ratio = maxScroll > 0.0f ? std::clamp(scrollOffset_.y / maxScroll, 0.0f, 1.0f) : 0.0f;
+            vThumb_ = {vTrack().x, rows.y + ratio * maxTravel, thickness, thumbLen};
+        } else {
+            vThumb_ = {};
+        }
+    } else {
+        vThumb_ = {};
+    }
+
+    if (hasHBar()) {
+        const float totalMain = std::max(0.0f, contentSize_.width - headerWidth() - footerWidth());
+        if (totalMain > rows.width + 0.5f) {
+            const float trackLen = rows.width;
+            const float thumbLen = std::min(trackLen, std::max(kMinLen, trackLen * trackLen / totalMain));
+            const float maxTravel = std::max(0.0f, trackLen - thumbLen);
+            const float maxScroll = std::max(0.0f, totalMain - trackLen);
+            const float ratio = maxScroll > 0.0f ? std::clamp(scrollOffset_.x / maxScroll, 0.0f, 1.0f) : 0.0f;
+            hThumb_ = {rows.x + ratio * maxTravel, hTrack().y, thumbLen, thickness};
+        } else {
+            hThumb_ = {};
+        }
+    } else {
+        hThumb_ = {};
+    }
+    (void)vert;    // 方向已在 hasVBar/hasHBar 分支中体现（保留命名便于阅读）
+}
+
+// ============================================================================
 // LazyListRow
 // ============================================================================
 void LazyListRow::setItem(int index, std::unique_ptr<View> item) {
@@ -154,9 +240,13 @@ int LazyList::findFirstVisible() const {
 // ============================================================================
 void LazyList::updateWindow() {
     const bool vert = sp_.direction == ScrollDirection::Vertical;
-    EdgeInsets pad = lazyListPadding(*this);
-    const float avail = vert ? (frame.height - pad.vertical() - headerHeight() - footerHeight()) :
-                               (frame.width - pad.horizontal() - headerHeight() - footerHeight());
+    // 统一轴口径：viewport 扣 padding + 滚动条条带；rows 再扣首尾栏（沿主轴）
+    Rect vp = viewportRect();
+    const float viewMain = std::max(0.0f, vert ? vp.height : vp.width);
+    const float viewCross = std::max(0.0f, vert ? vp.width : vp.height);
+    const float hdrMain = vert ? headerHeight() : headerWidth();
+    const float ftrMain = vert ? footerHeight() : footerWidth();
+    const float avail = std::max(0.0f, viewMain - hdrMain - ftrMain);
     const int count = source_ ? source_->itemCount() : 0;
 
     // 数据源就地增长（JS items.push 未经 reconcile）时补齐实测缓存，
@@ -240,8 +330,9 @@ void LazyList::updateWindow() {
     });
 
     // ── ⑥ 布局全部在窗行（可变模式实测长度 → sizes_ 缓存）──
-    const float contentX = frame.x + pad.left;
-    const float contentY = frame.y + pad.top + headerHeight();
+    // 垂直：行宽 = 交叉轴视口宽、行首 y = 视口顶 + header 高；水平：行高 = 交叉轴视口高、行首 x = 视口左 + header 宽
+    const float contentX = vp.x + (vert ? 0.0f : hdrMain);
+    const float contentY = vp.y + (vert ? hdrMain : 0.0f);
     float pos = rowPos(start);
     for (auto &c : children) {
         auto *row = static_cast<LazyListRow *>(c.get());
@@ -249,24 +340,25 @@ void LazyList::updateWindow() {
         float ext = rowExtent();
         if (!fixedMode()) {
             if (vert)
-                ext = row->measure(Constraints::loose(Size{avail, Constraints::INF})).height;
+                ext = row->measure(Constraints::loose(Size{viewCross, Constraints::INF})).height;
             else
-                ext = row->measure(Constraints::loose(Size{Constraints::INF, avail})).width;
+                ext = row->measure(Constraints::loose(Size{Constraints::INF, viewCross})).width;
             sizes_[idx] = ext;    // 实测覆盖估计值（sizes_ 在 setDataSource/rebuildAll 已归 -1）
         }
         if (vert)
-            row->layout(Rect{contentX, contentY + pos, avail, ext});
+            row->layout(Rect{contentX, contentY + pos, viewCross, ext});
         else
-            row->layout(Rect{contentX + pos, contentY, ext, avail});
+            row->layout(Rect{contentX + pos, contentY, ext, viewCross});
         pos += ext + lp_.dividerHeight;
     }
 
     // ── ⑦ 内容总尺寸（scroll clamp；可变模式实测后重算）──
+    // 主轴包含首尾栏，交叉轴取视口交叉尺寸（水平不再误用 header/footer 高度）
     float total = totalExtent();
     if (vert)
-        contentSize_ = Size{avail, headerHeight() + total + footerHeight()};
+        contentSize_ = Size{viewCross, headerHeight() + total + footerHeight()};
     else
-        contentSize_ = Size{headerHeight() + total + footerHeight(), avail};
+        contentSize_ = Size{headerWidth() + total + footerWidth(), viewCross};
 
     // ── ⑧ 约束滚动不过界 ──
     const float maxScroll = std::max(0.0f, total - avail);
@@ -277,11 +369,10 @@ void LazyList::updateWindow() {
 /// @brief 是否已进入末尾阈值（列表不足以滚动时不报"触底"）
 bool LazyList::atScrollEnd() const {
     const bool vert = sp_.direction == ScrollDirection::Vertical;
-    EdgeInsets pad = lazyListPadding(*this);
-    const float vpW = std::max(0.0f, frame.width - pad.horizontal());
-    const float vpH = std::max(0.0f, frame.height - pad.vertical());
-    const float maxMain = vert ? std::max(0.0f, contentSize_.height - vpH)
-                               : std::max(0.0f, contentSize_.width - vpW);
+    // 视口与内容同含首尾栏（viewportRect 已扣 padding 与滚动条条带）
+    const Rect vp = viewportRect();
+    const float maxMain = vert ? std::max(0.0f, contentSize_.height - vp.height)
+                               : std::max(0.0f, contentSize_.width - vp.width);
     if (maxMain <= 0.5f) return false;
     const float th = std::max(0.0f, sp_.reachEndThreshold);
     const float cur = vert ? scrollOffset_.y : scrollOffset_.x;
@@ -301,16 +392,14 @@ void LazyList::notifyScroll() {
     notifY_ = scrollOffset_.y;
     hasNotif_ = true;
 
-    EdgeInsets pad = lazyListPadding(*this);
-    const float vpW = std::max(0.0f, frame.width - pad.horizontal());
-    const float vpH = std::max(0.0f, frame.height - pad.vertical());
+    const Rect vp = viewportRect();
     ScrollArgs a;
     a.offsetX = scrollOffset_.x;
     a.offsetY = scrollOffset_.y;
     a.contentWidth = contentSize_.width;
     a.contentHeight = contentSize_.height;
-    a.viewportWidth = vpW;
-    a.viewportHeight = vpH;
+    a.viewportWidth = vp.width;
+    a.viewportHeight = vp.height;
     a.atEnd = atScrollEnd();
 
     if (handlers.onScroll) handlers.onScroll(a);
@@ -342,35 +431,55 @@ void LazyList::rebuildAll() {
 // 测量 / 布局
 // ============================================================================
 Size LazyList::onMeasure(Constraints constraints) {
-    // 视口固定尺寸（与 ScrollView 一致）：props 指定或填满父容器，不随内容自适应
-    const float selfW = props.width.value_or(constraints.maxWidth);
-    const float selfH = props.height.value_or(constraints.maxHeight);
+    // 视口固定尺寸（与 ScrollView 一致）：显式 px / widthPct-heightPct（基准父 content）/
+    // 缺省填满父约束；min/max 宽高由 resolveEffectiveSize 统一钳制
+    auto [selfW, selfH] = View::resolveEffectiveSize(props, constraints);
     float padBasis = constraints.maxWidth < Constraints::INF ? constraints.maxWidth : props.width.value_or(0.0f);
     EdgeInsets pad = props.padding.resolved(padBasis);
-    const float availW = std::max(0.0f, selfW - pad.horizontal());
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+    const float innerW = std::max(0.0f, selfW - pad.horizontal());
+    const float innerH = std::max(0.0f, selfH - pad.vertical());
+    // 视口扣滚动条条带（垂直扣右侧宽、水平扣底部高）
+    const float barW = hasVBar() ? sp_.scrollbarThickness : 0.0f;
+    const float barH = hasHBar() ? sp_.scrollbarThickness : 0.0f;
+    const float viewW = std::max(0.0f, innerW - barW);
+    const float viewH = std::max(0.0f, innerH - barH);
 
-    if (header_) headerMeasured_ = header_->measure(Constraints::loose(Size{availW, constraints.maxHeight}));
-    if (footer_) footerMeasured_ = footer_->measure(Constraints::loose(Size{availW, constraints.maxHeight}));
+    // header/footer：垂直占满内容宽（高自测），水平占满内容高（宽自测）
+    if (header_) {
+        if (vert)
+            headerMeasured_ = header_->measure(Constraints::loose(Size{viewW, constraints.maxHeight}));
+        else
+            headerMeasured_ = header_->measure(Constraints::loose(Size{constraints.maxWidth, viewH}));
+    }
+    if (footer_) {
+        if (vert)
+            footerMeasured_ = footer_->measure(Constraints::loose(Size{viewW, constraints.maxHeight}));
+        else
+            footerMeasured_ = footer_->measure(Constraints::loose(Size{constraints.maxWidth, viewH}));
+    }
 
-    Size limited = applySizeLimits(props, {selfW, selfH});
-    return constraints.constrain(limited);
+    return constraints.constrain({selfW, selfH});
 }
 
 void LazyList::onLayout() {
-    EdgeInsets pad = lazyListPadding(*this);
-    const float contentX = frame.x + pad.left;
-    const float contentY = frame.y + pad.top;
-    const float availW = std::max(0.0f, frame.width - pad.horizontal());
-    const float availH = std::max(0.0f, frame.height - pad.vertical());
+    // 统一轴口径：视口 = frame 扣 padding 与滚动条条带；header/footer 沿主轴固定
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+    Rect vp = viewportRect();
 
-    // header 固定顶部
-    if (header_) { header_->layout(Rect{contentX, contentY, availW, headerMeasured_.height}); }
+    if (header_) {
+        if (vert)
+            header_->layout(Rect{vp.x, vp.y, vp.width, headerMeasured_.height});
+        else
+            header_->layout(Rect{vp.x, vp.y, headerMeasured_.width, vp.height});
+    }
     // 窗口行布局（含 header 偏移）+ 内容总尺寸 + clamp，全部在 updateWindow 内
     updateWindow();
-    // footer 固定底部
     if (footer_) {
-        footer_->layout(Rect{contentX, frame.y + frame.height - pad.bottom - footerMeasured_.height, availW,
-                             footerMeasured_.height});
+        if (vert)
+            footer_->layout(Rect{vp.x, vp.y + vp.height - footerMeasured_.height, vp.width, footerMeasured_.height});
+        else
+            footer_->layout(Rect{vp.x + vp.width - footerMeasured_.width, vp.y, footerMeasured_.width, vp.height});
     }
 }
 
@@ -385,10 +494,8 @@ void LazyList::onDraw(Graphics &g) {
 
     const bool vert = sp_.direction == ScrollDirection::Vertical;
     EdgeInsets pad = lazyListPadding(*this);
-    const float contentX = frame.x + pad.left;
-    const float contentY = frame.y + pad.top;
-    const float availW = frame.width - pad.horizontal();
-    const float availH = frame.height - pad.vertical();
+    Rect vp = viewportRect();
+    Rect rows = rowsViewport();
 
     // ① 背景 + 阴影 + 边框（固定坐标系）
     const Rect drawRect = frame;
@@ -398,22 +505,24 @@ void LazyList::onDraw(Graphics &g) {
         g.drawRoundedRectStroke(drawRect, props.borderRadius, props.borderColor, props.borderWidth);
     }
 
-    // ② header（固定，不滚动）
+    // ② header（固定，不滚动；垂直顶部通宽 / 水平左侧通高）
     if (header_) {
+        Rect hdrRect = vert ? Rect{vp.x, vp.y, vp.width, header_->frame.height}
+                            : Rect{vp.x, vp.y, header_->frame.width, vp.height};
         g.save();
-        g.clipRoundedRect(Rect{contentX, contentY, availW, header_->frame.height}, 0);
+        g.clipRoundedRect(hdrRect, 0);
         header_->drawForced(g);
         g.restore();
     }
 
-    // ③ 滚动内容区（裁剪 + 位移 + 可视剔除）
-    const float clipX = contentX;
-    const float clipY = contentY + headerHeight();
-    const float clipW = availW;
-    const float clipH = availH - headerHeight() - footerHeight();
+    // ③ 滚动内容区（rows 裁剪 + 位移 + 可视剔除；rows 已扣 padding/滚动条/首尾栏）
+    const float clipX = rows.x;
+    const float clipY = rows.y;
+    const float clipW = rows.width;
+    const float clipH = rows.height;
 
     g.save();
-    g.clipRoundedRect(Rect{clipX, clipY, clipW, clipH}, 0);
+    g.clipRoundedRect(rows, 0);
     g.translate(-scrollOffset_.x, -scrollOffset_.y);
 
     // 可视窗口（裁剪区换算回未滚动的布局坐标系）
@@ -435,14 +544,29 @@ void LazyList::onDraw(Graphics &g) {
     }
     g.restore();
 
-    // ④ footer（固定，不滚动）
+    // ④ footer（固定，不滚动；垂直底部通宽 / 水平右侧通高）
     if (footer_) {
+        Rect ftrRect = vert ? Rect{vp.x, vp.y + vp.height - footer_->frame.height, vp.width, footer_->frame.height}
+                            : Rect{vp.x + vp.width - footer_->frame.width, vp.y, footer_->frame.width, vp.height};
         g.save();
-        g.clipRoundedRect(Rect{contentX, frame.y + frame.height - pad.bottom - footer_->frame.height, availW,
-                               footer_->frame.height},
-                          0);
+        g.clipRoundedRect(ftrRect, 0);
         footer_->drawForced(g);
         g.restore();
+    }
+
+    // ⑤ 滚动条（仅内容溢出时绘制；主轴一条，与 ScrollView 比例/拖拽口径一致）
+    updateThumbs();
+    if (sp_.showScrollbar) {
+        Color thumbColor = (draggingV_ || draggingH_) ? interactionTone(sp_.scrollbarColor, 0.78f)
+                                                      : sp_.scrollbarColor;
+        if (hasVBar() && !vThumb_.isEmpty()) {
+            if (sp_.scrollbarTrackColor.isVisible()) g.drawRect(vTrack(), sp_.scrollbarTrackColor);
+            g.drawRoundedRect(vThumb_, sp_.scrollbarThickness * 0.5f, thumbColor);
+        }
+        if (hasHBar() && !hThumb_.isEmpty()) {
+            if (sp_.scrollbarTrackColor.isVisible()) g.drawRect(hTrack(), sp_.scrollbarTrackColor);
+            g.drawRoundedRect(hThumb_, sp_.scrollbarThickness * 0.5f, thumbColor);
+        }
     }
 
     g.restore();
@@ -455,20 +579,161 @@ EventTarget *LazyList::hitTest(Point p) {
     if (!props.visible || !frame.contains(p)) return nullptr;
     if (hitTestNone()) return nullptr;    // pointerEvents:none → 整体放行
 
-    // 固定 header/footer（屏幕坐标）
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+    Rect vp = viewportRect();
+    Rect rows = rowsViewport();
+
+    // 固定 header/footer（屏幕坐标，裁剪在各自栏带内）
     if (header_) {
-        if (auto *h = header_->hitTest(p)) return h;
+        Rect hdrRect = vert ? Rect{vp.x, vp.y, vp.width, headerHeight()}
+                            : Rect{vp.x, vp.y, headerWidth(), vp.height};
+        if (hdrRect.contains(p)) {
+            if (auto *h = header_->hitTest(p)) return h;
+        }
     }
     if (footer_) {
-        if (auto *f = footer_->hitTest(p)) return f;
+        Rect ftrRect = vert ? Rect{vp.x, vp.y + vp.height - footerHeight(), vp.width, footerHeight()}
+                            : Rect{vp.x + vp.width - footerWidth(), vp.y, footerWidth(), vp.height};
+        if (ftrRect.contains(p)) {
+            if (auto *f = footer_->hitTest(p)) return f;
+        }
     }
 
-    // 行 frame 是内容坐标 → 命中点先转回内容坐标（+scrollOffset）
-    const Point content = {p.x + scrollOffset_.x, p.y + scrollOffset_.y};
-    for (auto it = children.rbegin(); it != children.rend(); ++it) {    // 逆序：后添加者在上层
-        if (auto *h = (*it)->hitTest(content)) return h;
+    // 行只在 rows 裁剪区内命中（与 onDraw 同域）；行 frame 是未滚动内容坐标 → +scrollOffset
+    if (rows.contains(p)) {
+        const Point content = {p.x + scrollOffset_.x, p.y + scrollOffset_.y};
+        for (auto it = children.rbegin(); it != children.rend(); ++it) {    // 逆序：后添加者在上层
+            if (auto *h = (*it)->hitTest(content)) return h;
+        }
     }
-    return hitTestSelfAllowed() ? this : nullptr;    // 空白区（box-none 放行）
+    return hitTestSelfAllowed() ? this : nullptr;    // 空白区/滚动条带（box-none 放行）
+}
+
+// ============================================================================
+// onEvent — 滚动条拖拽（PointerDown/PanMove/PanEnd）+ 内容 Pan 触摸拖拽
+// 单轴简化版（对齐 ScrollView 交互语义：滑块 1:1、轨道跳转、越界夹紧）
+// ============================================================================
+bool LazyList::onEvent(const DispatchEvent &event) {
+    updateInteractionState(event);
+    const bool vert = sp_.direction == ScrollDirection::Vertical;
+
+    // 主轴偏移写回统一入口（clamp + updateWindow + markDirty + notify）
+    auto setMainOffset = [&](float value) {
+        float &cur = vert ? scrollOffset_.y : scrollOffset_.x;
+        const float before = cur;
+        cur = value;
+        updateWindow();    // 窗口 diff + 行布局 + clamp 收口
+        if (cur != before) {
+            markDirty();
+            notifyScroll();
+        }
+    };
+
+    switch (event.type) {
+    case DispatchEvent::Type::PointerDown: {
+        if (!sp_.showScrollbar) return View::onEvent(event);
+        const Point p{event.globalX, event.globalY};
+        updateThumbs();
+        if (hasVBar() && vThumb_.contains(p)) {
+            draggingV_ = true;
+            dragGrabY_ = p.y - vThumb_.y;
+            return true;
+        }
+        if (hasHBar() && hThumb_.contains(p)) {
+            draggingH_ = true;
+            dragGrabX_ = p.x - hThumb_.x;
+            return true;
+        }
+        // 命中轨道空白 → 滑块居中跳到指针处并进入拖拽
+        if (hasVBar() && vTrack().contains(p) && !vThumb_.contains(p)) {
+            Rect tr = vTrack();
+            const float maxScroll = maxScrollMain();
+            const float maxTravel = std::max(0.0f, tr.height - vThumb_.height);
+            const float ratio = maxTravel > 0.0f
+                                    ? std::clamp((p.y - tr.y - vThumb_.height * 0.5f) / maxTravel, 0.0f, 1.0f)
+                                    : 0.0f;
+            setMainOffset(ratio * maxScroll);
+            draggingV_ = true;
+            dragGrabY_ = vThumb_.height * 0.5f;
+            markDirty();
+            return true;
+        }
+        if (hasHBar() && hTrack().contains(p) && !hThumb_.contains(p)) {
+            Rect tr = hTrack();
+            const float maxScroll = maxScrollMain();
+            const float maxTravel = std::max(0.0f, tr.width - hThumb_.width);
+            const float ratio = maxTravel > 0.0f
+                                    ? std::clamp((p.x - tr.x - hThumb_.width * 0.5f) / maxTravel, 0.0f, 1.0f)
+                                    : 0.0f;
+            setMainOffset(ratio * maxScroll);
+            draggingH_ = true;
+            dragGrabX_ = hThumb_.width * 0.5f;
+            markDirty();
+            return true;
+        }
+        return View::onEvent(event);
+    }
+
+    case DispatchEvent::Type::PanBegin: {
+        if (draggingV_ || draggingH_) return true;    // 滚动条拖拽在途不重置
+        if (maxScrollMain() <= 0.5f) return View::onEvent(event);    // 无溢出 → 交外层
+        contentDragging_ = true;
+        dragLastPan_ = {event.panDx, event.panDy};
+        return true;
+    }
+
+    case DispatchEvent::Type::PanMove: {
+        if (draggingV_ || draggingH_) {
+            Rect tr = vert ? vTrack() : hTrack();
+            const float maxScroll = maxScrollMain();
+            if (draggingV_) {
+                const float maxTravel = std::max(0.0f, tr.height - vThumb_.height);
+                if (maxTravel > 0.0f) {
+                    const float ratio = std::clamp((event.globalY - dragGrabY_ - tr.y) / maxTravel, 0.0f, 1.0f);
+                    setMainOffset(ratio * maxScroll);
+                }
+            } else {
+                const float maxTravel = std::max(0.0f, tr.width - hThumb_.width);
+                if (maxTravel > 0.0f) {
+                    const float ratio = std::clamp((event.globalX - dragGrabX_ - tr.x) / maxTravel, 0.0f, 1.0f);
+                    setMainOffset(ratio * maxScroll);
+                }
+            }
+            markDirty();
+            return true;
+        }
+        if (contentDragging_) {
+            const float dx = event.panDx - dragLastPan_.x;    // 本帧指针位移（右/下为正）
+            const float dy = event.panDy - dragLastPan_.y;
+            dragLastPan_ = {event.panDx, event.panDy};
+            // 指针右/下移 → 内容左/上滚（偏移增大）；dragScrollBy 内含 clamp/更新/通报
+            if (vert)
+                dragScrollBy(0.0f, -dy);
+            else
+                dragScrollBy(-dx, 0.0f);
+            return true;
+        }
+        return View::onEvent(event);
+    }
+
+    case DispatchEvent::Type::PointerUp:
+    case DispatchEvent::Type::PointerCancel:
+    case DispatchEvent::Type::PanEnd: {
+        if (draggingV_ || draggingH_) {
+            draggingV_ = draggingH_ = false;
+            markAllDirty();    // 释放帧整片重录（滑块恢复常态色）
+            return true;
+        }
+        if (contentDragging_) {
+            contentDragging_ = false;
+            markDirty();
+            return true;
+        }
+        return View::onEvent(event);
+    }
+
+    default: return View::onEvent(event);
+    }
 }
 
 // ============================================================================
@@ -476,11 +741,15 @@ EventTarget *LazyList::hitTest(Point p) {
 // 祖先链继续，嵌套滚动到边界的最小修复）
 // ============================================================================
 bool LazyList::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
+    if (!isEnabled()) return false;    // disabled 容器不响应滚轮
     const bool vert = sp_.direction == ScrollDirection::Vertical;
     // 单位归一：Line=行格×30（手感基线）/ Pixel=像素直滚 / Page=视口页
     const float raw = vert ? (dy != 0 ? dy : dx) : (dx != 0 ? dx : dy);
-    EdgeInsets pad = lazyListPadding(*this);
-    const float extent = std::max(1.0f, vert ? frame.height - pad.vertical() : frame.width - pad.horizontal());
+    // 滚轮打断进行中的拖拽态
+    contentDragging_ = false;
+    // Page 页步长 = 行滚动区主轴长（扣 padding/滚动条/首尾栏）
+    Rect rows = rowsViewport();
+    const float extent = std::max(1.0f, vert ? rows.height : rows.width);
     float factor = -30.0f;
     if (mode == ScrollDeltaMode::Pixel) factor = -1.0f;
     else if (mode == ScrollDeltaMode::Page) factor = -extent;
@@ -522,10 +791,17 @@ Point LazyList::dragScrollBy(float dx, float dy) {
 // ============================================================================
 // setPropertyTyped — scrollX/scrollY 命令式通路（定位/贴底/动画）
 // ============================================================================
+std::string LazyList::getProperty(const char *name) const {
+    if (strcmp(name, "scrollX") == 0) return std::to_string(scrollOffset_.x);
+    if (strcmp(name, "scrollY") == 0) return std::to_string(scrollOffset_.y);
+    return View::getProperty(name);
+}
+
 bool LazyList::setPropertyTyped(const char *name, const TypedProp &value) {
     if (strcmp(name, "scrollX") == 0 || strcmp(name, "scrollY") == 0) {
         auto v = typedToFloat(value);
         if (!v) return false;
+        contentDragging_ = false;    // 命令式滚动收口进行中的拖拽态
         if (name[6] == 'X') scrollOffset_.x = *v; else scrollOffset_.y = *v;
         updateWindow();
         markDirty();

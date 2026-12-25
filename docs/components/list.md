@@ -40,8 +40,12 @@ docsite: list（四节：垂直堆叠与分割线 / 水平列表 / 固定 header
   区外不随内容滚动；内容可视高 = 容器高 − 首栏 − 尾栏。
 - **自适应高度**：不写 height（且父无界）时高度 = 内容高 + 首尾栏 +
   padding——此时不产生内部滚动。
-- **滚动**：滚轮 / 触摸板由容器自动处理；命令式定位经
+- **滚动**：滚轮 / 触摸板由容器自动处理（disabled 时不响应）；命令式定位经
   `setProp(id, "scrollX" / "scrollY", v)`（超界自动 clamp，传大数即贴底）。
+- **命中裁剪与 pointerEvents**：子项仅在滚动内容裁剪区（扣 padding 与首尾栏）内命中，
+  padding 边带/首尾栏带不穿透子项；遵循 `pointerEvents` 三态（`none` 整体放行、
+  `box-none` 仅子项命中、`auto` 空白命中自身）。
+- **通用尺寸**：支持 `widthPct` / `heightPct`、min/max 宽高；padding/margin 百分比按父内容宽解析。
 - demo：test/ui/list.js（example.exe list）。
 
 ## 关联

@@ -2501,6 +2501,403 @@ static void test_layout_165_capabilities() {
     }
 }
 
+// ============================================================================
+// 行为锁: 155a/155b 布局尺寸口径 / 重排标记 / 滚动命中与 LazyList 交互
+// ① View 自身 requestLayout 尺寸不变仍执行 onLayout（Flex 运行期属性重排）
+// ② ScrollView/List/LazyList/Tabs/Table/Dropdown/DateTimePicker widthPct/heightPct
+//    与 min/max、Tabs padding border-box
+// ③ ListLayout hitTest pointerEvents/clip；disabled 滚动容器不响应滚轮
+// ④ LazyList 水平 header/footer/contentSize 轴 + Pan 拖拽 + 滚动条
+// ============================================================================
+static void test_layout_155a_b_fixes() {
+    auto near = [](float a, float b) { return std::abs(a - b) < 0.02f; };
+    auto run = [](View &v, float w, float h) {
+        Constraints c = Constraints::loose(Size{w, h});
+        View::setMeasurePhase(false);
+        Size s = v.measure(c);
+        View::setMeasurePhase(true);
+        v.measure(c);
+        v.layout(Rect{0, 0, s.width, s.height});
+        View::setMeasurePhase(false);
+        return s;
+    };
+
+    // ① View::layout 自身 requestLayout（尺寸不变）不得丢弃 onLayout
+    {
+        struct LayoutCounter : View {
+            int layouts = 0;
+            void onLayout() override { ++layouts; }
+        };
+        LayoutCounter v;
+        v.props.width = 100;
+        v.props.height = 50;
+        run(v, 200, 200);
+        CHECK(v.layouts == 1);
+        v.requestLayout();    // needsMeasure_=true；bounds 不变
+        run(v, 200, 200);
+        CHECK(v.layouts == 2);    // 修复前：moved/childChanged 均 false → 跳过且清标记
+        run(v, 200, 200);
+        CHECK(v.layouts == 2);    // 干净稳态不重复布局
+
+        // Flex 固定尺寸运行期改 justifyContent：尺寸不变但子项必须重排
+        FlexLayout fl;
+        fl.props.width = 200;
+        fl.props.height = 100;
+        auto child = std::make_unique<View>();
+        child->props.width = 40;
+        child->props.height = 20;
+        View *cp = child.get();
+        fl.addChild(std::move(child));
+        run(fl, 200, 100);
+        CHECK(near(cp->frame.x, 0));
+        CHECK(fl.setProperty("justifyContent", "center"));
+        run(fl, 200, 100);
+        CHECK(near(cp->frame.x, 80));    // 自身 requestLayout 触发 onLayout 才生效
+    }
+
+    // ② 尺寸属性：逻辑宽/高百分比 + min/max + padding border-box
+    {
+        ViewProps vp;
+        vp.widthPct = 0.5f;
+        vp.heightPct = 0.25f;
+        vp.maxWidth = 150.0f;
+        ScrollView sv{vp, ScrollViewProps{}};
+        Size s = run(sv, 400, 200);
+        CHECK(near(s.width, 150) && near(s.height, 50));
+
+        vp = ViewProps{};
+        vp.widthPct = 0.5f;
+        vp.heightPct = 0.25f;
+        vp.padding = EdgeInsets{10};
+        ListLayout list{vp, ContainerProps{}};
+        auto lc = std::make_unique<View>();
+        lc->props.height = 20;
+        View *lcp = lc.get();
+        list.addChild(std::move(lc));
+        s = run(list, 400, 200);
+        CHECK(near(s.width, 200) && near(s.height, 50));
+        CHECK(near(lcp->frame.x, 10) && near(lcp->frame.width, 180));    // border-box 内容区扣 padding
+
+        vp = ViewProps{};
+        vp.widthPct = 0.5f;
+        vp.heightPct = 0.25f;
+        ScrollViewProps sp;
+        sp.showScrollbar = false;
+        LazyListProps lp;
+        lp.itemHeight = 20;
+        LazyList lazy{vp, sp, lp};
+        auto lsrc = std::make_unique<StubListSource>();
+        lsrc->items = 3;
+        lazy.setDataSource(std::move(lsrc));
+        s = run(lazy, 400, 200);
+        CHECK(near(s.width, 200) && near(s.height, 50));
+
+        // Tabs：显式宽高 / 百分比宽高 + padding border-box（内容面板内缩）
+        TabsProps tp;
+        tp.items = {"A", "B"};
+        tp.selectedIndex = 0;
+        vp = ViewProps{};
+        vp.widthPct = 0.5f;
+        vp.heightPct = 0.5f;
+        vp.padding = EdgeInsets{10};
+        Tabs tabs{vp, tp};
+        auto tabChild = std::make_unique<View>();
+        tabChild->props.background = Color{1, 2, 3, 255};
+        View *tcp = tabChild.get();
+        tabs.addChild(std::move(tabChild));
+        s = run(tabs, 400, 200);
+        CHECK(near(s.width, 200) && near(s.height, 100));
+        CHECK(near(tcp->frame.x, 10) && near(tcp->frame.width, 180));
+        // 内容区高度 = 总高 100 - 上下 padding 20 - 标签条高（由 child y 反推）
+        const float tabBarH = tcp->frame.y - 10.0f;
+        CHECK(tabBarH > 0.0f && near(tcp->frame.height + tabBarH, 80));
+    }
+
+    // ② Table / Dropdown / DateTimePicker 百分比尺寸与 min/max
+    {
+        struct FixedSrc155 : TableDataSource {
+            int rowCount() const override { return 20; }
+            std::string cellText(int row, const std::string &) const override { return "r" + std::to_string(row); }
+        };
+        struct TableProbe155 : Table {
+            using Table::Table;
+            using Table::onMeasure;
+        };
+        ViewProps vp;
+        vp.widthPct = 0.5f;
+        vp.heightPct = 0.5f;
+        vp.maxWidth = 150.0f;
+        TableProps tp;
+        tp.columns = {{"c", "c", 100, 0, "left"}};
+        TableProbe155 table(vp, tp);
+        table.setData(std::make_unique<FixedSrc155>());
+        Size ts = table.onMeasure(Constraints::loose(Size{400, 200}));
+        CHECK(near(ts.width, 150) && near(ts.height, 100));
+
+        ViewProps dp;
+        dp.widthPct = 0.5f;
+        dp.heightPct = 0.25f;
+        Dropdown dd(dp, DropdownProps{});
+        Size ds = dd.measure(Constraints::loose(Size{400, 200}));
+        CHECK(near(ds.width, 200) && near(ds.height, 50));
+
+        DateTimePicker dt(dp, DateTimePickerProps{});
+        Size dts = dt.measure(Constraints::loose(Size{400, 200}));
+        CHECK(near(dts.width, 200) && near(dts.height, 50));
+    }
+
+    // ③ ListLayout hitTest：pointerEvents + 滚动裁剪区（padding 边带不穿透子项）
+    {
+        ListLayout list{ViewProps{}, ContainerProps{}};
+        list.props.width = 100;
+        list.props.height = 100;
+        list.props.padding = EdgeInsets{10};
+        auto child = std::make_unique<View>();
+        child->props.height = 200;
+        View *cp = child.get();
+        list.addChild(std::move(child));
+        list.layout(Rect{0, 0, 100, 100});
+        CHECK(near(cp->frame.x, 10));
+
+        CHECK(list.hitTest(Point{20, 20}) == cp);        // 内容区正常命中
+        CHECK(list.hitTest(Point{5, 5}) == &list);       // padding 边带不穿透子项 → 自身
+        CHECK(list.hitTest(Point{50, 95}) == &list);     // 越出内容裁剪区（子高 200 被裁）
+        list.props.pointerEvents = PointerEvents::None;
+        CHECK(list.hitTest(Point{20, 20}) == nullptr);    // none 整树放行
+        list.props.pointerEvents = PointerEvents::BoxNone;
+        CHECK(list.hitTest(Point{20, 20}) == cp);         // box-none 子项仍命中
+        CHECK(list.hitTest(Point{5, 5}) == nullptr);      // box-none 空白/边带放行
+        list.props.pointerEvents = PointerEvents::Auto;
+    }
+
+    // ③ disabled 滚动容器不响应滚轮（EventDispatcher 阶段②跳过禁用节点）
+    {
+        EventDispatcher dispatcher;
+        ScrollView sv{ViewProps{}, ScrollViewProps{}};
+        sv.props.width = 100;
+        sv.props.height = 100;
+        sv.props.disabled = true;
+        auto c = std::make_unique<View>();
+        c->props.height = 500;
+        sv.addChild(std::move(c));
+        sv.layout(Rect{0, 0, 100, 100});
+        DispatchEvent ev;
+        ev.type = DispatchEvent::Type::Scroll;
+        ev.globalX = 50;
+        ev.globalY = 50;
+        ev.scrollY = -1;
+        dispatcher.dispatch(&sv, ev);
+        CHECK(near(std::stof(sv.getProperty("scrollY")), 0.0f));
+        sv.props.disabled = false;
+        dispatcher.dispatch(&sv, ev);
+        CHECK(std::stof(sv.getProperty("scrollY")) > 0.0f);
+
+        ListLayout list{ViewProps{}, ContainerProps{}};
+        list.props.width = 100;
+        list.props.height = 100;
+        list.props.disabled = true;
+        auto lc = std::make_unique<View>();
+        lc->props.height = 500;
+        list.addChild(std::move(lc));
+        list.layout(Rect{0, 0, 100, 100});
+        dispatcher.dispatch(&list, ev);
+        CHECK(near(std::stof(list.getProperty("scrollY")), 0.0f));
+    }
+
+    // ④ LazyList 水平轴：header/footer 占左右栏、行沿 x 排布、contentSize 主轴正确
+    {
+        struct LazyProbe : LazyList {
+            using LazyList::LazyList;
+            using LazyList::onEvent;
+        };
+        struct HSource : LazyListSource {
+            int items = 5;
+            int itemCount() const override { return items; }
+            std::unique_ptr<View> buildItem(int) const override {
+                auto v = std::make_unique<View>();
+                v->props.width = 50;
+                v->props.height = 40;
+                return v;
+            }
+            void discardItem(int, View *) const override {}
+        };
+        ViewProps vp;
+        vp.width = 300;
+        vp.height = 100;
+        ScrollViewProps sp;
+        sp.direction = ScrollDirection::Horizontal;
+        sp.showScrollbar = false;
+        LazyListProps lp;
+        lp.itemWidth = 50;
+        lp.dividerHeight = 0;
+        LazyProbe list{vp, sp, lp};
+        auto h = std::make_unique<View>();
+        h->props.width = 40;
+        h->props.height = 30;
+        View *hp = h.get();
+        list.setHeader(std::move(h));
+        auto f = std::make_unique<View>();
+        f->props.width = 30;
+        f->props.height = 30;
+        View *fp = f.get();
+        list.setFooter(std::move(f));
+        auto src = std::make_unique<HSource>();
+        list.setDataSource(std::move(src));
+        int scrollEvents = 0;
+        ScrollArgs lastScroll{};
+        list.handlers.onScroll = [&](const ScrollArgs &a) {
+            ++scrollEvents;
+            lastScroll = a;
+        };
+        Size ls = run(list, 300, 100);
+        CHECK(near(ls.width, 300) && near(ls.height, 100));
+        CHECK(near(hp->frame.x, 0) && near(hp->frame.width, 40) && near(hp->frame.height, 100));
+        CHECK(near(fp->frame.x, 270) && near(fp->frame.width, 30) && near(fp->frame.height, 100));
+        CHECK(!list.children.empty());
+        const Rect row0 = list.children.front()->frame;
+        CHECK(near(row0.x, 40) && near(row0.width, 50) && near(row0.height, 100));
+
+        // 横向滚轮滚到底：contentWidth = 40 + 5*50 + 30 = 320，viewport 300 → maxX 20
+        list.applyScroll(-1.0f, 0.0f, ScrollDeltaMode::Line);
+        CHECK(scrollEvents >= 1);
+        CHECK(near(lastScroll.contentWidth, 320) && near(lastScroll.contentHeight, 100));
+        CHECK(near(lastScroll.viewportWidth, 300) && near(lastScroll.viewportHeight, 100));
+        CHECK(near(std::stof(list.getProperty("scrollX")), 20.0f));
+
+        // Pan 触摸拖拽：无滚动条时横向拖动内容 → scrollX 跟随
+        list.setProperty("scrollX", "0");
+        DispatchEvent pb;
+        pb.type = DispatchEvent::Type::PanBegin;
+        pb.panDx = 0;
+        pb.panDy = 0;
+        pb.timestamp = 100;
+        CHECK(list.onEvent(pb));
+        DispatchEvent pm;
+        pm.type = DispatchEvent::Type::PanMove;
+        pm.panDx = -30.0f;    // 指针左移 → 内容左滚（偏移增大）
+        pm.panDy = 0;
+        pm.timestamp = 116;
+        CHECK(list.onEvent(pm));
+        CHECK(near(std::stof(list.getProperty("scrollX")), 20.0f));    // 仅 20 可滚
+        DispatchEvent pe;
+        pe.type = DispatchEvent::Type::PanEnd;
+        pe.panDx = -30.0f;
+        pe.panDy = 0;
+        pe.timestamp = 132;
+        CHECK(list.onEvent(pe));
+    }
+
+    // ④ LazyList 垂直 Pan 拖拽：跨出窗行销毁 pressTarget 后持续拖动不坠毁
+    {
+        struct VSource2 : LazyListSource {
+            int items = 100;
+            int itemCount() const override { return items; }
+            std::unique_ptr<View> buildItem(int) const override {
+                auto v = std::make_unique<View>();
+                v->props.height = 20;
+                return v;
+            }
+            void discardItem(int, View *) const override {}
+        };
+        ViewProps vp;
+        vp.width = 200;
+        vp.height = 100;
+        ScrollViewProps sp;
+        sp.showScrollbar = false;
+        LazyListProps lp;
+        lp.itemHeight = 20;
+        lp.dividerHeight = 0;
+        LazyList list{vp, sp, lp};
+        list.setDataSource(std::make_unique<VSource2>());
+        run(list, 200, 100);
+        EventRouter router;
+        router.setRootTarget(&list);
+        router.setCursorHook([](CursorShape) {});
+        RawEvent raw;
+        raw.device = RawEvent::Device::Mouse;
+        raw.button = 1;
+        raw.action = RawEvent::Action::Move;
+        raw.x = 50;
+        raw.y = 80;
+        router.feedRawEvent(raw);    // 悬停目标 = 即将被拖出窗销毁的行内子项
+        raw.action = RawEvent::Action::Down;
+        router.feedRawEvent(raw);
+        for (float y : {70.0f, 50.0f, 20.0f, -20.0f, -30.0f}) {    // 拖出旧行后再 Move（updateCursor）
+            raw.action = RawEvent::Action::Move;
+            raw.y = y;
+            router.feedRawEvent(raw);
+        }
+        raw.action = RawEvent::Action::Up;
+        raw.y = -30.0f;
+        router.feedRawEvent(raw);
+        CHECK(std::stof(list.getProperty("scrollY")) > 50.0f);
+    }
+
+    // ④ LazyList 垂直滚动条：绘制/轨道点击/滑块拖动（单轴比例滚动）
+    {
+        struct LazyProbe : LazyList {
+            using LazyList::LazyList;
+            using LazyList::onEvent;
+            using LazyList::hitTest;
+        };
+        struct VSource : LazyListSource {
+            int items = 20;
+            int itemCount() const override { return items; }
+            std::unique_ptr<View> buildItem(int) const override {
+                auto v = std::make_unique<View>();
+                v->props.height = 20;
+                return v;
+            }
+            void discardItem(int, View *) const override {}
+        };
+        ViewProps vp;
+        vp.width = 200;
+        vp.height = 100;
+        ScrollViewProps sp;
+        sp.showScrollbar = true;
+        sp.scrollbarThickness = 8;
+        LazyListProps lp;
+        lp.itemHeight = 20;
+        lp.dividerHeight = 0;
+        LazyProbe list{vp, sp, lp};
+        list.setDataSource(std::make_unique<VSource>());
+        run(list, 200, 100);
+        CHECK(!list.children.empty());
+        CHECK(near(list.children.front()->frame.width, 192));    // 视口右侧预留滚动条条带
+
+        // 点击轨道下部：滑块跳到指针处并进入拖拽（总内容 400，视口 100 → maxScroll 300）
+        DispatchEvent down;
+        down.type = DispatchEvent::Type::PointerDown;
+        down.globalX = 196;
+        down.globalY = 75;
+        CHECK(list.onEvent(down));
+        CHECK(near(std::stof(list.getProperty("scrollY")), 250.0f));
+        DispatchEvent drag;
+        drag.type = DispatchEvent::Type::PanMove;
+        drag.globalX = 196;
+        drag.globalY = 12.5f;    // 拖到轨道顶端
+        drag.timestamp = 32;
+        CHECK(list.onEvent(drag));
+        CHECK(near(std::stof(list.getProperty("scrollY")), 0.0f));
+        DispatchEvent up;
+        up.type = DispatchEvent::Type::PointerUp;
+        up.globalX = 196;
+        up.globalY = 12.5f;
+        CHECK(list.onEvent(up));
+
+        // disabled LazyList 不响应外部滚轮
+        EventDispatcher dispatcher;
+        DispatchEvent wheel;
+        wheel.type = DispatchEvent::Type::Scroll;
+        wheel.globalX = 50;
+        wheel.globalY = 50;
+        wheel.scrollY = -1;
+        list.props.disabled = true;
+        dispatcher.dispatch(&list, wheel);
+        CHECK(near(std::stof(list.getProperty("scrollY")), 0.0f));
+    }
+}
+
 // ── 行为锁: Grid 测量子级 + 显式高度优先（C4 修复回归防线）──
 // 自适应（无界父）测高 = 行高包络（原实现直接取 INF → 滚动范围无限）；
 // 显式 px 高度绝不被内容高顶掉（10-02 退回项的"改写 h"不复活）。
@@ -8517,6 +8914,7 @@ int main() {
     test_c1_out_of_flow_measure_mirror();
     test_unified_out_of_flow_model();
     test_layout_165_capabilities();
+    test_layout_155a_b_fixes();
     test_c4_grid_measure_children();
     test_grid_layout_full();    // Grid auto-flow/dense/span 占位/夹紧/对齐/自动行高
     test_4b_list_hittest_and_boundary();

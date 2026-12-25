@@ -105,9 +105,9 @@ static Size scrollContentExtent(const std::vector<std::unique_ptr<View>> &childr
 // onMeasure — 视口尺寸固定；内容尺寸按子项预测 frame 计算（onLayout 再按实际 frame 刷新）
 // ============================================================================
 Size ScrollView::onMeasure(Constraints constraints) {
-    // ① 视口尺寸：props 指定或填满父容器（固定，不随内容自适应）
-    float selfW = props.width.value_or(constraints.maxWidth);
-    float selfH = props.height.value_or(constraints.maxHeight);
+    // ① 视口尺寸：显式 px / widthPct-heightPct（基准父 content）/ 缺省填满父约束，
+    // min/max 宽高统一钳制（resolveEffectiveSize 含 border-box 尺寸解析）
+    auto [selfW, selfH] = View::resolveEffectiveSize(props, constraints);
     // padding 百分比基准 = 父内容宽
     float padBasis = constraints.maxWidth < Constraints::INF ? constraints.maxWidth : props.width.value_or(0.0f);
     EdgeInsets pad = props.padding.resolved(padBasis);
@@ -131,9 +131,8 @@ Size ScrollView::onMeasure(Constraints constraints) {
     }
     contentSize_ = {maxW, maxH};
 
-    // ④ 自身尺寸固定（填满约束或 props 显式尺寸；min/max 钳制）
-    Size limited = applySizeLimits(props, {selfW, selfH});
-    return constraints.constrain(limited);
+    // ④ 自身尺寸固定（显式/百分比/填满约束已含 min/max；末尾服从父约束）
+    return constraints.constrain({selfW, selfH});
 }
 
 // ============================================================================
@@ -464,6 +463,7 @@ bool ScrollView::onEvent(const DispatchEvent &event) {
 // 事件链交祖先继续（嵌套滚动到边界的最小修复）
 // ============================================================================
 bool ScrollView::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
+    if (!isEnabled()) return false;    // disabled 容器不响应滚轮
     physX_.stop();          // 滚轮打断动画
     physY_.stop();
     contentDragging_ = false;    // 亦终止拖拽态（滚轮期间指针拖拽已被系统打断）

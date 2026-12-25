@@ -941,7 +941,10 @@ bool EventDispatcher::dispatch(EventTarget *root, const DispatchEvent &event) {
             if (fireOnTarget(v, event)) return true;
         }
 
+        // disabled 滚动容器不响应滚轮（且与 fireOnTarget 的 enabled 口径一致）：
+        // 跳过禁用节点，继续沿祖先链寻找仍可滚的容器
         for (EventTarget *v = target; v; v = v->parent()) {
+            if (!v->isEnabled()) continue;
             if (!v->scrollable()) continue;
             if (v->applyScroll(event.scrollX, event.scrollY, event.deltaMode)) break;    // 完整消费 → 停链
         }
@@ -1172,8 +1175,13 @@ void EventRouter::feedWindowResize(int width, int height) {
 // ============================================================================
 void EventRouter::updateCursor() {
     if (!cursorHook_) return;
+    // 拖拽中不更新 hoverTarget_，LazyList 等虚拟化容器出窗销毁旧行后，
+    // 缓存的 hover 目标会悬空：先剪除死指针，上溯父链时再逐级活性校验
+    //（否则 cursorShape() 虚调用访问已析构对象 → 鼠标拖动时崩溃）。
+    gestureRecognizer_.pruneDeadHoverTarget();
     CursorShape shape = CursorShape::Default;
     for (EventTarget *t = gestureRecognizer_.hoverTarget(); t; t = t->parent()) {
+        if (!TargetLiveness::instance().isAlive(t)) break;
         CursorShape c = t->cursorShape();
         if (c != CursorShape::Default) {
             shape = c;

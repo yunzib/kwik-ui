@@ -340,9 +340,12 @@ void Video::applyVideoProps(VideoProps p) {
 }
 
 Size Video::onMeasure(Constraints c) {
+    // 默认 480×270；显式 px / widthPct-heightPct（基准父 content）/ min-max 钳制
     float w = props.width.value_or(480.0f);
     float h = props.height.value_or(270.0f);
-    return c.constrain({w, h});
+    if (props.widthPct.has_value() && c.maxWidth < Constraints::INF) w = c.maxWidth * *props.widthPct;
+    if (props.heightPct.has_value() && c.maxHeight < Constraints::INF) h = c.maxHeight * *props.heightPct;
+    return c.constrain(applySizeLimits(props, {w, h}));
 }
 
 void Video::onDraw(Graphics &g) {

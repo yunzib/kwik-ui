@@ -39,7 +39,8 @@ export const meta = {
         ] },
         { title: { zh: '装饰', en: 'Decoration' }, rows: [
             ['dividerHeight / dividerColor', 'number / #rrggbb', '0 / 透明', { zh: '行分割线', en: 'Row divider' }],
-            ['header / footer', 'View', '-', { zh: '滚动区外固定头 / 尾', en: 'Fixed header / footer' }],
+            ['header / footer', 'View', '-', { zh: '滚动区外固定首/尾栏（垂直上下 / 水平左右）', en: 'Fixed header / footer (top/bottom or left/right)' }],
+            ['showScrollbar / scrollbarThickness / scrollbarColor / scrollbarTrackColor', 'boolean / number / #rrggbb', 'true / 8 / 灰 / 透明', { zh: '主轴比例滚动条（拖拽 / 点轨道跳转）', en: 'Main-axis proportional scrollbar (drag / track click)' }],
         ] },
     ],
 };
@@ -69,9 +70,9 @@ const L = {
              en: 'header / footer take one element each, fixed outside the scroll region (same as '
              + 'List); visible content height = container − header − footer' },
     hint4: { zh: 'direction:"horizontal" + itemWidth 固定行宽，横向虚拟化滚动；'
-            + '已知取舍：v1 无滚动条（滚轮 / 触控板滚动可用）。',
-             en: 'direction:"horizontal" with itemWidth virtualizes sideways; known trade-off: '
-             + 'v1 has no scrollbar (wheel / trackpad scrolling works)' },
+            + '滚动：滚轮 / 触摸 Pan 拖拽 / 比例滚动条；header/footer 沿主轴固定在左右（或上下）。',
+             en: 'direction:"horizontal" with itemWidth virtualizes sideways; scrolling: wheel / '
+             + 'touch Pan drag / proportional scrollbar; header/footer stay fixed along the main axis' },
 };
 
 const C1 = `import { Flex, Text, LazyList } from 'kwikui';

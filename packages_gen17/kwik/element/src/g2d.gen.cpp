@@ -31,10 +31,14 @@
 // onMeasure — 默认尺寸 300×150（同 Web Canvas 默认值）
 // ============================================================================
 Size G2D::onMeasure(Constraints constraints) {
+    // 默认 300×150；显式 px / widthPct-heightPct（基准父 content）/ min-max 钳制
     float w = props.width.value_or(300.0f);
     float h = props.height.value_or(150.0f);
-    auto result = constraints.constrain({w, h});
-    return result;
+    if (props.widthPct.has_value() && constraints.maxWidth < Constraints::INF)
+        w = constraints.maxWidth * *props.widthPct;
+    if (props.heightPct.has_value() && constraints.maxHeight < Constraints::INF)
+        h = constraints.maxHeight * *props.heightPct;
+    return constraints.constrain(applySizeLimits(props, {w, h}));
 }
 
 // ============================================================================

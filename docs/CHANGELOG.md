@@ -1,5 +1,22 @@
 # 更新日志
 
+# 0.6.38 — 2026-12-25
+
+### 新增（LazyList 滚动交互）
+- **触摸 Pan 拖拽与比例滚动条**：LazyList 支持内容 Pan 拖拽（与滚轮共享窗口 diff / 边界夹紧 / onScroll 通报）、主轴比例滚动条（`showScrollbar` / `scrollbarThickness` / `scrollbarColor` / `scrollbarTrackColor`，滑块 1:1 拖拽、点轨道跳转、拖拽压暗反馈）与 `scrollX` / `scrollY` 的 `getProperty` 回显。
+- **LazyList 轴口径统一**：垂直模式行宽取视口交叉轴宽、header/footer 占上下；水平模式行高取视口交叉轴高、header/footer 占左右，行沿主轴排列，`contentSize` 主轴 = header/footer 主轴尺寸 + 行总长；视口统一扣 padding 与滚动条条带。
+
+### 修复
+- **View 自身 requestLayout 尺寸不变时丢失重排**：`View::layout` 将 `needsMeasure_/subtreeMeasure_` 纳入 `onLayout` 触发条件，固定尺寸容器的运行期属性修改（如 Flex justifyContent）不再被子项位置旧值吞掉。
+- **ScrollView / List / LazyList 忽略 widthPct-heightPct**：视口尺寸改走 `resolveEffectiveSize` 统一解析显式 px、百分比与 min/max 宽高，border-box 口径与只读尺寸一致。
+- **Tabs 忽略显式尺寸与 padding**：补齐 width/height、widthPct/heightPct、min/max 与 padding 百分比解析，标签条/内容区按 border-box 内缩，标签命中与绘制同源。
+- **Table / Dropdown / DateTimePicker 忽略百分比尺寸**：测量支持 widthPct/heightPct 与 min/max 钳制，显式高度继续不叠加 padding、自动高度保持内容 + padding。
+- **扩展组件忽略百分比尺寸**：Chart / Trend / Gauge / G3D / Video / G2D 补齐 widthPct/heightPct 与 min/max 尺寸钳制。
+- **ListLayout 命中忽略 pointerEvents 与裁剪**：hitTest 遵循 `none` / `box-none` / `auto` 三态，仅滚动内容裁剪区（扣 padding 与首尾栏）内命中子项，首尾栏与 padding 边带不穿透。
+- **disabled 滚动容器仍响应滚轮**：事件阶段②滚动链与拖拽交递跳过禁用节点，ScrollView / List / LazyList / Table 的 applyScroll 对 disabled 直接拒绝，并继续上探外层可滚祖先。
+- **LazyList 行槽位与水平模式 header/footer/contentSize 轴向错误**：垂直/水平行交叉轴尺寸改取视口对应轴，水平模式 header/footer 占左右并按主轴重写测量、布局、裁剪、命中与 onScroll 视口尺寸。
+- **LazyList 拖动时悬停目标悬空崩溃**：`EventRouter::updateCursor` 解析悬停指针形状前先剪除已销毁 hover 目标并逐级校验 `TargetLiveness`，虚拟行出窗销毁旧行后鼠标继续移动不再对悬空指针调用 `cursorShape()`。
+
 # 0.6.37 — 2026-12-25
 
 ### 新增（布局能力补齐）

@@ -36,9 +36,10 @@ Size ListLayout::onMeasure(Constraints constraints) {
     float padH = pad.horizontal();
     float padV = pad.vertical();
 
-    // ① 确定列表自身尺寸（不额外加 padding）
-    float selfW = props.width.has_value() ? *props.width : constraints.maxWidth;
-    float selfH = props.height.has_value() ? *props.height : constraints.maxHeight;
+    // ① 确定列表自身尺寸（border-box）：显式 px / widthPct-heightPct / 缺省填满约束；
+    // resolveEffectiveSize 统一处理百分比基准与 min/max 钳制
+    const bool hasExplicitH = props.height.has_value() || props.heightPct.has_value();
+    auto [selfW, selfH] = View::resolveEffectiveSize(props, constraints);
 
     // ② 内容区可用尺寸
     float contentAvailW = selfW - padH;
@@ -94,12 +95,11 @@ Size ListLayout::onMeasure(Constraints constraints) {
     else
         contentSize = Size{std::max(childSumW, absExtentW), contentAvailH};
 
-    // ⑥ 最终尺寸
+    // ⑥ 最终尺寸：宽度显式/百分比/填满父约束；无显式高度时内容自适应 + padding + 首尾栏
     float hdrFtrH = headerHeight() + footerHeight();
-    float resultW = props.width.has_value() ? *props.width : constraints.maxWidth;    // 默认填满父容器
-    float resultH = props.height.has_value() ?
-                        *props.height :
-                        std::min((vert ? childSumH : childMaxH) + padV + hdrFtrH, constraints.maxHeight);
+    float resultW = selfW;
+    float resultH = hasExplicitH ? selfH
+                                 : std::min((vert ? childSumH : childMaxH) + padV + hdrFtrH, constraints.maxHeight);
     Size limited = applySizeLimits(props, {resultW, resultH});
     return constraints.constrain(limited);
 }
@@ -316,6 +316,7 @@ bool ListLayout::onEvent(const DispatchEvent &event) {
 // 矩阵下重编（rebuild 分支无 translate）→ 幽灵帧。
 // ============================================================================
 bool ListLayout::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
+    if (!isEnabled()) return false;    // disabled 容器不响应滚轮
     EdgeInsets pad = listResolvedPadding(*this);
     // 单位归一：Line=行格×30（既有手感）/ Pixel=像素直滚 / Page=列表视口页
     if (container_.scrollDir == ScrollDirection::Vertical) {
@@ -373,38 +374,60 @@ Point ListLayout::dragScrollBy(float dx, float dy) {
 
 // ============================================================================
 // ListLayout::hitTest — 子 frame 为内容坐标（onDraw 平移 -scrollOffset），
-// 命中点先转回内容系。原实现缺失：滚动后点击偏移一个 scrollOffset
+// 命中点先转回内容系；并遵循 pointerEvents（none/box-none）与滚动裁剪区：
+// 仅内容裁剪区内的点可命中滚动子项，padding 边带与首尾栏带不穿透到子项。
 // ============================================================================
 EventTarget *ListLayout::hitTest(Point p) {
     if (!props.visible || !frame.contains(p)) return nullptr;
+    if (hitTestNone()) return nullptr;    // pointerEvents:none → 整体放行
 
-    // header/footer 固定在屏幕坐标系，优先命中
+    EdgeInsets pad = listResolvedPadding(*this);
+    const float contentX = frame.x + pad.left;
+    const float contentY = frame.y + pad.top;
+    const float availW = std::max(0.0f, frame.width - pad.horizontal());
+    const float availH = std::max(0.0f, frame.height - pad.vertical());
+    const float hdrH = headerHeight();
+    const float ftrH = footerHeight();
+
+    // header/footer 固定在屏幕坐标系，优先命中；各自绘制裁剪在首尾栏带内
     if (header) {
-        if (auto *h = header->hitTest(p)) return h;
+        Rect hdrRect{contentX, contentY, availW, hdrH};
+        if (hdrRect.contains(p)) {
+            if (auto *h = header->hitTest(p)) return h;
+        }
     }
     if (footer) {
-        if (auto *f = footer->hitTest(p)) return f;
-    }
-    const Point content = {p.x + scrollOffset.x, p.y + scrollOffset.y};
-    // 同级按 z 稳定降序命中（高 z 在上层优先）；无 z 差异逆序 = 后声明者优先
-    bool needSort = false;
-    for (auto &c : children) {
-        if (c->props.z != 0) { needSort = true; break; }
-    }
-    if (needSort) {
-        std::vector<View *> sorted;
-        sorted.reserve(children.size());
-        for (auto &c : children) sorted.push_back(c.get());
-        std::stable_sort(sorted.begin(), sorted.end(), [](View *a, View *b) { return a->props.z > b->props.z; });
-        for (auto *c : sorted) {
-            if (auto *h = c->hitTest(content)) return h;
-        }
-    } else {
-        for (auto it = children.rbegin(); it != children.rend(); ++it) {    // 逆序：后添加者在上层
-            if (auto *h = (*it)->hitTest(content)) return h;
+        Rect ftrRect{contentX, frame.y + frame.height - pad.bottom - ftrH, availW, ftrH};
+        if (ftrRect.contains(p)) {
+            if (auto *f = footer->hitTest(p)) return f;
         }
     }
-    return this;
+
+    // 滚动内容区裁剪：与 onDraw 的 clipRect 同域（扣 padding + header/footer）
+    const Rect clipRect{contentX, contentY + hdrH, availW, std::max(0.0f, availH - hdrH - ftrH)};
+    if (clipRect.contains(p)) {
+        const Point content = {p.x + scrollOffset.x, p.y + scrollOffset.y};
+        // 同级按 z 稳定降序命中（高 z 在上层优先）；无 z 差异逆序 = 后声明者优先
+        bool needSort = false;
+        for (auto &c : children) {
+            if (c->props.z != 0) { needSort = true; break; }
+        }
+        if (needSort) {
+            std::vector<View *> sorted;
+            sorted.reserve(children.size());
+            for (auto &c : children) sorted.push_back(c.get());
+            std::stable_sort(sorted.begin(), sorted.end(), [](View *a, View *b) { return a->props.z > b->props.z; });
+            for (auto *c : sorted) {
+                if (auto *h = c->hitTest(content)) return h;
+            }
+        } else {
+            for (auto it = children.rbegin(); it != children.rend(); ++it) {    // 逆序：后添加者在上层
+                if (auto *h = (*it)->hitTest(content)) return h;
+            }
+        }
+    }
+    // 空白/边带：box-none 放行，auto 命中原容器
+    return hitTestSelfAllowed() ? this : nullptr;
 }
 
 // ============================================================================

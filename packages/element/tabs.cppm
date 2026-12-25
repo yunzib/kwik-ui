@@ -86,9 +86,13 @@ private:
 
     /**
      * @brief 重新排版所有标签文字，计算各 tab 宽度
+     * @param availContentW 内容区可用宽度（frame 扣 padding 后的内容宽；<=0/无界回退 200）
      * tabSpacing == 0 时等宽平分可用宽度，> 0 时自然宽度 + 间距。
      */
-    void layoutTabs(Constraints constraints);
+    void layoutTabs(float availContentW);
+
+    /// @brief 解析通用 padding（百分比基准 = 父内容宽；布局相缓存约束无界时回退自身 frame 宽）
+    EdgeInsets resolvedPadding() const;
 
     /**
      * @brief 计算第 index 个 tab 的 x 起始位置 (相对 frame.x)

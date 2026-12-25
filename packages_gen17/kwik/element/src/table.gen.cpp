@@ -119,13 +119,17 @@ int Table::lastVisibleRow() const {
 // onMeasure — 视口语义：显式高度优先；否则 min(内容固有高, 约束高)
 // ============================================================================
 Size Table::onMeasure(Constraints constraints) {
-    float w = props.width.value_or(constraints.maxWidth);
-    // 内容固有高 = 表头 + 全部行 + padding（边框纯视觉不占布局）
+    // 显式 px / widthPct-heightPct（基准父 content）/ 缺省填满宽 + 内容视口高；
+    // 尺寸口径 border-box，min/max 宽高统一钳制
+    const bool hasExplicitH = props.height.has_value() || props.heightPct.has_value();
+    auto [w, resolvedH] = View::resolveEffectiveSize(props, constraints);
+    // 内容固有高 = 表头 + 全部行 + padding（边框纯视觉不占布局；显式高不叠加）
     float intrinsic = (tp_.showHeader ? tp_.headerHeight : 0) + rowCount() * tp_.rowHeight;
     intrinsic += props.padding.vertical();
     // 小数据 shrink-wrap 保持旧观感；超一屏转视口（主体虚拟化滚动）
-    float h = props.height.value_or(std::min(intrinsic, constraints.maxHeight));
-    return constraints.constrain({w, h});
+    float h = hasExplicitH ? resolvedH : std::min(intrinsic, constraints.maxHeight);
+    Size limited = applySizeLimits(props, {w, h});
+    return constraints.constrain(limited);
 }
 
 // ============================================================================
@@ -573,6 +577,7 @@ void Table::endDragScrolling() {
 // 事件链交祖先继续（嵌套滚动到边界的传递语义，对齐 ScrollView 口径）
 // ============================================================================
 bool Table::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
+    if (!isEnabled()) return false;    // disabled 容器不响应滚轮
     physY_.stop();      // 滚轮打断动画
     dragging_ = false;  // 亦终止拖拽态（滚轮期间指针拖拽已被系统打断）
     const float raw = (dy != 0 ? dy : dx);

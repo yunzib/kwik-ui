@@ -265,11 +265,14 @@ void Gauge::resolveThemeDefaults() {
 // onMeasure — 默认 220×220 正方形（显式宽高优先）
 // ============================================================================
 Size Gauge::onMeasure(Constraints constraints) {
-	float w = 220.0f;
-	float h = 220.0f;
-	if (props.width.has_value()) w = *props.width;
-	if (props.height.has_value()) h = *props.height;
-	return constraints.constrain({w, h});
+	// 默认 220×220；显式 px / widthPct-heightPct（基准父 content）/ min-max 钳制
+	float w = props.width.value_or(220.0f);
+	float h = props.height.value_or(220.0f);
+	if (props.widthPct.has_value() && constraints.maxWidth < Constraints::INF)
+		w = constraints.maxWidth * *props.widthPct;
+	if (props.heightPct.has_value() && constraints.maxHeight < Constraints::INF)
+		h = constraints.maxHeight * *props.heightPct;
+	return constraints.constrain(applySizeLimits(props, {w, h}));
 }
 
 // ============================================================================

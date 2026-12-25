@@ -778,10 +778,13 @@ Rect DateTimePicker::panelRect() const {
 }
 
 Size DateTimePicker::onMeasure(Constraints constraints) {
-    float w = props.width.has_value() ? *props.width : constraints.maxWidth;
-    float h = dp_.cellSize + props.padding.vertical();    // 触发区高度
-    if (props.height.has_value()) h = *props.height;
-    return constraints.constrain({w, h});
+    // 显式 px / widthPct-heightPct（基准父 content）/ 缺省填满宽 + 触发区内容高；
+    // border-box 口径（显式高含 padding），min/max 宽高统一钳制
+    const bool hasExplicitH = props.height.has_value() || props.heightPct.has_value();
+    auto [w, resolvedH] = View::resolveEffectiveSize(props, constraints);
+    float h = hasExplicitH ? resolvedH : dp_.cellSize + props.padding.vertical();    // 触发区高度
+    Size limited = applySizeLimits(props, {w, h});
+    return constraints.constrain(limited);
 }
 
 void DateTimePicker::onLayout() {

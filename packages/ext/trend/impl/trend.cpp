@@ -332,10 +332,9 @@ std::string Trend::getProperty(const char *name) const {
 }
 
 Size Trend::onMeasure(Constraints constraints) {
-    float w = constraints.maxWidth;
-    float h = constraints.maxHeight;
-    if (props.width.has_value()) w = *props.width;
-    if (props.height.has_value()) h = *props.height;
+    // 显式 px / widthPct-heightPct（基准父 content）/ 缺省填满父可用空间；
+    // resolveEffectiveSize 处理百分比与 min/max 宽高钳制
+    auto [w, h] = View::resolveEffectiveSize(props, constraints);
     if (constraints.maxWidth > 0) w = std::min(w, constraints.maxWidth);
     if (constraints.maxHeight > 0) h = std::min(h, constraints.maxHeight);
     w = std::max(w, constraints.minWidth);

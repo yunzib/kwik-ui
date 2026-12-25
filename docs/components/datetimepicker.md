@@ -61,6 +61,12 @@ docsite: datetimepicker（五节：三形态与 pending 模型 / 日历导航 / 
   销毁）统一弹栈归还；触发器已销毁/禁用时清空焦点。弹层开启态与触发器共用展开态
   聚焦边框（不叠基类焦点环）
 
+## 尺寸
+
+通用属性支持显式 `width` / `height`、`widthPct` / `heightPct`（基准 = 父 content）
+与 min/max 宽高钳制；border-box 口径：显式高度含 padding，自动高度 = cellSize + padding.vertical，
+触发区内容区 = frame 扣 padding。
+
 ## 交互与渲染
 
 - **日历区**：‹ › 翻页（跨年自动回绕）；6×7 网格，前导/尾随补上月末/下月初日期（置灰 `outOfMonthColor`）；

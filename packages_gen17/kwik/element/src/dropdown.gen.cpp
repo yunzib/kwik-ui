@@ -402,10 +402,13 @@ Rect Dropdown::menuRect() const {
 // onMeasure — 仅返回触发区高度, 菜单不占布局空间
 // ════════════════════════════════════════════════════════
 Size Dropdown::onMeasure(Constraints constraints) {
-    float w = props.width.has_value() ? *props.width : constraints.maxWidth;
-    float h = dp_.itemHeight + props.padding.vertical();
-    if (props.height.has_value()) h = *props.height;
-    return constraints.constrain({w, h});
+    // 显式 px / widthPct-heightPct（基准父 content）/ 缺省填满宽 + 内容自适应高；
+    // border-box 口径（显式高含 padding），min/max 宽高统一钳制
+    const bool hasExplicitH = props.height.has_value() || props.heightPct.has_value();
+    auto [w, resolvedH] = View::resolveEffectiveSize(props, constraints);
+    float h = hasExplicitH ? resolvedH : dp_.itemHeight + props.padding.vertical();
+    Size limited = applySizeLimits(props, {w, h});
+    return constraints.constrain(limited);
 }
 
 // ════════════════════════════════════════════════════════

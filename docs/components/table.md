@@ -64,8 +64,10 @@ docsite: 已同步（test/docsite/js/pages/table.js）
 - 列宽优先级：width 固定宽 > flex 比例分配 > 等分剩余空间
 - 无 width/flex 的列等分剩余空间
 - 行高由 rowHeight 统一控制，不支持自动换行
-- **测量视口语义**：显式 height 用之；否则 `min(内容固有高, 约束高)`——
+- **测量视口语义**：显式 height / heightPct 用之；否则 `min(内容固有高, 约束高)`——
   小数据 shrink-wrap，数据超一屏转视口（主体虚拟化滚动）
+- 通用尺寸：支持 widthPct / heightPct（基准 = 父 content）与 min/max 宽高钳制
+- disabled 表格不响应滚轮（事件链跳过禁用节点继续上探）
 - 表头冻结：header 固定坐标系，仅主体区滚动（clip + translate）
 
 ## 滚动交互

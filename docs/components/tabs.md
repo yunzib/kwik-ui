@@ -35,9 +35,13 @@ children 按索引对应 items，仅选中面板参与布局和绘制。
 
 ## 布局策略
 
-- tabSpacing <= 0：等宽模式，每个 tab 平分可用宽度
+- 通用尺寸（border-box）：支持显式 `width` / `height`、`widthPct` / `heightPct`（基准 = 父 content）
+  与 min/max 宽高；显式尺寸含 padding，内容区 = frame 扣 padding
+- 自动高度 = padding.vertical + 标签条高度 + 选中面板高度；自动宽度 = max(标签条总宽, 选中面板宽) + padding
+- tabSpacing <= 0：等宽模式，每个 tab 平分内容区可用宽度（扣 padding 后）
 - tabSpacing > 0：自然宽度 + 间距，文字左对齐
-- 选中 tab 底部有 indicatorHeight 高度的彩色指示线
+- 选中 tab 底部有 indicatorHeight 高度的彩色指示线（相对标签条区域）
+- 标签命中与绘制同源：以 padding 内容盒为原点，仅标签条区域内命中
 - 标签子区域有默认 hover / pressed 状态层（主题主色低透明圆角叠层，统一交互态契约见 [view.md](view.md#hover--pressed-交互态)）
 
 ## 关联

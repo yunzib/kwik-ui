@@ -514,6 +514,7 @@ public:
     Point handoffDragScroll(float dx, float dy, EventTarget **lastX = nullptr, EventTarget **lastY = nullptr) {
         Point total{0.0f, 0.0f};
         for (EventTarget *v = parent(); v && (dx != 0.0f || dy != 0.0f); v = v->parent()) {
+            if (!v->isEnabled()) continue;    // disabled 容器不接管拖拽交递
             if (!v->scrollable()) continue;
             const Point used = v->dragScrollBy(dx, dy);
             if (used.x != 0.0f && lastX) *lastX = v;

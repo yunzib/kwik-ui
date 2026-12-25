@@ -78,7 +78,12 @@ void View::layout(Rect bounds) {
             break;
         }
     }
-    if (moved || childChanged) {
+    // 自身 requestLayout（needsMeasure_ 置位）即使 frame 未动也须执行 onLayout：
+    // 例：Flex/Grid 固定尺寸下改 justifyContent / 轨道 / 布局属性，测量尺寸不变
+    // 但子项位置必须重排。此前仅看 moved || childChanged 会跳过自身 onLayout
+    // 并在末尾清掉标记，导致重排永久丢失。
+    const bool selfLayoutDirty = needsMeasure_ || subtreeMeasure_;
+    if (moved || childChanged || selfLayoutDirty) {
         // 快照子视图旧 frame, onLayout 后比对, 检测"布局位移"
         // (子视图位置/尺寸变化 → 相邻区域重叠 → 各自底图会互洗,
         //  须由父级整片重绘; 纯内容变更不位移则不触发)

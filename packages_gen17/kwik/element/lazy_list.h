@@ -102,6 +102,8 @@ public:
     Point scrollCompensation() const override { return scrollOffset_; }
     /// scrollX/scrollY 命令式通路（定位/贴底/动画；原实现 JS 无法滚动列表）
     bool setPropertyTyped(const char *name, const TypedProp &value) override;
+    /// 属性读取：scrollX/scrollY 回显（与 ListLayout/ScrollView 同口径）
+    std::string getProperty(const char *name) const override;
     /// 滚动到指定数据行（行首对齐；clamp 到滚动范围）
     void scrollToIndex(int index);
     /// 数据数组原地变更（push/splice/clear）后的显式刷新：按最新 count
@@ -113,6 +115,7 @@ protected:
     void onLayout() override;
     void onDraw(Graphics &g) override;
     EventTarget *hitTest(Point p) override;
+    bool onEvent(const DispatchEvent &event) override;
 
 private:
     ScrollViewProps sp_;
@@ -136,6 +139,15 @@ private:
     void notifyScroll();                        // 位置通报（onScroll 每次变化 / onReachEnd 一次）
     bool atScrollEnd() const;                   // 是否进入末尾阈值（无溢出恒 false）
 
+    // ── 滚动条拖拽 / Pan 内容拖拽状态（对齐 ScrollView 单轴口径）──
+    Rect vThumb_, hThumb_;                      // 滑块矩形（全局坐标，onDraw/命中前刷新）
+    bool draggingV_ = false;                    // 垂直滑块拖拽中
+    bool draggingH_ = false;                    // 水平滑块拖拽中
+    float dragGrabX_ = 0.0f;                    // 抓取点相对滑块左/顶边偏移
+    float dragGrabY_ = 0.0f;
+    bool contentDragging_ = false;              // 内容 Pan 拖拽中
+    Point dragLastPan_{};                       // 上次 PanMove 累计位移（差分求本帧位移）
+
     // ── 模式/几何 ──
     bool fixedMode() const {
         return sp_.direction == ScrollDirection::Horizontal ? lp_.itemWidth > 0 : lp_.itemHeight > 0;
@@ -146,6 +158,22 @@ private:
     float pitch() const { return rowExtent() + lp_.dividerHeight; }    // 固定模式行节距
     float headerHeight() const { return header_ ? headerMeasured_.height : 0; }
     float footerHeight() const { return footer_ ? footerMeasured_.height : 0; }
+    float headerWidth() const { return header_ ? headerMeasured_.width : 0; }
+    float footerWidth() const { return footer_ ? footerMeasured_.width : 0; }
+    /// @brief 视口矩形（frame 内减 padding 与主轴滚动条条带；垂直扣右条、水平扣底条）
+    Rect viewportRect() const;
+    /// @brief 行滚动区域（viewport 再扣首尾栏：垂直扣上下 header/footer，水平扣左右）
+    Rect rowsViewport() const;
+    /// @brief 主轴内容总长（含首尾栏；与 contentSize_ 主轴一致）
+    float mainContentExtent() const;
+    /// @brief 主轴最大滚动偏移（内容总长 − 视口主轴长；非负）
+    float maxScrollMain() const;
+    /// @brief 滚动条轨道/滑块（与 ScrollView 同比例口径；只绘制主轴一条）
+    bool hasVBar() const { return sp_.showScrollbar && sp_.direction != ScrollDirection::Horizontal; }
+    bool hasHBar() const { return sp_.showScrollbar && sp_.direction == ScrollDirection::Horizontal; }
+    Rect vTrack() const;
+    Rect hTrack() const;
+    void updateThumbs();
     /// 第 i 行长度：固定=rowExtent；可变=实测或估计兜底
     float extentAt(int i) const;
     /// 第 i 行内容起始位置（固定 O(1)；可变线性前缀和，含分割线）

@@ -54,6 +54,12 @@ LayerStack 的注册/绘制序/命中序语义见 [layer.md](layer.md)。
 支持滚动：`maxVisibleItems` 控制可见窗口，滚轮一格滚动一个菜单项，
 方向与原生菜单一致；超出窗口时显示右侧滚动条。
 
+## 尺寸
+
+通用属性支持显式 `width` / `height`、`widthPct` / `heightPct`（基准 = 父 content）
+与 min/max 宽高钳制；border-box 口径：显式高度含 padding，自动高度 = itemHeight + padding.vertical，
+触发区内容区 = frame 扣 padding。
+
 ## 状态管理与读写
 
 - **ref 双向绑定**：`value: ref(state, key)`——初始按 items 匹配选中，

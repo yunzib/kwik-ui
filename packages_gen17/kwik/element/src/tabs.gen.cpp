@@ -8,7 +8,10 @@
 #include "kwik/event/event.h"
 #include "kwik/core/keys.h"
 #include "kwik/core/types.h"
+#include "kwik/core/constraints.h"
 #include "kwik/core/log.h"
+
+#include "kwik/std_umbrella.h"
 
 // ── 布局常量 ──────────────────────────────────────────────
 
@@ -22,13 +25,24 @@ static constexpr float kTabPaddingH = 16.0f;
 static constexpr float kMinTabWidth = 60.0f;
 
 // ═══════════════════════════════════════════════════════════
+// resolvedPadding — padding 百分比基准 = 父内容宽（布局相缓存约束有界取上限；
+// 无界回退自身 frame 宽，CSS containing block 口径）
+// ═══════════════════════════════════════════════════════════
+EdgeInsets Tabs::resolvedPadding() const {
+    const Constraints &lc = lastLayoutConstraints();
+    float basis = lc.maxWidth < Constraints::INF ? lc.maxWidth : frame.width;
+    return props.padding.resolved(basis);
+}
+
+// ═══════════════════════════════════════════════════════════
 // layoutTabs — 逐一排版标签文字，计算宽度
 // ═══════════════════════════════════════════════════════════
-void Tabs::layoutTabs(Constraints constraints) {
+void Tabs::layoutTabs(float availContentW) {
     auto &pipe = TextRenderPipeline::instance();
     FontId fid = pipe.activeFont();
-    float availW = constraints.maxWidth;
-    if (availW <= 0) availW = 200;
+    // 可用宽含无界哨兵（INF）时不能拿去做等分分母：回退 200 保持旧防御口径
+    float availW = availContentW;
+    if (!(availW > 0.0f) || availW >= Constraints::INF) availW = 200;
 
     std::size_t n = tp_.items.size();
     tabLayouts_.resize(n);
@@ -87,26 +101,68 @@ float Tabs::tabX(int index) const {
 // ═══════════════════════════════════════════════════════════
 // onMeasure — 测量
 //
-// 总高度 = tab 条高度 + 选中内容面板高度
-// 总宽度 = max(tab 条总宽, 选中内容面板宽)
+// 通用尺寸口径（border-box）：显式 px / widthPct-heightPct（基准父 content）/
+// 缺省宽度填满或由标签+选中面板决定；总尺寸含 padding，内容区 = frame 扣 padding。
+// 高度自动 = padding.vertical + tab 条高度 + 选中内容面板高度；min/max 钳制。
 // ═══════════════════════════════════════════════════════════
 Size Tabs::onMeasure(Constraints constraints) {
-    layoutTabs(constraints);
-    float w = std::min(totalContentWidth_, constraints.maxWidth);
-    float h = tabAreaHeight_;
+    // padding 百分比基准 = 父内容宽（约束无界时回退显式/百分比宽，无则 0）
+    float padBasis = constraints.maxWidth < Constraints::INF
+                         ? constraints.maxWidth
+                         : ((props.width.has_value() || props.widthPct.has_value()) ? props.width.value_or(0.0f) : 0.0f);
+    EdgeInsets pad = props.padding.resolved(padBasis);
+    const float padW = pad.horizontal();
+    const float padV = pad.vertical();
 
-    // 测量选中 child 作为内容区
-    if (tp_.selectedIndex >= 0 && tp_.selectedIndex < static_cast<int>(children.size())) {
-        float contentW = std::max(0.0f, constraints.maxWidth);
-        float contentMaxH = constraints.maxHeight - tabAreaHeight_;
-        if (contentMaxH < 0) contentMaxH = 0;
-        Constraints childC = {0, contentW, 0, contentMaxH};
-        Size childSize = children[tp_.selectedIndex]->measure(childC);
-        if (childSize.width > w) w = childSize.width;
-        h += childSize.height;
+    const bool explicitW = props.width.has_value() || props.widthPct.has_value();
+    const bool explicitH = props.height.has_value() || props.heightPct.has_value();
+    auto [effW, effH] = View::resolveEffectiveSize(props, constraints);
+
+    // 初测内容宽：显式尺寸（受父约束上限）扣 padding；否则父可用内容宽（无界回退 200）
+    float initialContentW = 200.0f;
+    if (explicitW && effW < Constraints::INF) {
+        initialContentW = std::max(0.0f, std::min(effW, constraints.maxWidth) - padW);
+    } else if (constraints.maxWidth < Constraints::INF) {
+        initialContentW = std::max(0.0f, constraints.maxWidth - padW);
+    }
+    layoutTabs(initialContentW);
+
+    // 选中内容区的可用高度（显式高扣 padding+tab 条；自动高沿用父约束）
+    float contentMaxH = Constraints::INF;
+    if (explicitH) {
+        contentMaxH = std::max(0.0f, std::min(effH, constraints.maxHeight) - padV - tabAreaHeight_);
+    } else if (constraints.maxHeight < Constraints::INF) {
+        contentMaxH = std::max(0.0f, constraints.maxHeight - padV - tabAreaHeight_);
     }
 
-    return constraints.constrain({w, h});
+    const int sel = tp_.selectedIndex;
+    const bool hasSel = sel >= 0 && sel < static_cast<int>(children.size());
+    Size childSize{0, 0};
+    if (hasSel) {
+        Constraints childC = {0, initialContentW, 0, contentMaxH};
+        childSize = children[sel]->measure(childC);
+    }
+
+    // 尺寸决策：显式宽高直接采用；自动宽 = max(标签条, 选中面板)+padding；自动高 = tab 条+面板+padding
+    float w = explicitW ? std::min(effW, constraints.maxWidth)
+                        : std::max(totalContentWidth_ + padW, childSize.width + padW);
+    float h = explicitH ? std::min(effH, constraints.maxHeight) : tabAreaHeight_ + childSize.height + padV;
+    Size final = constraints.constrain(applySizeLimits(props, {w, h}));
+
+    // 最终内容宽因 min/max/约束/自适应收口而与初测不同 → 按最终内容宽重排标签；
+    // 选中面板同步按最终内容区重测（自动高随换行高度再收口）
+    const float finalContentW = std::max(0.0f, final.width - padW);
+    const bool needRelayout = std::abs(finalContentW - initialContentW) > 0.01f;
+    if (needRelayout) layoutTabs(finalContentW);
+    if (hasSel && (needRelayout || explicitH)) {
+        float finalChildH = explicitH ? std::max(0.0f, final.height - padV - tabAreaHeight_) : contentMaxH;
+        Size cs2 = children[sel]->measure(Constraints{0, finalContentW, 0, finalChildH});
+        if (!explicitH) {
+            Size limited = applySizeLimits(props, {final.width, tabAreaHeight_ + cs2.height + padV});
+            final = constraints.constrain(limited);
+        }
+    }
+    return final;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -116,14 +172,17 @@ Size Tabs::onMeasure(Constraints constraints) {
 // 非选中 child 保持空 frame (0,0,0,0)，不绘制、不响应点击。
 // ═══════════════════════════════════════════════════════════
 void Tabs::onLayout() {
-    contentAreaY_ = frame.y + tabAreaHeight_;
+    // border-box：内容区 = frame 内缩 padding，再在垂直方向扣标签条高度
+    EdgeInsets pad = resolvedPadding();
+    const float contentX = frame.x + pad.left;
+    const float contentY = frame.y + pad.top;
+    const float contentW = std::max(0.0f, frame.width - pad.horizontal());
+    const float contentH = std::max(0.0f, frame.height - pad.vertical() - tabAreaHeight_);
+    contentAreaY_ = contentY + tabAreaHeight_;
 
     int idx = tp_.selectedIndex;
     if (idx >= 0 && idx < static_cast<int>(children.size())) {
-        float contentW = frame.width;
-        float contentH = frame.height - tabAreaHeight_;
-        if (contentH < 0) contentH = 0;
-        Rect childFrame = {frame.x, contentAreaY_, contentW, contentH};
+        Rect childFrame = {contentX, contentAreaY_, contentW, contentH};
         children[idx]->layout(childFrame);
     }
     // 非选中面板 frame 归零：切换后旧面板若保留旧 frame，基类 hitTest
@@ -189,10 +248,15 @@ void Tabs::onDraw(Graphics &graphics) {
     // 防御：items 增多后重测前 tabWidths_/tabLayouts_ 仍为旧尺寸（apply 已
     // requestLayout，正常下一帧 layoutTabs 同步；窗口期按旧向量长度截断防越界）
     std::size_t n = std::min({tp_.items.size(), tabWidths_.size(), tabLayouts_.size()});
-    float drawY = frame.y + kTabPaddingV;
+    // border-box：标签条与内容区都以 frame 扣 padding 后的内容盒为原点
+    EdgeInsets pad = resolvedPadding();
+    const float originX = frame.x + pad.left;
+    const float originY = frame.y + pad.top;
+    const float contentW = std::max(0.0f, frame.width - pad.horizontal());
+    float drawY = originY + kTabPaddingV;
 
     for (std::size_t i = 0; i < n; ++i) {
-        float x0 = frame.x + tabX(static_cast<int>(i));
+        float x0 = originX + tabX(static_cast<int>(i));
         float w = tabWidths_[i];
         float h = tabAreaHeight_;
 
@@ -201,14 +265,15 @@ void Tabs::onDraw(Graphics &graphics) {
                        ? tp_.activeTabBackground
                        : tp_.tabBackground;
         if (bg.a > 0) {
-            graphics.drawRect({x0, frame.y, w, h}, bg);
+            graphics.drawRect({x0, originY, w, h}, bg);
         }
         // 默认 hover/pressed 状态层（标签子区域）：主题主色低透明圆角叠层
         if (static_cast<int>(i) == hoveredTab_ || static_cast<int>(i) == pressedTab_) {
             Color tint = tp_.activeColor.isVisible() ? tp_.activeColor : tp_.tabColor;
             tint.a = static_cast<std::uint8_t>(static_cast<int>(i) == pressedTab_ ? 44 : 22);
             if (tint.a > 0) {
-                graphics.drawRoundedRect({x0 + 2.0f, frame.y + 2.0f, std::max(0.0f, w - 4.0f), std::max(0.0f, h - 4.0f)},
+                graphics.drawRoundedRect({x0 + 2.0f, originY + 2.0f, std::max(0.0f, w - 4.0f),
+                                          std::max(0.0f, h - 4.0f)},
                                          4.0f, tint);
             }
         }
@@ -232,7 +297,7 @@ void Tabs::onDraw(Graphics &graphics) {
 
         // ── 底部指示线（选中项） ──
         if (static_cast<int>(i) == tp_.selectedIndex) {
-            float lineY = frame.y + h - tp_.indicatorHeight;
+            float lineY = originY + h - tp_.indicatorHeight;
             float indicatorW;
             if (tp_.tabSpacing <= 0) {
                 indicatorW = std::min(w, 60.0f);
@@ -249,12 +314,12 @@ void Tabs::onDraw(Graphics &graphics) {
     // 裁剪内容区 + 仅绘制选中 child
     // ═══════════════════════════════════════════════════════
     if (tp_.selectedIndex >= 0 && tp_.selectedIndex < static_cast<int>(children.size())) {
-        // 内容区 = frame - tab 条高度，child 只能画在这个范围内
-        float contentH = frame.height - tabAreaHeight_;
+        // 内容区 = frame 扣 padding - tab 条高度，child 只能画在这个范围内
+        float contentH = frame.height - pad.vertical() - tabAreaHeight_;
         if (contentH > 0) {
             graphics.save();
             // 裁剪矩形 = 内容区（与 onLayout 中 child 的 frame 一致）
-            graphics.clipRoundedRect({frame.x, contentAreaY_, frame.width, contentH}, 0);
+            graphics.clipRoundedRect({originX, contentAreaY_, contentW, contentH}, 0);
             // Log::debug("before child->draw");
             children[tp_.selectedIndex]->draw(graphics);
             // Log::debug("after child->draw");
@@ -349,13 +414,16 @@ bool Tabs::onEvent(const DispatchEvent &event) {
 // hitTestTab — 局部坐标命中检测
 // ═══════════════════════════════════════════════════════════
 int Tabs::hitTestTab(float localX, float localY) const {
+    // 与 onDraw/onLayout 同口径：标签条位于 padding 内容盒原点（扣 padding）
+    EdgeInsets pad = resolvedPadding();
+    const float lx = localX - pad.left;
+    const float ly = localY - pad.top;
     // 与 onDraw 同防线：重测同步前的窗口期按旧向量长度截断，新 tab 下帧出现
     std::size_t n = std::min({tp_.items.size(), tabWidths_.size(), tabLayouts_.size()});
     for (std::size_t i = 0; i < n; ++i) {
         float x0 = tabX(static_cast<int>(i));
         float x1 = x0 + tabWidths_[i];
-        if (localX >= x0 && localX < x1 &&
-            localY >= 0 && localY < tabAreaHeight_) {
+        if (lx >= x0 && lx < x1 && ly >= 0 && ly < tabAreaHeight_) {
             return static_cast<int>(i);
         }
     }
@@ -385,14 +453,17 @@ void Tabs::setSelectedIndex(int index) {
     tp_.selectedIndex = index;
 
     // 立即测量+布局新选中 child（框架的 requestLayout 可能不被主循环消费）
-    contentAreaY_ = frame.y + tabAreaHeight_;
+    // border-box：与 onLayout 同口径，内容区 = frame 扣 padding 与标签条
+    EdgeInsets pad = resolvedPadding();
+    const float contentX = frame.x + pad.left;
+    const float contentY = frame.y + pad.top;
+    const float contentW = std::max(0.0f, frame.width - pad.horizontal());
+    const float contentH = std::max(0.0f, frame.height - pad.vertical() - tabAreaHeight_);
+    contentAreaY_ = contentY + tabAreaHeight_;
     if (index >= 0 && index < static_cast<int>(children.size())) {
-        float contentW = frame.width;
-        float contentH = frame.height - tabAreaHeight_;
-        if (contentH < 0) contentH = 0;
         Constraints childC = {0, contentW, 0, contentH};
         children[index]->measure(childC);
-        children[index]->layout({frame.x, contentAreaY_, contentW, contentH});
+        children[index]->layout({contentX, contentAreaY_, contentW, contentH});
     }
     // 非选中面板 frame 归零（与 onLayout 同理：旧面板保留 frame 会吃点击）
     for (int i = 0; i < static_cast<int>(children.size()); ++i) {

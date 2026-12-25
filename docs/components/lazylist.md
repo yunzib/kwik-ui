@@ -25,8 +25,12 @@ C++ View（ref/[State](../2.%20State.md)/事件全部可用）。
     "overscan": "number",                          // 视口外预构建行数 (默认 2)
     "dividerHeight": "number",                     // 行分割线厚度 px (默认 0=不画)
     "dividerColor": "#rrggbb",                     // 分割线颜色 (默认 透明)
-    "header": "View",                              // 列表头部固定内容 (一个 View, 不随滚动)
-    "footer": "View",                              // 列表尾部固定内容 (一个 View, 不随滚动)
+    "header": "View",                              // 固定首栏（垂直在顶部 / 水平在左侧，不随滚动）
+    "footer": "View",                              // 固定尾栏（垂直在底部 / 水平在右侧，不随滚动）
+    "showScrollbar": "boolean",                    // 是否显示比例滚动条 (默认 true)
+    "scrollbarThickness": "number",                // 滚动条粗细 px (默认 8)
+    "scrollbarColor": "#rrggbb",                   // 滑块颜色 (默认 半透明灰)
+    "scrollbarTrackColor": "#rrggbb",              // 轨道颜色 (默认 透明=不画轨道)
     "reachEndThreshold": "number"                  // onReachEnd 触发阈值 px (默认 32)
 }
 ```
@@ -65,11 +69,11 @@ LazyList({
 | 组件 | 定位 | 数据来源 | 构建/测量时机 | 节点数/内存 | 滚动条 | 适用 |
 |------|------|----------|--------------|------------|--------|------|
 | [List](list.md) | 自动堆叠布局 | JS 传 children (全部) | 一次性全建全测 | O(N) | 无 | 静态/少量/内容自适应高度列表 |
-| LazyList | 虚拟化列表 | items + itemBuilder | 仅窗口行 | O(窗口) | 无 | 大数据集（千/万行） |
+| LazyList | 虚拟化列表 | items + itemBuilder | 仅窗口行 | O(窗口) | 比例滚动条（主轴） | 大数据集（千/万行） |
 | [ScrollView](scrollview.md) | 通用滚动视口 | JS 传 children (自由摆放) | 全建 | O(N) | 比例滚动条 | 任意可滚动内容、双轴画布 |
 
 > 三者滚轮均经事件阶段② `applyScroll` 单次应用（路由：hitTest → 沿父链找第一个
-> `scrollable()` 祖先）。
+> `scrollable()` 祖先）；disabled 容器不响应滚轮与拖拽交递。
 
 ## 实现说明
 
@@ -84,9 +88,16 @@ LazyList({
 - 定位边界：虚拟行槽位由数据源与窗口算法驱动，**仅支持流内**（item 根节点的
   `position:"absolute"` 不参与脱流；根节点 x/y 仅作为最终位置偏移叠加在行槽位上）；
   行内子节点正常接入统一 absolute 定位与 x/y 最终偏移。
-- 通用尺寸扩展：`minWidth` / `maxWidth` / `minHeight` / `maxHeight` 钳制视口尺寸；
+- 通用尺寸扩展：`width` / `height` 支持显式 px 与百分比（`widthPct`/`heightPct`，基准 = 父 content），
+  `minWidth` / `maxWidth` / `minHeight` / `maxHeight` 钳制视口尺寸；
   `padding` / `margin` 支持百分比字符串（基准 = 父内容宽，无界回退 0）。
-- 已知取舍：v1 无滚动条；方向切换全量重建；header/footer 仅滚动区外固定、不随主轴滚动。
+- 滚动交互：滚轮 / 触摸 Pan 拖拽 / 比例滚动条（`showScrollbar`、`scrollbarThickness`、
+  `scrollbarColor`、`scrollbarTrackColor`；滑块拖拽 1:1、点轨道跳转）；
+  `getProp`/`setProp` 读写 `scrollX` / `scrollY`。
+- 轴口径：垂直模式行宽 = 视口交叉轴宽（扣 padding 与滚动条条带），header/footer 占上下；
+  水平模式行高 = 视口交叉轴高，header/footer 分别固定左/右栏，行沿 x 排列，
+  `contentSize` 主轴 = header 宽 + 行总长 + footer 宽。
+- 已知取舍：方向切换全量重建；header/footer 仅滚动区外固定、不随主轴滚动。
 
 ## 示例
 
