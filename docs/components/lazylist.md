@@ -81,6 +81,9 @@ LazyList({
   `setDataSource` 重建）；children 替换豁免（虚拟行不可被 JS children 覆盖）。
 - 数据源经 `LazyListSource` 抽象接口隔离 JS 引擎；工厂由 `kwik.bridge.bindings`
   在 `register_kwikui_module` 显式注册（非静态初始化——曾因无引用对象文件被链接器丢弃）。
+- 定位边界：虚拟行槽位由数据源与窗口算法驱动，**仅支持流内**（item 根节点的
+  `position:"absolute"` 不参与脱流；根节点 x/y 仅作为最终位置偏移叠加在行槽位上）；
+  行内子节点正常接入统一 absolute 定位与 x/y 最终偏移。
 - 已知取舍：v1 无滚动条；方向切换全量重建；header/footer 仅滚动区外固定、不随主轴滚动。
 
 ## 示例
@@ -95,7 +98,7 @@ export default () => Root(
     View({ id: "root", width: 1280, height: 800 }, [
         // 固定模式：itemHeight=44 + divider + header/footer
         LazyList({
-            id: "fixed", width: 480, height: 620, x: 20, y: 20,
+            position: "absolute", id: "fixed", width: 480, height: 620, x: 20, y: 20,
             direction: "vertical", itemHeight: 44,
             dividerHeight: 1, dividerColor: "#eeeeee",
             header: Text({ text: "列表 (1000 项)", height: 40 }),
@@ -103,7 +106,7 @@ export default () => Root(
             items: rows,
             itemBuilder: (item, index) => View(
                 { height: 44, background: index % 2 ? "#fafafa" : "#ffffff" },
-                [Text({ text: "第 " + index + " 行", x: 12, y: 14, fontSize: 14 })]
+                [Text({ position: "absolute", text: "第 " + index + " 行", x: 12, y: 14, fontSize: 14 })]
             )
         })
     ])

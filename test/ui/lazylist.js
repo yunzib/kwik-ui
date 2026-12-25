@@ -9,6 +9,7 @@ export default () => Root(
     View({ id: "root", width: 1280, height: 800, background: "#f5f5f5", padding: 20 }, [
         // ── 固定模式：itemHeight=44，divider 分割线，header/footer 固定 ──
         LazyList({
+            position: "absolute",
             id: "fixed", width: 480, height: 620, x: 20, y: 20,
             background: "#ffffff", borderRadius: 8,
             direction: "vertical",
@@ -22,13 +23,14 @@ export default () => Root(
                     id: "row-" + index, height: 44,
                     background: index % 2 ? "#fafafa" : "#ffffff"
                 }, [
-                    Text({ text: "第 " + index + " 行 · 数据 " + item, x: 12, y: 14, fontSize: 14 })
+                    Text({ position: "absolute", text: "第 " + index + " 行 · 数据 " + item, x: 12, y: 14, fontSize: 14 })
                 ]);
             },
         }),
 
         // ── 可变模式：行高随 index 变化（实测缓存，滚过即收敛）──
         LazyList({
+            position: "absolute",
             id: "variable", width: 480, height: 620, x: 560, y: 20,
             background: "#ffffff", borderRadius: 8,
             direction: "vertical",
@@ -37,7 +39,7 @@ export default () => Root(
             itemBuilder: (item, index) => {
                 const h = 40 + (index % 5) * 12;    // 40 / 52 / 64 / 76 / 88 交替
                 return View({ width: 480, height: h, background: "#f0f8ff" }, [
-                    Text({ text: "可变行 " + index + " · 高 " + h, x: 12, y: h / 2 - 9, fontSize: 14 })
+                    Text({ position: "absolute", text: "可变行 " + index + " · 高 " + h, x: 12, y: h / 2 - 9, fontSize: 14 })
                 ]);
             },
         }),

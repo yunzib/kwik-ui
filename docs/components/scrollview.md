@@ -6,7 +6,8 @@ docsite: scrollview（四节：垂直视口与滚动条 / x·y 自由摆放 / �
 # ScrollView — 通用滚动视口
 
 通用滚动视口（CSS `overflow:auto` 等价物）。不干预子节点布局：子节点在内容原点按 `x`/`y`
-自由摆放，内容总尺寸 = 全部子节点包围盒并集；超出视口部分经裁剪 + 滚动偏移显示。
+自由摆放（也支持 `position:"absolute"` 走统一 out-of-flow 定位，inset 相对内容区），
+内容总尺寸按全部子节点**实际 frame** 包围盒并集计算；超出视口部分经裁剪 + 滚动偏移显示。
 内置比例滚动条（拖拽 / 点轨道跳转），滚轮经事件阶段② applyScroll 单次应用。
 
 与 List 的分工：[List](list.md) = 自动堆叠 + 单轴滚动（无滚动条）；
@@ -71,12 +72,15 @@ ScrollView({
 
 ## 属性读写与示例
 
+- 子项自由摆放：普通子项按内容原点 + `x`/`y` 摆放；`position:"absolute"` 相对内容区
+  （padding 内可用区，缺省轴 0、同轴双边拉伸、显式尺寸优先、末尾叠加 `x`/`y`），
+  并计入内容包围盒；内容尺寸在执行布局后按实际 frame 刷新。
 - `getProp`/`setProp` 支持 `scrollX` / `scrollY` / `direction`
 - JS 示例（完整布局见 `test/ui/scrollview.js`）：
 
 ```js
 ScrollView({ direction: "both", height: 330, background: "#FFFFFF", borderRadius: 12 },
-    [View({ width: 920, height: 500, x: 0, y: 0 }, cells)])
+    [View({ position: "absolute", width: 920, height: 500, x: 0, y: 0 }, cells)])
 ```
 
 ## 关联

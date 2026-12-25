@@ -42,6 +42,7 @@ Shadow parseShadow(const std::string &str);
  * topLeft/topCenter/topRight/centerLeft/center/centerRight/
  * bottomLeft/bottomCenter/bottomRight；未知值回退 Align::Default
  */
+/** @brief 旧 align 枚举解析（已废弃：仅保留兼容解析，不参与布局） */
 Align parseAlign(const std::string &str);
 
 /**

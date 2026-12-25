@@ -12,6 +12,7 @@ export default View({
 
     // 有 transitionDuration → 平滑过渡
     View({
+        position: "absolute",
         id: "card", x: 80, y: 140, width: 240, height: 140, borderRadius: 12,
         background: ref(state, "bg"),
         rotate: ref(state, "rot"),
@@ -23,17 +24,18 @@ export default View({
             state.ty  = state.ty  === 0 ? 20 : 0;
         },
     }, [
-        Text({ text: "点击我（过渡）", fontSize: 20, color: "#ffffff", x: 66, y: 56 }),
+        Text({ position: "absolute", text: "点击我（过渡）", fontSize: 20, color: "#ffffff", x: 66, y: 56 }),
     ]),
 
     // 无 transitionDuration → 直接跳变（对比）
     View({
+        position: "absolute",
         id: "cardNoTrans", x: 400, y: 140, width: 240, height: 140, borderRadius: 12,
         background: ref(state, "bg"),
         onClick: () => {
             state.bg = state.bg === "#4facfe" ? "#ff6b6b" : "#4facfe";
         },
     }, [
-        Text({ text: "无过渡（对比）", fontSize: 20, color: "#ffffff", x: 62, y: 56 }),
+        Text({ position: "absolute", text: "无过渡（对比）", fontSize: 20, color: "#ffffff", x: 62, y: 56 }),
     ]),
 ]);

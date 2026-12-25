@@ -35,6 +35,7 @@ enum class CrossAlign { Start, Center, End, Stretch };
 enum class ScrollDirection { Vertical, Horizontal, Both };
 /** @brief Grid 自动排布方向 — JS: "row" | "column" | "row dense" | "column dense" */
 enum class GridAutoFlow { Row, Column, RowDense, ColumnDense };
+/** @brief 旧对齐枚举（已废弃：仅保留类型与解析兼容，不再影响布局） */
 enum class Align {
     Default,
     TopLeft,
@@ -121,15 +122,15 @@ struct ViewProps {
     float backdropSpecular = 0.0f;
     
     // ── 子项定位 (父布局通过 child->props.xxx 访问) ──
-    Align align = Align::Default;
-    bool hasExplicitX = false, hasExplicitY = false;
-    float x = 0, y = 0;
+    Align align = Align::Default;    ///< 已废弃：保留解析以兼容旧代码，不再触发布局或脱离流
+    float x = 0, y = 0;              ///< 最终位置偏移：叠加在流式/绝对定位结果之上（不参与流测量）
     float flexGrow = 0.0f;
     float flexShrink = 0.0f;    // 0 = 不收缩（默认与旧行为一致）
     float flexBasis = -1.0f;
     int gridRow = -1, gridColumn = -1;    // -1=auto（未写坐标）；>=0 显式从 0 起（越界由布局夹紧）
     int gridRowSpan = 1, gridColumnSpan = 1;
-    bool absolute = false;
+    bool absolute = false;               ///< position:"absolute"：脱离所在容器流布局
+    // 绝对定位四边 inset（相对直接父内容区，-1=自动）；同轴两侧都设且无显式尺寸时拉伸
     float absTop = -1, absLeft = -1, absRight = -1, absBottom = -1;
     int z = 0;    // 层叠优先级 (默认 0, 值越高越优先命中)
 
@@ -593,9 +594,11 @@ struct StackIndexProps {
 //
 // 双模式自动切换：
 //   自由模式  width=0 && height=0 && anchor.empty()
-//             → frame=rootFrame，children 用 x/y/align 自由定位（无容器）
+//             → frame=base 全屏 frame，children 以 base 内容原点为基准用
+//               position:"absolute" + x/y 自由定位（流式子项同样走 View 布局）
 //   容器模式  width>0 || height>0 || !anchor.empty()
-//             → 计算 contentBounds（视口 9 锚点 或 anchor 锚定），children 在容器内按 padding 布局
+//             → 计算 contentBounds（视口 9 锚点 或 anchor 锚定），children 在容器内按 padding 布局；
+//               absolute 子项脱离流、不参与容器自动宽高
 //
 // mask 行为：
 //   modal=true && !transparent → 全屏遮罩 + 事件阻断 + ESC/maskClosable 关闭
@@ -626,8 +629,9 @@ struct LayerProps {
 /**
  * @brief 通用滚动视口专有属性
  *
- * 不干预子节点布局（子节点以内容原点 + x/y 自由摆放，等价 CSS absolute），
- * 仅负责裁剪视口 + 滚动偏移 + 滚动条绘制。
+ * 不干预子节点布局（普通子项以内容原点 + x/y 自由摆放；position:"absolute"
+ * 走共享 out-of-flow 定位器，inset 相对内容区），内容总尺寸按实际 frame 包围盒
+ * 并集计算，仅负责裁剪视口 + 滚动偏移 + 滚动条绘制。
  * direction: "vertical"（默认）/ "horizontal" / "both"
  */
 struct ScrollViewProps {

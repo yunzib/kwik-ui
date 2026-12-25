@@ -9,6 +9,7 @@ import kwik.element.scroll_physics;
 import kwik.core.props;
 import kwik.core.types;
 import kwik.core.constraints;
+import kwik.layout.out_of_flow;
 import kwik.render.graphics;
 import kwik.event;
 import kwik.core.log;
@@ -36,13 +37,22 @@ Size ListLayout::onMeasure(Constraints constraints) {
     if (header) headerMeasured_ = header->measure(Constraints::loose(Size{contentAvailW, constraints.maxHeight}));
     if (footer) footerMeasured_ = footer->measure(Constraints::loose(Size{contentAvailW, constraints.maxHeight}));
 
-    // ④ 子项测量
+    // ④ 子项测量（流内累加；absolute 脱离流，仅按实际 frame 计入滚动范围）
     bool vert = (container_.scrollDir == ScrollDirection::Vertical);
     float childMaxW = 0, childSumH = 0;    // vertical accumulators
     float childSumW = 0, childMaxH = 0;    // horizontal accumulators
+    float absExtentW = 0, absExtentH = 0;  // absolute 子项相对内容区原点的最大右/下边界
 
     for (auto &child : children) {
         if (!child->props.visible) continue;
+        if (child->props.absolute) {
+            // absolute：不占流、不贡献父自动宽高；定位相对内容区（onLayout 同口径）
+            Size absSize = child->measure(Constraints::loose(Size{contentAvailW, contentAvailH}));
+            Rect r = solveOutOfFlow(child->props, absSize, 0.0f, 0.0f, contentAvailW, contentAvailH);
+            absExtentW = std::max(absExtentW, r.x + r.width);
+            absExtentH = std::max(absExtentH, r.y + r.height);
+            continue;
+        }
         float cMaxW = vert ? contentAvailW : std::numeric_limits<float>::max();
         float cMaxH = vert ? std::numeric_limits<float>::max() : contentAvailH;
         Size cs = child->measure(Constraints::loose(Size{cMaxW, cMaxH}));
@@ -63,11 +73,11 @@ Size ListLayout::onMeasure(Constraints constraints) {
         }
     }
 
-    // ⑤ 内容尺寸（决定滚动范围）
+    // ⑤ 内容尺寸（决定滚动范围）：流内累加与 absolute 子项实际范围取并集
     if (vert)
-        contentSize = Size{contentAvailW, childSumH};
+        contentSize = Size{contentAvailW, std::max(childSumH, absExtentH)};
     else
-        contentSize = Size{childSumW, contentAvailH};
+        contentSize = Size{std::max(childSumW, absExtentW), contentAvailH};
 
     // ⑥ 最终尺寸
     float hdrFtrH = headerHeight() + footerHeight();
@@ -97,11 +107,12 @@ void ListLayout::onLayout() {
         contentY += headerMeasured_.height;
     }
 
-    // 子项布局（可滚动区域）
+    // 子项布局（可滚动区域）：absolute 不占流位，连同表格子项一起跳过
     float xCursor = contentX, yCursor = contentY;
     for (std::size_t i = 0; i < children.size(); ++i) {
         auto &child = children[i];
         if (!child->props.visible) continue;
+        if (child->props.absolute) continue;
 
         Size cs = child->measure(Constraints::loose(
             Size{vert ? availW - child->props.margin.horizontal() : std::numeric_limits<float>::max(),
@@ -109,13 +120,14 @@ void ListLayout::onLayout() {
 
         if (vert) {
             float childW = availW - child->props.margin.horizontal();
-            child->layout(
-                Rect{contentX + child->props.margin.left, yCursor + child->props.margin.top, childW, cs.height});
+            // x/y 统一为最终位置偏移：叠加在流式排布结果之上
+            child->layout(Rect{contentX + child->props.margin.left + child->props.x,
+                               yCursor + child->props.margin.top + child->props.y, childW, cs.height});
             yCursor += cs.height + child->props.margin.vertical();
         } else {
             float childH = availH - child->props.margin.vertical();
-            child->layout(
-                Rect{xCursor + child->props.margin.left, contentY + child->props.margin.top, cs.width, childH});
+            child->layout(Rect{xCursor + child->props.margin.left + child->props.x,
+                               contentY + child->props.margin.top + child->props.y, cs.width, childH});
             xCursor += cs.width + child->props.margin.horizontal();
         }
 
@@ -127,11 +139,23 @@ void ListLayout::onLayout() {
         }
     }
 
-    // 更新 contentSize（基于实际布局）
+    // absolute 子项：共享定位器相对内容区（header 之后的滚动内容原点）定位，
+    // 并计入滚动范围（可定位到流外并滚到可见）
+    float absExtentW = 0, absExtentH = 0;
+    for (auto &child : children) {
+        if (!child->props.visible || !child->props.absolute) continue;
+        Size cs = child->measure(Constraints::loose(Size{availW, availH}));
+        Rect r = solveOutOfFlow(child->props, cs, contentX, contentY, availW, availH);
+        child->layout(r);
+        absExtentW = std::max(absExtentW, r.x - contentX + r.width);
+        absExtentH = std::max(absExtentH, r.y - contentY + r.height);
+    }
+
+    // 更新 contentSize（基于实际布局：流内容 + absolute 实际范围并集）
     if (vert)
-        contentSize = Size{availW, yCursor - contentY};
+        contentSize = Size{availW, std::max(yCursor - contentY, absExtentH)};
     else
-        contentSize = Size{xCursor - contentX, availH};
+        contentSize = Size{std::max(xCursor - contentX, absExtentW), availH};
 
     // footer 固定布局（底部）
     if (footer) {
@@ -194,9 +218,10 @@ void ListLayout::onDraw(Graphics &g) {
     // ↓↓↓ 新增：可视窗口（把裁剪区换算回未滚动的布局坐标系）
     Rect visRect = {clipX + scrollOffset.x, clipY + scrollOffset.y, clipW, clipH};
 
-    // 绘制子项 + 分割线
-    for (std::size_t i = 0; i < children.size(); ++i) {
-        if (!children[i]->frame.intersects(visRect)) continue;  // 容器自管剔除（滚动感知）
+    // 绘制子项 + 分割线：同级按 z 稳定升序（与 View::iterateChildren 同口径），
+    // 分割线跟随对应子项一起绘制，是否绘制仍按原声明索引 i（末项无分割线）
+    auto paintChildAt = [&](std::size_t i) {
+        if (!children[i]->frame.intersects(visRect)) return;    // 容器自管剔除（滚动感知）
         children[i]->drawForced(g);                             // 跳过全局脏区剔除
 
         // divider 绘制
@@ -212,6 +237,20 @@ void ListLayout::onDraw(Graphics &g) {
                 g.drawRect(divRect, container_.dividerColor);
             }
         }
+    };
+    bool needSort = false;
+    for (auto &c : children) {
+        if (c->props.z != 0) { needSort = true; break; }
+    }
+    if (needSort) {
+        std::vector<std::size_t> order(children.size());
+        for (std::size_t i = 0; i < children.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            return children[a]->props.z < children[b]->props.z;
+        });
+        for (std::size_t i : order) paintChildAt(i);
+    } else {
+        for (std::size_t i = 0; i < children.size(); ++i) paintChildAt(i);
     }
 
     g.restore();    // 恢复裁剪 + 变换
@@ -320,8 +359,23 @@ EventTarget *ListLayout::hitTest(Point p) {
         if (auto *f = footer->hitTest(p)) return f;
     }
     const Point content = {p.x + scrollOffset.x, p.y + scrollOffset.y};
-    for (auto it = children.rbegin(); it != children.rend(); ++it) {    // 逆序：后添加者在上层
-        if (auto *h = (*it)->hitTest(content)) return h;
+    // 同级按 z 稳定降序命中（高 z 在上层优先）；无 z 差异逆序 = 后声明者优先
+    bool needSort = false;
+    for (auto &c : children) {
+        if (c->props.z != 0) { needSort = true; break; }
+    }
+    if (needSort) {
+        std::vector<View *> sorted;
+        sorted.reserve(children.size());
+        for (auto &c : children) sorted.push_back(c.get());
+        std::stable_sort(sorted.begin(), sorted.end(), [](View *a, View *b) { return a->props.z > b->props.z; });
+        for (auto *c : sorted) {
+            if (auto *h = c->hitTest(content)) return h;
+        }
+    } else {
+        for (auto it = children.rbegin(); it != children.rend(); ++it) {    // 逆序：后添加者在上层
+            if (auto *h = (*it)->hitTest(content)) return h;
+        }
     }
     return this;
 }

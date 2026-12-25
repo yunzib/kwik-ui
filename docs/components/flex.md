@@ -44,6 +44,9 @@ alignItems 控制交叉轴对齐、flexWrap 换行；子项 flexGrow / flexShrin
 - **flexGrow / flexShrink**：按"本行"权重分配（不是全局一次）——
   剩余为正按 grow 分、为负按 shrink 收；grow 项未显式指定主轴尺寸时
   从 flexBasis 起步测量（否则基类"填满约束"会把 grow 项测成整行宽）
+- **absolute 脱离流**：`position:"absolute"` 子项不参与分行/弹性分配/容器自动宽高，
+  按共享 out-of-flow 规则相对内容区定位（缺省轴 0、双边拉伸、显式尺寸优先、末尾叠加 x/y）；
+  流式子项的 x/y 作为最终位置偏移叠加，不占主轴/交叉轴空间。
 
 ## 换行与流式布局（flexWrap）
 

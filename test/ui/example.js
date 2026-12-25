@@ -60,8 +60,8 @@ export default () => View({
                     text: "Click", background: "#4CAF50", width: 100, height: 36, borderRadius: 6, fontSize: 14,
                     onClick: (e) => console.log("[Btn] click", e.x, e.y)
                 }),
-                View({
-                    width: 100, height: 36, background: "#FF9800", borderRadius: 6, align: "center",
+                Stack({
+                    width: 100, height: 36, background: "#FF9800", borderRadius: 6, 
                     onHoverEnter: () => console.log("[Hover] In"),
                     onHoverLeave: () => console.log("[Hover] Out")
                 },
@@ -200,28 +200,28 @@ export default () => View({
             Text({ text: "Grid 布局", fontSize: 15, color: "#333", fontWeight: "bold", margin: [0, 0, 8, 0] }),
             Text({ text: "3×2 含跨列 span", fontSize: 11, color: "#999", margin: [0, 0, 6, 0] }),
             Grid({ columns: 3, rows: 2, columnGap: 6, rowGap: 6, margin: [0, 0, 10, 0] }, [
-                View({ gridRow: 0, gridColumn: 0, background: "#F44336", borderRadius: 4, height: 48, align: "center" },
+                Stack({ gridRow: 0, gridColumn: 0, background: "#F44336", borderRadius: 4, height: 48, },
                     [Text({ text: "1", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
-                View({ gridRow: 0, gridColumn: 1, background: "#FF9800", borderRadius: 4, height: 48, align: "center" },
+                Stack({ gridRow: 0, gridColumn: 1, background: "#FF9800", borderRadius: 4, height: 48, },
                     [Text({ text: "2", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
-                View({ gridRow: 0, gridColumn: 2, background: "#4CAF50", borderRadius: 4, height: 48, align: "center" },
+                Stack({ gridRow: 0, gridColumn: 2, background: "#4CAF50", borderRadius: 4, height: 48, },
                     [Text({ text: "3", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
-                View({ gridRow: 1, gridColumn: 0, gridColumnSpan: 2, background: "#2196F3", borderRadius: 4, height: 48, align: "center" },
+                Stack({ gridRow: 1, gridColumn: 0, gridColumnSpan: 2, background: "#2196F3", borderRadius: 4, height: 48, },
                     [Text({ text: "跨 2 列", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
-                View({ gridRow: 1, gridColumn: 2, background: "#9C27B0", borderRadius: 4, height: 48, align: "center" },
+                Stack({ gridRow: 1, gridColumn: 2, background: "#9C27B0", borderRadius: 4, height: 48, },
                     [Text({ text: "5", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
             ]),
             Text({ text: "2×3 含跨行 span", fontSize: 11, color: "#999", margin: [0, 0, 6, 0] }),
             Grid({ columns: 2, rows: 3, columnGap: 6, rowGap: 6 }, [
-                View({ gridRow: 0, gridColumn: 0, gridRowSpan: 2, background: "#E91E63", borderRadius: 4, height: 66, align: "center" },
+                Stack({ gridRow: 0, gridColumn: 0, gridRowSpan: 2, background: "#E91E63", borderRadius: 4, height: 66, },
                     [Text({ text: "跨2行", color: "#fff", fontSize: 12, fontWeight: "bold" })]),
-                View({ gridRow: 0, gridColumn: 1, background: "#00BCD4", borderRadius: 4, height: 30, align: "center" },
+                Stack({ gridRow: 0, gridColumn: 1, background: "#00BCD4", borderRadius: 4, height: 30, },
                     [Text({ text: "A", color: "#fff", fontSize: 13 })]),
-                View({ gridRow: 1, gridColumn: 1, background: "#8BC34A", borderRadius: 4, height: 30, align: "center" },
+                Stack({ gridRow: 1, gridColumn: 1, background: "#8BC34A", borderRadius: 4, height: 30, },
                     [Text({ text: "B", color: "#fff", fontSize: 13 })]),
-                View({ gridRow: 2, gridColumn: 0, background: "#FF5722", borderRadius: 4, height: 30, align: "center" },
+                Stack({ gridRow: 2, gridColumn: 0, background: "#FF5722", borderRadius: 4, height: 30, },
                     [Text({ text: "C", color: "#fff", fontSize: 13 })]),
-                View({ gridRow: 2, gridColumn: 1, background: "#795548", borderRadius: 4, height: 30, align: "center" },
+                Stack({ gridRow: 2, gridColumn: 1, background: "#795548", borderRadius: 4, height: 30, },
                     [Text({ text: "D", color: "#fff", fontSize: 13 })]),
             ]),
         ]),
@@ -296,19 +296,19 @@ export default () => View({
                 width: 267, height: 100, scrollDirection: "vertical", gap: 3,
                 background: "#fafafa", borderRadius: 6, padding: 6, margin: [0, 0, 10, 0]
             }, [
-                View({ height: 28, background: "#F44336", borderRadius: 3, align: "center" },
+                Stack({ height: 28, background: "#F44336", borderRadius: 3, },
                     [Text({ text: "项目 1", color: "#fff", fontSize: 13 })]),
-                View({ height: 28, background: "#E91E63", borderRadius: 3, align: "center" },
+                Stack({ height: 28, background: "#E91E63", borderRadius: 3, },
                     [Text({ text: "项目 2", color: "#fff", fontSize: 13 })]),
-                View({ height: 28, background: "#9C27B0", borderRadius: 3, align: "center" },
+                Stack({ height: 28, background: "#9C27B0", borderRadius: 3, },
                     [Text({ text: "项目 3", color: "#fff", fontSize: 13 })]),
-                View({ height: 28, background: "#673AB7", borderRadius: 3, align: "center" },
+                Stack({ height: 28, background: "#673AB7", borderRadius: 3, },
                     [Text({ text: "项目 4", color: "#fff", fontSize: 13 })]),
-                View({ height: 28, background: "#2196F3", borderRadius: 3, align: "center" },
+                Stack({ height: 28, background: "#2196F3", borderRadius: 3, },
                     [Text({ text: "项目 5", color: "#fff", fontSize: 13 })]),
-                View({ height: 28, background: "#4CAF50", borderRadius: 3, align: "center" },
+                Stack({ height: 28, background: "#4CAF50", borderRadius: 3, },
                     [Text({ text: "项目 6", color: "#fff", fontSize: 13 })]),
-                View({ height: 28, background: "#FF9800", borderRadius: 3, align: "center" },
+                Stack({ height: 28, background: "#FF9800", borderRadius: 3, },
                     [Text({ text: "项目 7", color: "#fff", fontSize: 13 })]),
             ]),
             Text({ text: "水平滚动", fontSize: 11, color: "#999", margin: [0, 0, 4, 0] }),
@@ -316,15 +316,15 @@ export default () => View({
                 width: 267, height: 60, scrollDirection: "horizontal", gap: 4,
                 background: "#fafafa", borderRadius: 6, padding: 6
             }, [
-                View({ width: 80, background: "#F44336", borderRadius: 3, align: "center" },
+                Stack({ width: 80, background: "#F44336", borderRadius: 3, },
                     [Text({ text: "A", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
-                View({ width: 80, background: "#2196F3", borderRadius: 3, align: "center" },
+                Stack({ width: 80, background: "#2196F3", borderRadius: 3, },
                     [Text({ text: "B", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
-                View({ width: 80, background: "#4CAF50", borderRadius: 3, align: "center" },
+                Stack({ width: 80, background: "#4CAF50", borderRadius: 3, },
                     [Text({ text: "C", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
-                View({ width: 80, background: "#FF9800", borderRadius: 3, align: "center" },
+                Stack({ width: 80, background: "#FF9800", borderRadius: 3, },
                     [Text({ text: "D", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
-                View({ width: 80, background: "#9C27B0", borderRadius: 3, align: "center" },
+                Stack({ width: 80, background: "#9C27B0", borderRadius: 3, },
                     [Text({ text: "E", color: "#fff", fontSize: 14, fontWeight: "bold" })]),
             ]),
         ]),
@@ -402,10 +402,10 @@ export default () => View({
             Text({ text: "Image 图片", fontSize: 15, color: "#333", fontWeight: "bold", margin: [0, 0, 8, 0] }),
             Text({ text: "PNG (stb_image)", fontSize: 11, color: "#999", margin: [0, 0, 4, 0] }),
             Flex({ direction: "row", gap: 8, margin: [0, 0, 10, 0] }, [
-                View({ width: 80, height: 80, background: "#f5f5f5", borderRadius: 6, align: "center" }, [
+                Stack({ width: 80, height: 80, background: "#f5f5f5", borderRadius: 6, }, [
                     Image({ src: "../../examples/image/Web Analytics.png", width: 70, height: 70, fit: "contain" })
                 ]),
-                View({ width: 80, height: 80, background: "#f5f5f5", borderRadius: 6, align: "center" }, [
+                Stack({ width: 80, height: 80, background: "#f5f5f5", borderRadius: 6, }, [
                     Image({ src: "../../examples/image/Web Application.png", width: 70, height: 70, fit: "contain" })
                 ]),
             ]),
@@ -422,13 +422,13 @@ export default () => View({
             ]),
             Text({ text: "SVG 图标", fontSize: 11, color: "#999", margin: [0, 0, 4, 0] }),
             Flex({ direction: "row", gap: 8, alignItems: "center" }, [
-                View({ width: 44, height: 44, background: "#e3f2fd", borderRadius: 6, align: "center" }, [
+                Stack({ width: 44, height: 44, background: "#e3f2fd", borderRadius: 6, }, [
                     Image({ src: "../../examples/image/home.svg", width: 36, height: 36, fit: "contain" })
                 ]),
-                View({ width: 44, height: 44, background: "#e8f5e9", borderRadius: 6, align: "center" }, [
+                Stack({ width: 44, height: 44, background: "#e8f5e9", borderRadius: 6, }, [
                     Image({ src: "../../examples/image/菜单.svg", width: 36, height: 36, fit: "contain" })
                 ]),
-                View({ width: 44, height: 44, background: "#fff3e0", borderRadius: 6, align: "center" }, [
+                Stack({ width: 44, height: 44, background: "#fff3e0", borderRadius: 6, }, [
                     Image({ src: "../../examples/image/系统管理.svg", width: 36, height: 36, fit: "contain" })
                 ]),
             ]),

@@ -52,6 +52,7 @@ target_sources(kwik_element
 
             layout/flex_layout.cppm
             layout/grid_layout.cppm
+            layout/out_of_flow.cppm
             layout/stack_layout.cppm
             layout/list_layout.cppm
             layout/radio_group.cppm
@@ -99,6 +100,7 @@ target_sources(kwik_element
 
         src/layout/flex_layout.cpp
         src/layout/grid_layout.cpp
+        src/layout/out_of_flow.cpp
         src/layout/stack_layout.cpp
         src/layout/list_layout.cpp
         src/layout/radio_group.cpp

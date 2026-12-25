@@ -6,6 +6,7 @@ import kwik.element.view;
 import kwik.core.props;
 import kwik.core.types;
 import kwik.core.constraints;
+import kwik.layout.out_of_flow;
 import std;
 
 namespace {
@@ -61,11 +62,11 @@ Size FlexLayout::onMeasure(Constraints constraints) {
     float lineMain = isRow ? contentW : contentH;
     bool wrap = (container_.flexWrap == FlexWrap::Wrap && lineMain < Constraints::INF);
 
-    // ── 测量所有可见子项 ──
+    // ── 测量所有流内可见子项（absolute 脱离流：不参与分行与父自动宽高）──
     std::vector<FlexItem> items;
     bool anyGrowAuto = false;    // 有 flexGrow>0 且主轴尺寸未显式指定的子级
     for (auto &child : children) {
-        if (!child->props.visible) continue;
+        if (!child->props.visible || child->props.absolute) continue;
         bool hasMain = isRow ? (child->props.width.has_value() || child->props.widthPct.has_value())
                              : (child->props.height.has_value() || child->props.heightPct.has_value());
         anyGrowAuto = anyGrowAuto || (child->props.flexGrow > 0 && !hasMain);
@@ -145,10 +146,10 @@ void FlexLayout::onLayout() {
     float measureH = effH - props.padding.vertical();
     bool wrap = (container_.flexWrap == FlexWrap::Wrap && wrapMain < Constraints::INF);
 
-    // ── 第一遍：测量所有可见子项 ──
+    // ── 第一遍：测量所有流内可见子项（absolute 单独走脱离流布局，不占行位）──
     std::vector<FlexItem> items;
     for (auto &child : children) {
-        if (!child->props.visible) continue;
+        if (!child->props.visible || child->props.absolute) continue;
         bool hasMain = isRow ? (child->props.width.has_value() || child->props.widthPct.has_value())
                              : (child->props.height.has_value() || child->props.heightPct.has_value());
         float basis = (child->props.flexGrow > 0 && child->props.flexBasis >= 0) ? child->props.flexBasis : 0;
@@ -247,11 +248,11 @@ void FlexLayout::onLayout() {
                 // 预写 frame 会让 moved 检测失效、拉伸子树跳过重排（画面陈旧）
                 float stretchSz = lineCrossSpace - crossMargin1;
                 if (isRow) {
-                    it.view->layout(
-                        Rect{mainCursor + it.view->props.margin.left, crossCursor + crossMargin0, it.mainSz, stretchSz});
+                    it.view->layout(Rect{mainCursor + it.view->props.margin.left + it.view->props.x,
+                                         crossCursor + crossMargin0 + it.view->props.y, it.mainSz, stretchSz});
                 } else {
-                    it.view->layout(
-                        Rect{crossCursor + crossMargin0, mainCursor + it.view->props.margin.top, stretchSz, it.mainSz});
+                    it.view->layout(Rect{crossCursor + crossMargin0 + it.view->props.x,
+                                         mainCursor + it.view->props.margin.top + it.view->props.y, stretchSz, it.mainSz});
                 }
             } else {
                 // 普通定位：Start / Center / End
@@ -260,10 +261,14 @@ void FlexLayout::onLayout() {
                     crossPos = crossCursor + (lineCrossSpace - crossSz) * 0.5f + crossMargin0;
                 else if (container_.crossAxisAlignment == CrossAlign::End)
                     crossPos = crossCursor + lineCrossSpace - crossSz + crossMargin0;
+                // x/y 统一为最终位置偏移：叠加在流式定位结果之上
                 if (isRow)
-                    it.view->layout(Rect{mainCursor + it.view->props.margin.left, crossPos, it.mainSz, it.crossSz});
+                    it.view->layout(Rect{mainCursor + it.view->props.margin.left + it.view->props.x,
+                                         crossPos + it.view->props.y, it.mainSz, it.crossSz});
                 else
-                    it.view->layout(Rect{crossPos, mainCursor + it.view->props.margin.top, it.crossSz, it.mainSz});
+                    it.view->layout(Rect{crossPos + it.view->props.x,
+                                         mainCursor + it.view->props.margin.top + it.view->props.y, it.crossSz,
+                                         it.mainSz});
             }
             // 主轴游标推进（含 margin + 行内间隔；space* 加宽量对每个间隔生效）
             mainCursor += it.mainSz
@@ -272,5 +277,12 @@ void FlexLayout::onLayout() {
         }
 
         crossCursor += ln.crossSize + container_.gap;   // 进入下一行（行间 gap）
+    }
+
+    // ── 脱离流子项：共享定位器相对 Flex 内容区（frame 减 padding）定位 ──
+    for (auto &child : children) {
+        if (!child->props.visible || !child->props.absolute) continue;
+        Size cs = child->measure(Constraints::loose(Size{contentW, contentH}));
+        child->layout(solveOutOfFlow(child->props, cs, contentX, contentY, contentW, contentH));
     }
 }

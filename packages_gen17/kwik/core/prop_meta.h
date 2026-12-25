@@ -26,7 +26,7 @@
  *      （float→double/bool/Color/EdgeInsets/optional<Transform> 全覆盖）；
  *    - 手写行（函数指针非空）：成员不存在（scale/translateX 等 transform
  *      子结构族、textColor/fontSize 属组件侧桩）或写侧含额外语义
- *      （width/height 清 widthPct、x/y 置 hasExplicit）、值类型不在
+ *      （width/height 清 widthPct）、值类型不在
  *      TypedProp 内（shadow/align/borderStyle/gradient 字符串透传）——
  *      逻辑与旧手写表逐行等价平移。
  *
@@ -181,16 +181,14 @@ inline constexpr KeyMeta kPropKeys[] = {
     {"padding",             PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false},      // 生成
     {"margin",              PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false},      // 生成
 
-    // ── 位置（绝对定位；Layout 标志：setProperty/动画改 x/y 须 requestLayout
-    //    重排，否则仅改 props.x 而 frame 不更新）──
+    // ── 定位偏移（x/y 统一为最终位置偏移：叠加在流式/绝对定位结果上，不触发脱流；
+    //    Layout 标志：setProperty/动画改坐标须 requestLayout 重排刷新 frame）──
     {"x",                   PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
      [](const ViewProps &p) -> TypedProp {
          return static_cast<double>(p.x);
      },
      [](ViewProps &p, const TypedProp &v) {
          p.x = static_cast<float>(std::get<double>(v));
-         p.hasExplicitX = true;    // 总线写 x 视同 parse 期显式定位（镜像 props_parser）——
-                                    // 不置标志则布局定位门不开，新值被流式布局静默忽略
      }},
     {"y",                   PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
      [](const ViewProps &p) -> TypedProp {
@@ -198,12 +196,63 @@ inline constexpr KeyMeta kPropKeys[] = {
      },
      [](ViewProps &p, const TypedProp &v) {
          p.y = static_cast<float>(std::get<double>(v));
-         p.hasExplicitY = true;    // 同 x：镜像 parse 期语义，否则定位门不开
      }},
-    {"absTop",              PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false},       // 生成
-    {"absLeft",             PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false},       // 生成
-    {"absRight",            PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false},       // 生成
-    {"absBottom",           PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false},       // 生成
+    // ── 绝对定位四边 inset：运行时短名映射 ViewProps::abs* 哨兵字段（-1=自动），
+    //    各布局容器共享同一定位语义；旧生成行 absTop/absLeft/absRight/absBottom 已退役 ──
+    {"top",                 PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
+     [](const ViewProps &p) -> TypedProp {
+         return static_cast<double>(p.absTop);
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         p.absTop = static_cast<float>(std::get<double>(v));
+     }},
+    {"left",                PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
+     [](const ViewProps &p) -> TypedProp {
+         return static_cast<double>(p.absLeft);
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         p.absLeft = static_cast<float>(std::get<double>(v));
+     }},
+    {"right",               PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
+     [](const ViewProps &p) -> TypedProp {
+         return static_cast<double>(p.absRight);
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         p.absRight = static_cast<float>(std::get<double>(v));
+     }},
+    {"bottom",              PropUnit::Px,     PropFlags::Layout | PropFlags::Anim, false,
+     [](const ViewProps &p) -> TypedProp {
+         return static_cast<double>(p.absBottom);
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         p.absBottom = static_cast<float>(std::get<double>(v));
+     }},
+    // position：字符串映射 ViewProps::absolute（reader 回显 "absolute"/"relative"，
+    // writer 仅 "absolute" 置位，与 parse 期一致）；Layer 自身 position 锚点由
+    // LayerView 覆写拦截，不进本行
+    {"position",            PropUnit::None,   PropFlags::Layout, false,
+     [](const ViewProps &p) -> TypedProp {
+         return std::string(p.absolute ? "absolute" : "relative");
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         // 类型不匹配经 writePropChecked 捕获并拒绝（与生成行 std::get 口径一致）
+         p.absolute = (std::get<std::string>(v) == "absolute");
+     }},
+    // z：层叠优先级（int↔double 手写行；不参与布局，仅触发重绘/父级引用段重排）
+    {"z",                   PropUnit::None,   PropFlags::None,   false,
+     [](const ViewProps &p) -> TypedProp {
+         return static_cast<double>(p.z);
+     },
+     [](ViewProps &p, const TypedProp &v) {
+         // 宽容提取：parse 期记录 Float、绑定链产 double，直调可能携 int64/字符串；
+         // 四舍五入到整数层叠值（与 parseViewProps 同口径）；非有限值丢弃、
+         // 超出 int 范围夹紧，避免 lround/窄化溢出 UB
+         if (auto f = typedToFloat(v); f && std::isfinite(*f)) {
+             double r = std::round(static_cast<double>(*f));
+             r = std::clamp(r, -2147483648.0, 2147483647.0);
+             p.z = static_cast<int>(r);
+         }
+     }},
 
     // ── 文字（textColor/fontSize 属 TextContent（Text 组件持有），基类
     //    条目为桩——动画路径经子类覆写处理）──
@@ -263,7 +312,9 @@ inline constexpr KeyMeta kPropKeys[] = {
 
     // ── 布局枚举/装饰：值类型不在 TypedProp 内——reader 恒 monostate，
     //    总线字符串形态原样透传给 writer，经 core 同源 parse 函数解析 ──
-    {"align",               PropUnit::None,   PropFlags::Layout, false,
+    // align 已废弃：保留解析与写入以兼容旧代码/避免未知属性告警，但不再参与布局
+    // （无 Layout 标志，运行期写入不触发重排；脱离流统一只认 position:"absolute"）
+    {"align",               PropUnit::None,   PropFlags::None,   false,
      [](const ViewProps &) -> TypedProp { return std::monostate{}; },
      [](ViewProps &p, const TypedProp &v) {
          if (auto *s = std::get_if<std::string>(&v)) { p.align = parseAlign(*s); }

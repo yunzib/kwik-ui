@@ -60,6 +60,9 @@ stretch 填满格子），无显式 height 且父无界时按每行内容高自�
 - **alignItems 双语义**：Grid 的 `alignItems` 控制格内垂直对齐（默认
   stretch）；Flex 容器同名属性仍控制交叉轴对齐（默认 start），两者互不
   影响。
+- **absolute 脱离流**：`position:"absolute"` 子项不占格、不参与自动排布/行高/自动宽高，
+  按共享 out-of-flow 规则相对 Grid 内容区定位（缺省轴 0、双边拉伸、显式尺寸优先、末尾叠加 x/y）；
+  流式子项在格内对齐结果之上叠加 x/y 最终偏移。
 - demo：test/ui/grid.js（example.exe grid）。
 
 ## 关联

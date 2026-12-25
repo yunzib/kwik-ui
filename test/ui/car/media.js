@@ -56,6 +56,6 @@ export default Flex({ direction: "column", padding: 16, gap: 12 }, [
                  [Text({ text: (S.media.track === i ? "▶ " : "  ") + tr.t, fontSize: 13, width: 240,
                          color: S.media.track === i ? "@primary" : "@onSurface" }),
                   Text({ text: tr.a, fontSize: 12, color: "@onSurfaceVariant", flexGrow: 1 }),
-                  Text({ text: tr.d, fontSize: 12, color: "@onSurfaceVariant", width: 44, align: "right" })]))),
+                  Text({ text: tr.d, fontSize: 12, color: "@onSurfaceVariant", width: 44, textAlign: "right" })]))),
     ]),
 ]);

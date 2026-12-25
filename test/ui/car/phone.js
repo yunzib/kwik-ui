@@ -13,7 +13,7 @@ const ICON = (n, w, h) =>
 
 // ── 拨号键（Flex 容器流式居中；无字母键只有数字行）──
 const dialKey = (i, col, row, num, letters) =>
-    Flex({ id: `pKey${i}`, x: 285 + col * 84, y: 192 + row * 84,
+    Flex({ position: "absolute", id: `pKey${i}`, x: 285 + col * 84, y: 192 + row * 84,
            width: 72, height: 72, borderRadius: 36,
            background: [255, 255, 255, 15],
            direction: "column", alignItems: "center",
@@ -25,17 +25,17 @@ const dialKey = (i, col, row, num, letters) =>
 // ── 最近通话一行（单容器 View + 子元素行内局部坐标，杜绝嵌套数组）──
 const contactRow = (i, letter, name, time) => {
     const y = 76 + i * 68;
-    return View({ id: `pContact${i}`, x: 834, y: y, width: 312, height: 68,
+    return View({ position: "absolute", id: `pContact${i}`, x: 834, y: y, width: 312, height: 68,
                   borderRadius: 12, background: [255, 255, 255, 4] },
-        [Flex({ x: 12, y: 12, width: 44, height: 44, borderRadius: 22,
+        [Flex({ position: "absolute", x: 12, y: 12, width: 44, height: 44, borderRadius: 22,
                 gradient: "linear 135 #FF6B3540 #00D4FF4D",
                 direction: "row", alignItems: "center", justifyContent: "center" },
             [Text({ text: letter, fontSize: 16, fontWeight: "600",
                     color: "#FFFFFF" })]),
-         Text({ x: 70, y: 15, text: name, fontSize: 14,
+         Text({ position: "absolute", x: 70, y: 15, text: name, fontSize: 14,
                 fontWeight: "500", color: "#FFFFFF" }),
-         Text({ x: 70, y: 36, text: time, fontSize: 12, color: "#FFFFFF66" }),
-         Image({ src: "../../test/ui/car/icons/p_call_c.svg", x: 280,
+         Text({ position: "absolute", x: 70, y: 36, text: time, fontSize: 12, color: "#FFFFFF66" }),
+         Image({ position: "absolute", src: "../../test/ui/car/icons/p_call_c.svg", x: 280,
                  y: 24, width: 20, height: 20 })]);
 };
 
@@ -55,14 +55,14 @@ const CONTACTS = [
 
 export default View({}, [
     // ① 背景：垂直渐变深底
-    View({ x: 0, y: 0, width: 1170, height: 680,
+    View({ position: "absolute", x: 0, y: 0, width: 1170, height: 680,
            gradient: "linear 180 #0c0e16 #10141e" }, []),
 
     // ② 左区：标题 + 号码显示（Flex 居中容器）
-    Flex({ x: 0, y: 64, width: 810, direction: "row",
+    Flex({ position: "absolute", x: 0, y: 64, width: 810, direction: "row",
            justifyContent: "center" },
         [Text({ text: "电话", fontSize: 24, fontWeight: "bold", color: "#FFFFFF" })]),
-    Flex({ id: "pNum", x: 0, y: 118, width: 810, direction: "row",
+    Flex({ position: "absolute", id: "pNum", x: 0, y: 118, width: 810, direction: "row",
            justifyContent: "center" },
         [Text({ text: "输入号码", fontSize: 36, fontWeight: "300",
                 color: [255, 255, 255, 51] })]),
@@ -71,18 +71,18 @@ export default View({}, [
     ...KEYS.map((k, idx) => dialKey(idx + 1, idx % 3, Math.floor(idx / 3), k[0], k[1])),
 
     // ④ 动作行：绿色拨打钮居左区中轴 x405 + 透明退格钮
-    Flex({ id: "pCall", x: 373, y: 536, width: 64, height: 64, borderRadius: 32,
+    Flex({ position: "absolute", id: "pCall", x: 373, y: 536, width: 64, height: 64, borderRadius: 32,
            background: "#00C853", direction: "row", alignItems: "center",
            justifyContent: "center" },
         [ICON("p_call", 26, 26)]),
-    Flex({ id: "pBack", x: 461, y: 540, width: 56, height: 56, borderRadius: 28,
+    Flex({ position: "absolute", id: "pBack", x: 461, y: 540, width: 56, height: 56, borderRadius: 28,
            direction: "row", alignItems: "center", justifyContent: "center" },
         [ICON("p_backspace", 24, 24)]),
 
     // ⑤ 右栏底板 + 分隔线 + 标题
-    View({ x: 810, y: 0, width: 360, height: 680, background: [255, 255, 255, 8] }, []),
-    View({ x: 810, y: 0, width: 1, height: 680, background: [255, 255, 255, 21] }, []),
-    Text({ x: 834, y: 32, text: "最近通话", fontSize: 18, fontWeight: "bold", color: "#FFFFFF" }),
+    View({ position: "absolute", x: 810, y: 0, width: 360, height: 680, background: [255, 255, 255, 8] }, []),
+    View({ position: "absolute", x: 810, y: 0, width: 1, height: 680, background: [255, 255, 255, 21] }, []),
+    Text({ position: "absolute", x: 834, y: 32, text: "最近通话", fontSize: 18, fontWeight: "bold", color: "#FFFFFF" }),
 
     // ⑥ 联系人 ×4
     ...CONTACTS.map((c, i) => contactRow(i, c[0], c[1], c[2])),

@@ -2,8 +2,8 @@ import { View, Text, Input, TextArea, Root, Keyboard, setProp } from 'kwikui';
 
 // ── 双列小按钮助手：row(左钮, 右钮)；demo 页控制面板（位置三件套可现场改） ──
 const mkBtn = (label, bg, x, onClick) =>
-    View({ x, y: 0, width: 196, height: 40, background: bg, borderRadius: 6, onClick },
-        [Text({ text: label, x: 12, y: 12, color: "#fff", fontSize: 14 })]);
+    View({ position: "absolute", x, y: 0, width: 196, height: 40, background: bg, borderRadius: 6, onClick },
+        [Text({ position: "absolute", text: label, x: 12, y: 12, color: "#fff", fontSize: 14 })]);
 const row = (a, b) => View({ width: 400, height: 40, margin: [0, 0, 8, 0] }, [a, b]);
 
 export default () => Root(

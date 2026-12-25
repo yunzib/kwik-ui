@@ -37,7 +37,7 @@ export const meta = {
             ['无界父内 "50%"', { zh: '不生效', en: 'No effect' }, '-', { zh: '父给固定尺寸或换有界轴', en: 'Give parent fixed size or bounded axis' }],
             ['margin/padding "5%"', { zh: 'v1 不支持', en: 'v1 unsupported' }, '-', { zh: '改用 px 四元组', en: 'Use pixel edge values' }],
             ['Table 行数过多', { zh: '无内置滚动', en: 'No built-in scroll' }, '-', { zh: '外包 List / ScrollView', en: 'Wrap in List / ScrollView' }],
-            ['双轴画布内百分比定位', { zh: 'both 双轴无界', en: 'both = unbounded' }, '-', { zh: '用 x/y 绝对摆放', en: 'Use x/y absolute' }],
+            ['双轴画布内百分比定位', { zh: 'both 双轴无界', en: 'both = unbounded' }, '-', { zh: '用 position:"absolute" + x/y 绝对摆放', en: 'Use position:"absolute" + x/y' }],
             ['满宽卡片内文本居中看不出', { zh: '未显式 width', en: 'No explicit width' }, '-', { zh: '设 width（含 "50%"）', en: 'Set width (incl. "50%")' }],
         ] },
     ],
@@ -78,8 +78,9 @@ const L = {
     pct1: { zh: '父容器尺寸有界（固定宽/高或 tight 约束）才解析；父为自适应（无界）时百分比回退为内容自适应，不报错。', en: 'Resolved only when parent is bounded; falls back to content-driven when parent is unbounded, no error.' },
     pct2: { zh: 'v1 仅支持 View/Flex 自身的 width/height 百分比；margin/padding 百分比暂不支持。', en: 'v1 supports width/height percentages on View/Flex only; not on margin/padding.' },
 
-    pos1: { zh: 'position: "relative"（默认）参与所在容器布局；"absolute" 脱离布局，靠 top/left/right/bottom 定位（-1 = 自动）。', en: 'relative (default) participates in container layout; absolute leaves layout, positioned via top/left/right/bottom (-1 = auto).' },
-    pos2: { zh: 'z（默认 0）在同级间决定前后，越大越靠前，不改变命中结构。', en: 'z (default 0) decides paint order among siblings; does not change hit-test structure.' },
+    pos1: { zh: 'position: "relative"（默认）参与所在容器布局；"absolute" 脱离布局（不占流位/不参与父自动宽高），由共享定位器相对直接父内容区用 top/left/right/bottom（-1 = 自动；缺省轴 0、同轴双边无显式尺寸拉伸、显式尺寸优先）定位；x/y 为最终位置偏移。', en: 'relative (default) participates in container layout; absolute leaves flow (no slot, ignored by auto size), positioned by shared out-of-flow rules via top/left/right/bottom (-1 = auto; default axis 0, stretch both insets without explicit size, explicit size wins); x/y are final offsets.' },
+    pos1b: { zh: '所有布局容器（View / Flex / Grid / Stack / ScrollView / Layer / List）共用同一定位模型；align 已废弃（仅保留解析，不再触发布局/脱流）；LazyList 虚拟行仅流内。', en: 'All layout containers (View / Flex / Grid / Stack / ScrollView / Layer / List) share one positioning model; align is deprecated (parsed only, no layout/out-of-flow effect); LazyList virtual rows stay in-flow.' },
+    pos2: { zh: 'z（默认 0）在同级间决定绘制与命中顺序：绘制按 z 升序（同 z 保持声明序），命中按 z 降序（值越大越优先）。', en: 'z (default 0) orders siblings for painting and hit-testing: paint in ascending z (ties keep declaration order), hit-test in descending z (higher wins).' },
     pos3: { zh: 'Stack 的层叠模型 = 子项同 Z 轴堆叠 + absolute 精确放置的容器化表达。', en: 'Stack = children stacked on the same Z axis + absolute placement, containerized.' },
     pos4: { zh: '真正浮在最上层的内容不属于 View 树层叠，走 Layer 统一浮层（LayerStack 图层，不被祖先裁剪）。', en: 'Content truly above everything goes through Layer (LayerStack, not clipped by ancestors).' },
 
@@ -148,7 +149,7 @@ const CONTAINER_ROWS = [
     ['Grid', { zh: 'gridRow/gridColumn 网格坐标（可跨行跨列）', en: 'gridRow/gridColumn coords (span ok)' }, { zh: '无', en: 'No' }, { zh: '二维网格', en: '2D grid' }],
     ['Stack', { zh: '子项同 Z 层堆叠 + absolute 精确放置', en: 'Same-Z stack + absolute' }, { zh: '无', en: 'No' }, { zh: '叠加/画布', en: 'Overlay/canvas' }],
     ['List', { zh: '单轴自动堆叠，超容器即滚动', en: 'Single-axis auto-stack, scrolls on overflow' }, { zh: '内置（无滚动条）', en: 'Built-in (no bar)' }, { zh: '静态/内容自适应列表', en: 'Static list' }],
-    ['ScrollView', { zh: '不干预子布局，裁剪视口按包围盒滚动', en: 'No child layout; clip+scroll by bounding box' }, { zh: '内置（比例滚动条）', en: 'Built-in (proportional bar)' }, { zh: '任意可滚内容、双轴画布', en: 'Scrollable, dual-axis canvas' }],
+    ['ScrollView', { zh: '不干预子布局，裁剪视口按实际 frame 包围盒滚动', en: 'No child layout; clip+scroll by actual frame bbox' }, { zh: '内置（比例滚动条）', en: 'Built-in (proportional bar)' }, { zh: '任意可滚内容、双轴画布', en: 'Scrollable, dual-axis canvas' }],
     ['LazyList', { zh: '虚拟化窗口，仅可视区+overscan 构建', en: 'Virtualized window; only visible+overscan built' }, { zh: '内置（v1 无滚动条）', en: 'Built-in (v1 no bar)' }, { zh: '千/万行大数据集', en: 'Large datasets' }],
 ];
 const containerTable = (w) => {
@@ -179,7 +180,7 @@ const PIT_ROWS = [
     [{ zh: 'margin/padding 写 "5%"', en: 'margin/padding "5%"' }, { zh: 'v1 不支持其百分比', en: 'v1 does not support % on these' }, { zh: '用 px 四元组', en: 'Use pixel edge values' }],
     [{ zh: '满宽卡片内文本居中看不出偏移', en: 'Centered text in full-width card' }, { zh: '未显式 width，文本自适应收紧', en: 'No explicit width, text shrinks' }, { zh: '设 width（含 "50%"）', en: 'Set width (incl. "50%")' }],
     [{ zh: 'Table 行数多显示不全', en: 'Table too many rows' }, { zh: '无内置滚动', en: 'No built-in scroll' }, { zh: '外包 List / ScrollView', en: 'Wrap in List / ScrollView' }],
-    [{ zh: '双轴画布内靠百分比定位', en: 'Percentage in dual-axis canvas' }, { zh: 'both 双轴无界', en: 'both = unbounded' }, { zh: '用 x/y 绝对摆放', en: 'Use x/y absolute' }],
+    [{ zh: '双轴画布内靠百分比定位', en: 'Percentage in dual-axis canvas' }, { zh: 'both 双轴无界', en: 'both = unbounded' }, { zh: '用 position:"absolute" + x/y 绝对摆放', en: 'Use position:"absolute" + x/y' }],
 ];
 const pitTable = (w) => {
     const cols = grid(w, [0.30, 0.28, 0.42]);
@@ -249,9 +250,9 @@ ScrollView({ direction: "vertical", height: 330 },
 ScrollView({ direction: "horizontal", height: 80 },
     [Flex({ direction: "row" }, chips)]);
 
-// both = 双轴无界大画布，子项用 x/y 定位
+// both = 双轴无界大画布，子项用 position:"absolute" + x/y 定位
 ScrollView({ direction: "both", height: 400 },
-    cells.map(c => View({ width: 145, height: 92,
+    cells.map(c => View({ position: "absolute", width: 145, height: 92,
                           x: c.x, y: c.y })));`;
 
 const C2f = `// test/ui/lazylist.js —— 虚拟化 + header/footer
@@ -366,6 +367,7 @@ export const content = (innerW = 884) => [
     h(t(L.s74)),
     demoCard(demo3(), innerW),
     bullet(t(L.pos1), innerW),
+    bullet(t(L.pos1b), innerW),
     bullet(t(L.pos2), innerW),
     bullet(t(L.pos3), innerW),
     bullet(t(L.pos4), innerW),

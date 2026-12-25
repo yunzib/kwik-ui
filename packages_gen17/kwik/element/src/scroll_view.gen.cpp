@@ -2,7 +2,9 @@
 // scroll_view.cpp — ScrollView 通用滚动视口实现
 //
 // 三块核心：
-//   ① onMeasure/onLayout   — 子节点不干预布局，内容原点 + x/y 摆放，包围盒并集
+//   ① onMeasure/onLayout   — 子节点不干预布局：普通子项按内容原点 + x/y 摆放，
+//                            position:"absolute" 走共享脱离流定位器（inset 相对内容区）；
+//                            内容总尺寸按实际 frame 包围盒计算
 //   ② onDraw               — 裁剪视口 + translate(-scrollOffset) + 可视剔除 + drawForced
 //   ③ onEvent/hitTest      — 滚动条拖拽（PointerDown/Pan*）+ 点轨道跳转 + 视口内命中
 // ============================================================================
@@ -17,6 +19,7 @@
 #include "kwik/core/props.h"
 #include "kwik/core/types.h"
 #include "kwik/core/constraints.h"
+#include "kwik/element/layout/out_of_flow.h"
 #include "kwik/render/graphics.h"
 #include "kwik/event/event.h"
 #include "kwik/element/scroll_physics.h"
@@ -64,7 +67,29 @@ Constraints ScrollView::childConstraints(float availW, float availH) const {
 }
 
 // ============================================================================
-// onMeasure — 视口尺寸固定，内容尺寸 = 子节点包围盒并集
+// 子节点目标 frame — 自由摆放 / absolute 统一入口
+// 普通子项：内容原点 + x/y + margin；absolute：共享定位器相对内容区（x/y 由定位器叠加）
+// 返回相对内容区坐标系的矩形（contentX/contentY 传 0 时用于测量预算）
+// ============================================================================
+static Rect scrollChildRect(const ViewProps &p, Size cs, float contentX, float contentY, float areaW, float areaH) {
+    if (p.absolute) return solveOutOfFlow(p, cs, contentX, contentY, areaW, areaH);
+    return Rect{contentX + p.x + p.margin.left, contentY + p.y + p.margin.top, cs.width, cs.height};
+}
+
+// 内容总尺寸（相对内容区原点）：按子项实际 frame 的右/下边界取并集
+static Size scrollContentExtent(const std::vector<std::unique_ptr<View>> &children, float originX, float originY) {
+    float maxW = 0.0f, maxH = 0.0f;
+    for (const auto &child : children) {
+        if (!child->props.visible) continue;
+        const Rect &f = child->frame;
+        maxW = std::max(maxW, f.x - originX + f.width + (child->props.absolute ? 0.0f : child->props.margin.right));
+        maxH = std::max(maxH, f.y - originY + f.height + (child->props.absolute ? 0.0f : child->props.margin.bottom));
+    }
+    return {maxW, maxH};
+}
+
+// ============================================================================
+// onMeasure — 视口尺寸固定；内容尺寸按子项预测 frame 计算（onLayout 再按实际 frame 刷新）
 // ============================================================================
 Size ScrollView::onMeasure(Constraints constraints) {
     // ① 视口尺寸：props 指定或填满父容器（固定，不随内容自适应）
@@ -77,15 +102,14 @@ Size ScrollView::onMeasure(Constraints constraints) {
     float availW = std::max(0.0f, selfW - props.padding.horizontal() - barW);
     float availH = std::max(0.0f, selfH - props.padding.vertical() - barH);
 
-    // ③ 测量子节点，累积包围盒并集（含 x/y 偏移 + margin，与 onLayout 一致）
+    // ③ 测量子节点并按最终摆放规则预算内容包围盒（absolute 相对内容区，普通子项内容原点 + x/y）
     float maxW = 0.0f, maxH = 0.0f;
     for (auto &child : children) {
         if (!child->props.visible) continue;
         Size cs = child->measure(childConstraints(availW, availH));
-        float cx = child->props.x + child->props.margin.left;
-        float cy = child->props.y + child->props.margin.top;
-        maxW = std::max(maxW, cx + cs.width + child->props.margin.right);
-        maxH = std::max(maxH, cy + cs.height + child->props.margin.bottom);
+        Rect r = scrollChildRect(child->props, cs, 0.0f, 0.0f, availW, availH);
+        maxW = std::max(maxW, r.x + r.width + (child->props.absolute ? 0.0f : child->props.margin.right));
+        maxH = std::max(maxH, r.y + r.height + (child->props.absolute ? 0.0f : child->props.margin.bottom));
     }
     contentSize_ = {maxW, maxH};
 
@@ -94,25 +118,21 @@ Size ScrollView::onMeasure(Constraints constraints) {
 }
 
 // ============================================================================
-// onLayout — 子节点在内容原点 + x/y 摆放，更新 contentSize_ 并 clamp
+// onLayout — 普通子项内容原点 + x/y；absolute 共享定位器；contentSize_ 按实际 frame 包围盒刷新
 // ============================================================================
 void ScrollView::onLayout() {
     float contentX = frame.x + props.padding.left;
     float contentY = frame.y + props.padding.top;
     Rect vp = viewport();
 
-    float maxW = 0.0f, maxH = 0.0f;
     for (auto &child : children) {
         if (!child->props.visible) continue;
         Size cs = child->measure(childConstraints(vp.width, vp.height));
         // 子节点 frame 使用"未滚动坐标系"（与 onDraw 的 translate(-scrollOffset) 对应）
-        float cx = contentX + child->props.x + child->props.margin.left;
-        float cy = contentY + child->props.y + child->props.margin.top;
-        child->layout(Rect{cx, cy, cs.width, cs.height});
-        maxW = std::max(maxW, cx - contentX + cs.width + child->props.margin.right);
-        maxH = std::max(maxH, cy - contentY + cs.height + child->props.margin.bottom);
+        child->layout(scrollChildRect(child->props, cs, contentX, contentY, vp.width, vp.height));
     }
-    contentSize_ = {maxW, maxH};
+    // 内容总尺寸由实际 frame 包围盒计算（含 absolute 定位/拉伸与 x/y 偏移后的真实范围）
+    contentSize_ = scrollContentExtent(children, contentX, contentY);
 
     clampScroll();
 }
@@ -148,9 +168,24 @@ void ScrollView::onDraw(Graphics &g) {
     // 可视窗口：把裁剪区换算回未滚动坐标系，供子节点剔除（滚动感知）
     Rect visRect = {vp.x + scrollOffset_.x, vp.y + scrollOffset_.y, vp.width, vp.height};
 
+    // 同级 z 序：与 View::iterateChildren 同口径（稳定升序，同 z 保持声明序）；
+    // 无 z 差异走原声明序遍历，避免每帧分配排序数组
+    auto paintChild = [&](View *c) {
+        if (!c->frame.intersects(visRect)) return;    // 容器自管剔除（滚动感知）
+        c->drawForced(g);                             // 跳过全局脏区剔除（恒录制）
+    };
+    bool needSort = false;
     for (auto &c : children) {
-        if (!c->frame.intersects(visRect)) continue;    // 容器自管剔除（滚动感知）
-        c->drawForced(g);                               // 跳过全局脏区剔除（恒录制）
+        if (c->props.z != 0) { needSort = true; break; }
+    }
+    if (needSort) {
+        std::vector<View *> sorted;
+        sorted.reserve(children.size());
+        for (auto &c : children) sorted.push_back(c.get());
+        std::stable_sort(sorted.begin(), sorted.end(), [](View *a, View *b) { return a->props.z < b->props.z; });
+        for (auto *c : sorted) paintChild(c);
+    } else {
+        for (auto &c : children) paintChild(c.get());
     }
     g.restore();    // 恢复裁剪 + 变换
 

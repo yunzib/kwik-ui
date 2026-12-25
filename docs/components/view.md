@@ -53,17 +53,17 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
     "backdropBlur": "number",          // 液态玻璃背板高斯模糊 σ（px, 默认 0=关闭; >0 就地模糊下层内容作底色）
     "backdropRefraction": "number",    // 液态玻璃边缘折射偏移（px, 默认 0=关闭; 边缘带按法线弯折采样原始内容）
     "backdropSpecular": "0.0-1.0",     // 液态玻璃边缘 rim 高光强度（默认 0=关闭）
-    "z": "number",                     // 层级优先级 (默认 0，越大越靠前)
+    "z": "number",                     // 同级层叠优先级 (默认 0；绘制升序、命中降序，同 z 保持声明序)
 
-    // ── 定位 ──
-    "position": "\"relative\" | \"absolute\"",  // 定位模式 (默认 "relative")
-    "top": "number",                   // 绝对定位上边距 (-1=自动)
-    "left": "number",                  // 绝对定位左边距 (-1=自动)
-    "right": "number",                 // 绝对定位右边距 (-1=自动)
-    "bottom": "number",                // 绝对定位下边距 (-1=自动)
-    "x": "number",                     // 显式 X 偏移
-    "y": "number",                     // 显式 Y 偏移
-    "align": "string",                 // 子项对齐 (见下方说明，默认 "default")
+    // ── 定位（所有布局容器统一，见下方「定位模型」）──
+    "position": "\"relative\" | \"absolute\"",  // 定位模式 (默认 "relative")；absolute 脱离所在容器流布局
+    "top": "number",                   // 绝对定位上边距 inset (-1=自动；相对直接父内容区)
+    "left": "number",                  // 绝对定位左边距 inset (-1=自动)
+    "right": "number",                 // 绝对定位右边距 inset (-1=自动；同轴双边且无显式尺寸 → 拉伸)
+    "bottom": "number",                // 绝对定位下边距 inset (-1=自动)
+    "x": "number",                     // 最终位置偏移 X（叠加在流式/绝对定位结果上，不触发脱流）
+    "y": "number",                     // 最终位置偏移 Y
+    "align": "string",                 // 已废弃：保留解析以兼容旧代码，不再触发布局或脱离流
 
     // ── Flex 子项 ──
     "flexGrow": "number",              // Flex 放大因子 (默认 0)
@@ -98,9 +98,38 @@ ViewProps 是 View 的基础属性， 所有组件继承以下属性：
 }
 ```
 
+## 定位模型
+
+所有布局容器（View / Flex / Grid / Stack / ScrollView / Layer / List）共用同一定位语义：
+
+- **`position`**：`"relative"`（默认）参与所在容器流布局；`"absolute"` 脱离流
+  （不占流位、不参与父自动宽高），由共享 out-of-flow 定位器相对**直接父内容区**
+  （padding 内可用区）定位。
+- **四边 inset（`top`/`left`/`right`/`bottom`）**：仅 absolute 消费，`-1` = 自动。
+  缺省轴按 0 起（内容区左上角）；只写一侧贴该侧；同轴两侧都设且该轴无显式尺寸
+  （px 或百分比）→ 拉伸填满两 inset 之间；**显式尺寸优先**（写了显式尺寸只锚定不拉伸）。
+- **`x` / `y`**：最终位置偏移（默认 0），叠加在流式或绝对定位结果之上；不再触发
+  脱离流，也不参与父级流测量。
+- **`align`**：**已废弃**。为兼容旧代码保留解析与属性名（写入不报未知属性），但不再
+  触发布局或脱离流；需要居中请用 Stack（默认居中）、Flex 对齐或 `position:"absolute"`。
+- 容器差异：Stack 普通子项默认双向居中；ScrollView 普通子项按内容原点 + x/y 自由
+  摆放，内容总尺寸按实际 frame 包围盒计算；Layer 自由模式以 base 内容原点为基准；
+  LazyList 虚拟行仅支持流内（行根节点不脱流，行内子节点支持 absolute）。
+- 旧代码中「View 子项写 `x`/`y` 即绝对定位」已迁移为 `position:"absolute"` + `x`/`y`
+  （或 `top`/`left`）。
+
+```js
+// absolute 定位：缺省轴从内容区左上角 0 起；四角锚定与拉伸
+Stack({ width: 200, height: 120 }, [
+    View({ position: "absolute", top: 10, left: 10, width: 40, height: 40 }),
+    View({ position: "absolute", bottom: 10, right: 10, width: 40, height: 40 }),
+    View({ position: "absolute", left: 10, right: 10, top: 60, height: 20 }),  // 水平拉伸
+]);
+```
+
 > **拖拽（pan 手势）**：`onPanBegin` → `onPanMove`（多次）→ `onPanEnd` 三段
-> 构成一次拖动生命周期；`e.dx/e.dy` 为相对按下点的累计位移，配合
-> `x`/`y` 属性即可实现自由拖动定位（docsite View 页「拖拽交互」有完整
+> 构成一次拖动生命周期；`e.dx/e.dy` 为相对按下点的累计位移，配合脱离流子项的
+> `x`/`y` 偏移即可实现自由拖动定位（docsite View 页「拖拽交互」有完整
 > 示例）。绑定即消费；未消费的 pan 事件沿祖先上溯——在容器上声明
 > `onPanMove` 即可接住子级上发起的拖动。Slider/滚动条/可选文本等自带
 > 拖拽语义的组件自身消费 pan，这些槽位不会触发。
@@ -224,13 +253,13 @@ View({
 
 ```js
 // 遮罩不挡下层按钮：点击穿透到 under（test/ui/pointer_cursor.js）
-View({ id: "under", x: 0, y: 0, width: 220, height: 48, /* Button */ }),
-View({ x: 80, y: 20, width: 260, height: 112,
+View({ id: "under", position: "absolute", x: 0, y: 0, width: 220, height: 48, /* Button */ }),
+View({ position: "absolute", x: 80, y: 20, width: 260, height: 112,
        background: "rgba(66,133,244,0.18)", pointerEvents: "none" }),
 
 // 容器空白区放行、子按钮照常命中
 View({ width: 364, height: 160, pointerEvents: "box-none" }, [
-    Button({ x: 20, y: 40, width: 200, height: 48 }),
+    Button({ position: "absolute", x: 20, y: 40, width: 200, height: 48 }),
 ])
 ```
 
@@ -277,23 +306,23 @@ Input({ cursor: "text" })                            // 输入框按需声明文
 
 ```js
 // 45° 旋转的圆角矩形（填充+描边均旋转）
-View({ x: 60, y: 60, width: 120, height: 60,
+View({ position: "absolute", x: 60, y: 60, width: 120, height: 60,
        background: "#4CAF50", borderRadius: 12,
        borderWidth: 2, borderColor: "#2E7D32",
        transform: "0,0,45,1" }),
 
 // 负角度 + 放大复合
-View({ x: 300, y: 240, width: 120, height: 60,
+View({ position: "absolute", x: 300, y: 240, width: 120, height: 60,
        background: "#9C27B0", borderRadius: 8,
        transform: "0,0,-20,1.2" }),
 
 // 90° 指针（细长矩形绕中心转）
-View({ x: 300, y: 100, width: 100, height: 10,
+View({ position: "absolute", x: 300, y: 100, width: 100, height: 10,
        background: "#FF5722", borderRadius: 5,
        transform: "0,0,90,1" }),
 
 // ② 旋转 30° 的卡片 + 子元素（子元素跟转、在旋转后的局部坐标内布局裁剪）
-View({ x: 60, y: 200, width: 160, height: 100,
+View({ position: "absolute", x: 60, y: 200, width: 160, height: 100,
        background: "#2196F3", borderRadius: 16,
        transform: "0,0,30,1" }, [
     View({ width: 80, height: 40, background: "#FFEB3B", borderRadius: 8,
@@ -326,19 +355,19 @@ View({ x: 60, y: 200, width: 160, height: 100,
 
 ```js
 // ① 水平渐变（90°=向右）
-View({ x: 40, y: 40, width: 200, height: 80, borderRadius: 8,
+View({ position: "absolute", x: 40, y: 40, width: 200, height: 80, borderRadius: 8,
        gradient: "linear 90 #ff6b6b #ffd93d" }),
 
 // ③ 斜向渐变（45°）+ 大圆角
-View({ x: 40, y: 160, width: 200, height: 100, borderRadius: 16,
+View({ position: "absolute", x: 40, y: 160, width: 200, height: 100, borderRadius: 16,
        gradient: "linear 45 #43e97b #38f9d7" }),
 
 // ④ 径向渐变（中心→边缘 cover）
-View({ x: 280, y: 160, width: 200, height: 100, borderRadius: 12,
+View({ position: "absolute", x: 280, y: 160, width: 200, height: 100, borderRadius: 12,
        gradient: "radial #f093fb #f5576c" }),
 
 // ⑤ 渐变 + 边框 + 旋转组合
-View({ x: 40, y: 300, width: 180, height: 70, borderRadius: 10,
+View({ position: "absolute", x: 40, y: 300, width: 180, height: 70, borderRadius: 10,
        borderWidth: 2, borderColor: "#333",
        transform: "0,0,15,1",
        gradient: "linear 90 #a18cd1 #fbc2eb" }),
@@ -366,7 +395,7 @@ const state = new State({ bg: "#4facfe", rot: 0, ty: 0 });
 
 // 有 transitionDuration → 状态变化时背景/旋转/位移自动补间 0.5s
 View({
-    id: "card", x: 80, y: 140, width: 240, height: 140, borderRadius: 12,
+    id: "card", position: "absolute", x: 80, y: 140, width: 240, height: 140, borderRadius: 12,
     background: ref(state, "bg"),
     rotate:     ref(state, "rot"),
     translateY: ref(state, "ty"),
@@ -444,7 +473,7 @@ Flex({ flexWrap: "wrap", gap: 8, padding: 16 }, [
 
 ```js
 View({
-    x: 40, y: 40, width: 320, height: 200, borderRadius: 18,
+    position: "absolute", x: 40, y: 40, width: 320, height: 200, borderRadius: 18,
     background: '#FFFFFF14',                       // 半透着色
     backdropBlur: 18,                              // 毛玻璃
     backdropRefraction: 12, backdropSpecular: 0.5, // + 液态玻璃边缘

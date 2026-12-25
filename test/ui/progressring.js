@@ -14,7 +14,7 @@ const makeBtn = (label, color, onClick) => Button({
 // ProgressRing — 双层圆环进度
 //   外层背景环（trackColor）+ 内层进度环（startColor→endColor 沿弧渐变、两端圆头）
 //   value: State+ref 绑定 → 按钮改 state → setPropertyTyped 增量更新
-//   中央数值：Text 直接作 ProgressRing 子节点，align:"center" 居中（环带中心透明，不遮文字）
+//   中央数值：Text 作 ProgressRing 子节点（absolute 四边拉伸 + textAlign center 居中，环带中心透明，不遮文字）
 export default () => {
     const cpu = new State({ v: 68 });
 
@@ -44,7 +44,7 @@ export default () => {
                     trackThickness: 30,   // 外环带宽（px）
                     thickness: 29,        // 内环带宽（px）
                 }, [
-                    Text({ text: ref(cpu, "v"), align: "center", fontSize: 36, color: [20, 30, 45, 255] }),
+                    Text({ text: ref(cpu, "v"), position: "absolute", top: 0, bottom: 0, left: 0, right: 0, textAlign: "center", fontSize: 36, color: [20, 30, 45, 255] }),
                 ]),
                 Text({ text: "全圆渐变 蓝→橙", fontSize: 12, color: [120, 120, 120, 255] }),
             ]),
@@ -58,7 +58,7 @@ export default () => {
                     endColor: [0, 188, 212, 255],
                     trackThickness: 18, thickness: 12,
                 }, [
-                    Text({ text: "75", align: "center", fontSize: 36, color: [20, 30, 45, 255] }),
+                    Text({ text: "75", position: "absolute", top: 0, bottom: 0, left: 0, right: 0, textAlign: "center", fontSize: 36, color: [20, 30, 45, 255] }),
                 ]),
                 Text({ text: "270° 半开环 绿→青", fontSize: 12, color: [120, 120, 120, 255] }),
             ]),
@@ -71,7 +71,7 @@ export default () => {
                     startColor: [156, 39, 176, 255],
                     endColor: [244, 67, 54, 255],
                 }, [
-                    Text({ text: "62", align: "center", fontSize: 36, color: [20, 30, 45, 255] }),
+                    Text({ text: "62", position: "absolute", top: 0, bottom: 0, left: 0, right: 0, textAlign: "center", fontSize: 36, color: [20, 30, 45, 255] }),
                 ]),
                 Text({ text: "180° 半圆 紫→红", fontSize: 12, color: [120, 120, 120, 255] }),
             ]),
@@ -84,7 +84,7 @@ export default () => {
                     startColor: [0, 151, 167, 255],
                     endColor: [0, 151, 167, 255],
                 }, [
-                    Text({ text: "45", align: "center", fontSize: 36, color: [20, 30, 45, 255] }),
+                    Text({ text: "45", position: "absolute", top: 0, bottom: 0, left: 0, right: 0, textAlign: "center", fontSize: 36, color: [20, 30, 45, 255] }),
                 ]),
                 Text({ text: "roundCap:false 平头单色", fontSize: 12, color: [120, 120, 120, 255] }),
             ]),

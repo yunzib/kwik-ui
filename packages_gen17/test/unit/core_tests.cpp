@@ -59,6 +59,8 @@
 #include "kwik/element/layout/grid_layout.h"
 #include "kwik/element/layout/list_layout.h"
 #include "kwik/element/layout/flex_layout.h"
+#include "kwik/element/layout/stack_layout.h"
+#include "kwik/element/layout/out_of_flow.h"
 #include "kwik/element/scroll_view.h"
 #include "kwik/element/scroll_physics.h"
 #include "kwik/element/spinbox.h"
@@ -184,14 +186,13 @@ static void test_prop_meta_consistency() {
     CHECK(propIdFromName("w") == kPropInvalid);
     CHECK(propIdFromName("__nonexistent__") == kPropInvalid);
 
-    // ② 布局属性行为锁：Layout 标志必须恰好钉在这 18 个属性上
-    //    （防误改标志改变 relayout 行为；x/y/absTop 双源事故的回归防线；
-    //    flexGrow/flexShrink/flexBasis 由 FlexLayout 直接消费，align 参与
-    //    定位门 align≠Default 脱流；gridRow/gridColumn/gridRowSpan/gridColumnSpan
-    //    由 GridLayout 直接消费，运行期改坐标/跨度须触发重排——均为布局语义）
+    // ② 布局属性行为锁：Layout 标志必须恰好钉在这 19 个属性上
+    //    （防误改标志改变 relayout 行为；x/y/top/left/right/bottom/position 双源事故的回归防线；
+    //    flexGrow/flexShrink/flexBasis 由 FlexLayout 直接消费；gridRow/gridColumn/
+    //    gridRowSpan/gridColumnSpan 由 GridLayout 直接消费；align 已废弃不再参与布局）
     const char *kLayoutNames[] = {"width", "height", "padding", "margin",
-                                  "x", "y", "absTop", "absLeft", "absRight", "absBottom",
-                                  "flexGrow", "flexShrink", "flexBasis", "align", "visible",
+                                  "x", "y", "top", "left", "right", "bottom", "position",
+                                  "flexGrow", "flexShrink", "flexBasis", "visible",
                                   "gridRow", "gridColumn", "gridRowSpan", "gridColumnSpan"};
     for (int pi = 0; pi < static_cast<int>(kPropInvalid); ++pi) {
         auto id = static_cast<PropId>(pi);
@@ -505,24 +506,35 @@ static void test_focus_process_append() {
     CHECK(events[15].presetTarget == &inputA && events[16].presetTarget == &inputB);
 }
 
-// ── 行为锁: 属性总线写 x/y 必须置显式定位标志 ──
-// 布局定位门（view.cpp:194 / stack_layout.cpp:65）只认 hasExplicitX/Y
-// 标志、不认坐标值；parse 期写 x/y 即置位（props_parser.cpp:252/256），
-// 总线 writer 原先只写坐标不置标志 → setProp("x")/绑定/动画对未声明过
-// x 的子级静默无效。锁住 writer 镜像 parse 语义（含按轴独立置位）。
-static void test_xy_writer_sets_explicit_flag() {
+// ── 行为锁: 属性总线写 x/y 统一为最终位置偏移 ──
+// hasExplicitX/Y 已删除：x/y 不再触发布局脱流，只作为最终位置偏移叠加在
+// 流式/绝对定位结果上；总线 writer 只写数值本身（无隐藏标志）。
+static void test_xy_writer_final_offset() {
     ViewProps p;
     getPropMeta(propKeyOf("x")).writer(p, TypedProp{50.0});
-    CHECK(p.x == 50.0f && p.hasExplicitX);
+    CHECK(p.x == 50.0f);
     getPropMeta(propKeyOf("y")).writer(p, TypedProp{30.0});
-    CHECK(p.y == 30.0f && p.hasExplicitY);
+    CHECK(p.y == 30.0f);
 
-    // 轴不牵连：写 x 不得置 hasExplicitY（镜像 parse 期按轴独立置位）
-    ViewProps q;
-    getPropMeta(propKeyOf("x")).writer(q, TypedProp{10.0});
-    CHECK(q.hasExplicitX && !q.hasExplicitY);
-    getPropMeta(propKeyOf("y")).writer(q, TypedProp{20.0});
-    CHECK(q.hasExplicitY);
+    // 流式子项：x/y 叠加但仍在流内占位（第二个子项按第一个的高度顺延）
+    View parent;
+    parent.props.width = 200;
+    parent.props.height = 200;
+    auto a = std::make_unique<View>();
+    a->props.width = 20;
+    a->props.height = 30;
+    a->props.x = 7;
+    a->props.y = 9;
+    auto b = std::make_unique<View>();
+    b->props.width = 20;
+    b->props.height = 20;
+    View *ap = a.get();
+    View *bp = b.get();
+    parent.addChild(std::move(a));
+    parent.addChild(std::move(b));
+    parent.layout(Rect{0, 0, 200, 200});
+    CHECK(ap->frame.x == 7 && ap->frame.y == 9);
+    CHECK(bp->frame.x == 0 && bp->frame.y == 30);    // 未显式 y 的流式子项接在 a 之后
 }
 
 // ── 行为锁: TextureManager 按域隔离销毁（多窗跨域销毁回归防线）──
@@ -996,7 +1008,7 @@ static void test_animation_frame_and_shadow_write() {
 // ① resolveEffectiveSize 中 widthPct 无条件压过 width（注释却写"px 优先"，
 //    代码相反）——px 写入不清 pct 则运行期 setProp("width") 被 parse 期
 //    遗留值静默覆盖。② parse 期认 top/left/right/bottom 短名（→abs*），
-//    总线原不认——读写不对称；别名补进单表后双名均可反查。
+//    总线现同步收编短名（position/z 同批）；旧生成名 abs* 退役不再命中。
 static void test_b2_width_pct_and_aliases() {
     // ① px 写入清除遗留 pct（width/height 同修）
     ViewProps wp;
@@ -1008,12 +1020,19 @@ static void test_b2_width_pct_and_aliases() {
     getPropMeta(propKeyOf("height")).writer(hp, TypedProp{200.0});
     CHECK(hp.height == 200.0f && !hp.heightPct.has_value());
 
-    // ② 别名机制已退役（0.1.1）：短名一律不再反查命中——锁住"不识别"防
-    //    回归；规范名反查仍然有效
-    CHECK(propIdFromName("top") == kPropInvalid);
-    CHECK(propIdFromName("left") == kPropInvalid);
+    // ② 位置短名 top/left/right/bottom 与 position/z 入总线；旧生成名
+    //    absTop/absLeft/absRight/absBottom 退役不再命中；flex 短别名仍不识别
+    CHECK(propIdFromName("top") == propKeyOf("top"));
+    CHECK(propIdFromName("left") == propKeyOf("left"));
+    CHECK(propIdFromName("right") == propKeyOf("right"));
+    CHECK(propIdFromName("bottom") == propKeyOf("bottom"));
+    CHECK(propIdFromName("position") == propKeyOf("position"));
+    CHECK(propIdFromName("z") == propKeyOf("z"));
+    CHECK(propIdFromName("absTop") == kPropInvalid);
+    CHECK(propIdFromName("absLeft") == kPropInvalid);
+    CHECK(propIdFromName("absRight") == kPropInvalid);
+    CHECK(propIdFromName("absBottom") == kPropInvalid);
     CHECK(propIdFromName("flex") == kPropInvalid);
-    CHECK(propIdFromName("absTop") == propKeyOf("absTop"));
     CHECK(propIdFromName("flexGrow") == propKeyOf("flexGrow"));
 }
 
@@ -1051,6 +1070,218 @@ static void test_b2c_string_enum_entries() {
     View s;
     CHECK(s.setProperty("shadow", "0 6px 18px rgba(0,0,0,0.5)"));
     CHECK(s.props.shadow.has_value() && s.props.shadow->blurRadius == 18.0f);
+}
+
+// ── 行为锁: Stack 定位属性总线 + z 层叠通道 ──
+// ① top/left/right/bottom 映射 abs* 哨兵字段（运行时 setProp/动画可用）；
+// ② position 字符串映射 absolute，Layer 自身锚点 position/anchor 回显仍走 lp_；
+// ③ z 接入解析与总线（int↔double 回显），View/ScrollView/List/Layer 同级
+//    绘制稳定升序、命中稳定降序，运行期 setProperty("z") 触发父级重排重绘。
+static void test_position_bus_and_z_order() {
+    // ① 四边 inset 总线读写映射 abs*
+    ViewProps wp;
+    getPropMeta(propKeyOf("top")).writer(wp, TypedProp{12.0});
+    getPropMeta(propKeyOf("left")).writer(wp, TypedProp{4.5});
+    getPropMeta(propKeyOf("right")).writer(wp, TypedProp{8.0});
+    getPropMeta(propKeyOf("bottom")).writer(wp, TypedProp{6.0});
+    CHECK(wp.absTop == 12.0f && wp.absLeft == 4.5f && wp.absRight == 8.0f && wp.absBottom == 6.0f);
+    auto topVal = getPropMeta(propKeyOf("top")).reader(wp);
+    CHECK(std::get<double>(topVal) == 12.0);
+
+    // ② position 总线字符串读写（reader 回显 absolute/relative；string 透传不失败）
+    View v;
+    CHECK(v.setProperty("position", "absolute"));
+    CHECK(v.props.absolute);
+    CHECK(v.getProperty("position") == "absolute");
+    CHECK(v.setProperty("position", "relative"));
+    CHECK(!v.props.absolute);
+    CHECK(v.getProperty("position") == "relative");
+    CHECK(v.setProperty("top", "10"));
+    CHECK(v.props.absTop == 10.0f && v.getProperty("top") == "10");
+    CHECK(v.setProperty("left", "3.5"));
+    CHECK(v.props.absLeft == 3.5f);
+    CHECK(animationPropAffectsLayout(propKeyOf("position")));
+    CHECK(animationPropAffectsLayout(propKeyOf("top")));
+    CHECK(!animationPropAffectsLayout(propKeyOf("z")));
+
+    // ③ z 总线：字符串数值 / int64 宽容写入 / 非数值拒绝 / 四舍五入
+    CHECK(v.setProperty("z", "5"));
+    CHECK(v.props.z == 5 && v.getProperty("z") == "5");
+    CHECK(v.setPropertyTyped("z", TypedProp{std::int64_t{7}}));
+    CHECK(v.props.z == 7);
+    CHECK(v.setProperty("z", "2.6"));
+    CHECK(v.props.z == 3);
+    CHECK(!v.setProperty("z", "abc"));
+
+    // ④ LayerView 专有 position/anchor 锚点回显（不被基类 position 行误读）
+    {
+        LayerProps lp;
+        lp.position = "center";
+        lp.anchor = "out-top";
+        auto layer = std::make_unique<LayerView>(ViewProps{}, lp);
+        CHECK(layer->getProperty("position") == "center");
+        CHECK(layer->getProperty("anchor") == "out-top");
+        CHECK(layer->setProperty("position", "bottom"));
+        CHECK(layer->getProperty("position") == "bottom");
+        CHECK(layer->setProperty("anchor", "out-bottom"));
+        CHECK(layer->getProperty("anchor") == "out-bottom");
+        CHECK(!layer->props.absolute);    // 锚点写入不误落 ViewProps::absolute
+    }
+
+    auto makeBox = [](Color c) {
+        auto box = std::make_unique<View>();
+        box->props.width = 20;
+        box->props.height = 20;
+        box->props.background = c;
+        return box;
+    };
+    const Color red{255, 0, 0, 255};
+    const Color green{0, 255, 0, 255};
+    // 从清单命令中按顺序提取红/绿背景标记（红色=1，绿色=2）
+    auto colorOrder = [&](const std::shared_ptr<const DisplayList> &pub) {
+        std::vector<int> seq;
+        if (!pub) return seq;
+        for (const auto &cmd : pub->commands()) {
+            if (auto *rr = std::get_if<FillRoundedRectCmd>(&cmd)) {
+                if (rr->color.r == 255 && rr->color.g == 0) seq.push_back(1);
+                else if (rr->color.r == 0 && rr->color.g == 255) seq.push_back(2);
+            }
+        }
+        return seq;
+    };
+
+    // ⑤ View（Stack 同承）：绘制 z 升序、命中 z 降序，运行期改 z 触发父级重排重绘
+    {
+        View parent;
+        parent.props.width = 40;
+        parent.props.height = 40;
+        auto a = makeBox(red);
+        auto b = makeBox(green);
+        View *ap = a.get();
+        View *bp = b.get();
+        parent.addChild(std::move(a));
+        parent.addChild(std::move(b));
+        parent.layout(Rect{0, 0, 40, 40});
+        ap->layout(Rect{0, 0, 20, 20});
+        bp->layout(Rect{0, 0, 20, 20});
+
+        auto drawParent = [&]() {
+            Graphics g;
+            g.beginFrame();
+            parent.draw(g);
+            g.endFrame();
+            return parent.publishedList();
+        };
+        auto subtreeOrder = [&]() {
+            std::vector<int> seq;
+            auto pub = drawParent();
+            if (!pub) return seq;
+            for (const auto &[pos, sub] : pub->subtrees()) {
+                if (!sub) continue;
+                if (sub == ap->publishedList()) seq.push_back(1);
+                else if (sub == bp->publishedList()) seq.push_back(2);
+            }
+            return seq;
+        };
+        CHECK((subtreeOrder() == std::vector<int>{1, 2}));    // 默认声明序
+        CHECK(ap->setProperty("z", "5"));
+        CHECK((subtreeOrder() == std::vector<int>{2, 1}));    // 运行期改 z → 父级引用段重排
+        CHECK(bp->setProperty("z", "9"));
+        CHECK((subtreeOrder() == std::vector<int>{1, 2}));
+        CHECK(bp->setProperty("z", "5"));                   // 同 z 稳定保声明序
+        CHECK((subtreeOrder() == std::vector<int>{1, 2}));
+
+        ap->layout(Rect{0, 0, 20, 20});
+        bp->layout(Rect{0, 0, 20, 20});
+        CHECK(ap->setProperty("z", "0") && bp->setProperty("z", "0"));
+        CHECK(parent.hitTest(Point{5, 5}) == bp);           // 同 z 后声明者在上层
+        CHECK(ap->setProperty("z", "5"));
+        CHECK(parent.hitTest(Point{5, 5}) == ap);
+        CHECK(bp->setProperty("z", "9"));
+        CHECK(parent.hitTest(Point{5, 5}) == bp);
+    }
+
+    // ⑥ ScrollView onDraw 补 z 稳定升序（hitTest 原已降序）
+    {
+        ScrollView sv;
+        sv.props.width = 100;
+        sv.props.height = 100;
+        auto a = makeBox(red);
+        auto b = makeBox(green);
+        View *ap = a.get();
+        View *bp = b.get();
+        sv.addChild(std::move(a));
+        sv.addChild(std::move(b));
+        sv.layout(Rect{0, 0, 100, 100});
+        auto drawScroll = [&]() {
+            Graphics g;
+            g.beginFrame();
+            sv.draw(g);
+            g.endFrame();
+            return sv.publishedList();
+        };
+        CHECK((colorOrder(drawScroll()) == std::vector<int>{1, 2}));
+        CHECK(ap->setProperty("z", "3"));                   // 烘焙容器子树脏 → 整编重排
+        CHECK((colorOrder(drawScroll()) == std::vector<int>{2, 1}));
+        View &svView = sv;                                 // hitTest protected：经 View 公开面命中
+        CHECK(svView.hitTest(Point{5, 5}) == ap);          // 命中按 z 降序：高 z 优先
+        CHECK(bp->setProperty("z", "9"));
+        CHECK(svView.hitTest(Point{5, 5}) == bp);
+    }
+
+    // ⑦ ListLayout onDraw 补 z 稳定升序 + hitTest 补 z 稳定降序（header/footer 仍优先）
+    {
+        ListLayout list;
+        list.props.width = 100;
+        list.props.height = 100;
+        auto a = makeBox(red);
+        auto b = makeBox(green);
+        View *ap = a.get();
+        View *bp = b.get();
+        list.addChild(std::move(a));
+        list.addChild(std::move(b));
+        list.layout(Rect{0, 0, 100, 100});
+        auto drawList = [&]() {
+            Graphics g;
+            g.beginFrame();
+            list.draw(g);
+            g.endFrame();
+            return list.publishedList();
+        };
+        CHECK((colorOrder(drawList()) == std::vector<int>{1, 2}));
+        CHECK(ap->setProperty("z", "2"));
+        CHECK((colorOrder(drawList()) == std::vector<int>{2, 1}));
+        ap->layout(Rect{0, 0, 50, 50});
+        bp->layout(Rect{0, 0, 50, 50});
+        CHECK(ap->setProperty("z", "0") && bp->setProperty("z", "0"));
+        CHECK(list.hitTest(Point{10, 10}) == bp);
+        CHECK(ap->setProperty("z", "4"));
+        CHECK(list.hitTest(Point{10, 10}) == ap);
+        CHECK(bp->setProperty("z", "8"));
+        CHECK(list.hitTest(Point{10, 10}) == bp);
+    }
+
+    // ⑧ LayerView hitTest 既有 z 降序（统一同级命中口径）
+    {
+        LayerProps lp;
+        lp.active = true;
+        lp.transparent = true;
+        auto layer = std::make_unique<LayerView>(ViewProps{}, lp);
+        auto a = makeBox(red);
+        auto b = makeBox(green);
+        View *ap = a.get();
+        View *bp = b.get();
+        layer->addChild(std::move(a));
+        layer->addChild(std::move(b));
+        ap->layout(Rect{0, 0, 20, 20});
+        bp->layout(Rect{0, 0, 20, 20});
+        View &layerView = *layer;
+        CHECK(layerView.hitTest(Point{5, 5}) == bp);
+        CHECK(ap->setProperty("z", "5"));
+        CHECK(layerView.hitTest(Point{5, 5}) == ap);
+        CHECK(bp->setProperty("z", "9"));
+        CHECK(layerView.hitTest(Point{5, 5}) == bp);
+    }
 }
 
 // ── 行为锁: LazyList 数据源原地增长 ──
@@ -1449,30 +1680,416 @@ static void test_c3_visible_relayout() {
     CHECK(hit == nullptr);                       // 隐藏子级不可命中
 }
 
-// ── 行为锁: 定位子级不贡献自适应测高（C1 measure/layout 脱流镜像）──
-// align 定位子级在 onLayout 走 applyChildAlign 不占纵向流——测量端必须
-// 同判据（原实现计入 totalChildHeight → 自适应父测高偏大、底部空洞）。
-static void test_c1_align_measure_mirror() {
+// ── 行为锁: 脱离流测高镜像 + align 废弃 ──
+// absolute 子项在 View 中脱离流：不贡献父自适应测高；显式高度父下缺省轴 0
+// （内容区左上角，不再居中）。align 已废弃：既不脱流也不居中，子项按流式参与。
+static void test_c1_out_of_flow_measure_mirror() {
     View parent;
     auto c = std::make_unique<View>();
     c->props.height = 50;
-    c->props.align = Align::Center;
+    c->props.absolute = true;
     parent.addChild(std::move(c));
 
     Constraints loose = Constraints::loose(Size{300, Constraints::INF});
     Size s = parent.measure(loose);
-    CHECK(s.height == 0);    // 自适应：定位子级不计高
+    CHECK(s.height == 0);    // 自适应：absolute 子级不计高
 
-    // 显式高度父：居中定位语义不变（onLayout applyChildAlign 按父高居中）
+    // 显式高度父：absolute 缺省轴从内容区原点起（左上角）
     View parent2;
     auto c2 = std::make_unique<View>();
+    c2->props.width = 40;
     c2->props.height = 50;
-    c2->props.align = Align::Center;
+    c2->props.absolute = true;
     View *cp2 = c2.get();
     parent2.addChild(std::move(c2));
     parent2.props.height = 200;
     parent2.layout(Rect{0, 0, 300, 200});
-    CHECK(cp2->frame.y == 75 && cp2->frame.height == 50);
+    CHECK(cp2->frame.x == 0 && cp2->frame.y == 0 && cp2->frame.height == 50);
+
+    // align 废弃：不再脱流/居中，按流式子项计入测高并从左上排布
+    View parent3;
+    auto c3 = std::make_unique<View>();
+    c3->props.width = 40;
+    c3->props.height = 50;
+    c3->props.align = Align::Center;
+    View *cp3 = c3.get();
+    parent3.addChild(std::move(c3));
+    s = parent3.measure(loose);
+    CHECK(s.height == 50);    // 流式子项计入测高
+    parent3.layout(Rect{0, 0, 300, 50});
+    CHECK(cp3->frame.x == 0 && cp3->frame.y == 0);
+}
+
+// ============================================================================
+// 行为锁: 统一定位模型（164）
+// 共享 out-of-flow 定位器：相对父内容区、缺省轴 0（左上）、单边贴边、同轴双边
+// 无显式尺寸拉伸、显式尺寸优先、末尾叠加 x/y；各布局容器 absolute 子项不参与
+// 流测量/自动宽高；View/Flex/Grid/Stack/ScrollView/Layer/List 全部接入。
+// ============================================================================
+static void test_unified_out_of_flow_model() {
+    auto near = [](float a, float b) { return std::abs(a - b) < 0.01f; };
+    auto layoutAt = [](View &v, float w, float h) {
+        Constraints c = Constraints::loose(Size{w, h});
+        View::setMeasurePhase(false);
+        Size s = v.measure(c);
+        View::setMeasurePhase(true);
+        v.measure(c);
+        v.layout(Rect{0, 0, s.width, s.height});
+        View::setMeasurePhase(false);
+        return s;
+    };
+    auto makeBox = [](float w, float h, bool absolute = false) {
+        auto v = std::make_unique<View>();
+        v->props.width = w;
+        v->props.height = h;
+        v->props.absolute = absolute;
+        return v;
+    };
+
+    // ① 共享定位器纯几何语义
+    {
+        ViewProps p;
+        p.absolute = true;
+        p.absTop = 10;
+        p.absLeft = 5;
+        Rect r = solveOutOfFlow(p, Size{20, 30}, 100, 200, 300, 400);
+        CHECK(near(r.x, 105) && near(r.y, 210) && near(r.width, 20) && near(r.height, 30));
+
+        // 缺省轴 = 0（左上角）；右边/下边按自身尺寸回推；末尾叠加 x/y
+        ViewProps q;
+        q.absolute = true;
+        q.absRight = 10;
+        q.absBottom = 20;
+        q.width = 40;
+        q.height = 50;
+        q.x = 2;
+        q.y = 3;
+        r = solveOutOfFlow(q, Size{40, 50}, 100, 200, 300, 400);
+        CHECK(near(r.x, 100 + 300 - 10 - 40 + 2));
+        CHECK(near(r.y, 200 + 400 - 20 - 50 + 3));
+        CHECK(near(r.width, 40) && near(r.height, 50));
+
+        // 同轴双边且无显式尺寸 → 拉伸；显式尺寸优先不拉伸
+        ViewProps s;
+        s.absolute = true;
+        s.absLeft = 5;
+        s.absRight = 7;
+        s.absTop = 10;
+        s.absBottom = 20;
+        r = solveOutOfFlow(s, Size{20, 30}, 100, 200, 300, 400);
+        CHECK(near(r.x, 105) && near(r.width, 300 - 12));
+        CHECK(near(r.y, 210) && near(r.height, 400 - 30));
+        s.width = 50;
+        s.x = 1;
+        s.y = 2;
+        r = solveOutOfFlow(s, Size{50, 30}, 100, 200, 300, 400);
+        CHECK(near(r.x, 106) && near(r.width, 50));    // 显式宽度优先：只锚定左侧
+        CHECK(near(r.y, 212) && near(r.height, 370));  // 高度仍拉伸
+    }
+
+    // ② View：流式堆叠 + x/y 最终偏移；absolute 脱流且不参与父自动宽高
+    {
+        View v;
+        v.props.width = 200;
+        v.props.height = 100;
+        v.props.padding = EdgeInsets{10};
+        auto flow = makeBox(50, 30);
+        flow->props.x = 3;
+        flow->props.y = 4;
+        flow->props.margin = EdgeInsets{0, 0, 0, 0};
+        auto abs = makeBox(40, 20, true);
+        abs->props.absLeft = 5;
+        abs->props.absTop = 6;
+        abs->props.x = 1;
+        abs->props.y = 2;
+        View *fp = flow.get();
+        View *ap = abs.get();
+        v.addChild(std::move(flow));
+        v.addChild(std::move(abs));
+        layoutAt(v, 200, 100);
+        CHECK(near(fp->frame.x, 13) && near(fp->frame.y, 14) && near(fp->frame.width, 50));
+        CHECK(near(ap->frame.x, 16) && near(ap->frame.y, 18) && near(ap->frame.width, 40));
+        CHECK(near(ap->frame.height, 20));
+
+        // 自适应 View 只计流式子项：50×30（absolute 40×20 不计）
+        View autoParent;
+        auto fa = makeBox(50, 30);
+        auto aa = makeBox(40, 20, true);
+        autoParent.addChild(std::move(fa));
+        autoParent.addChild(std::move(aa));
+        Size ms = layoutAt(autoParent, 200, Constraints::INF);
+        CHECK(near(ms.width, 50) && near(ms.height, 30));
+
+        // 仅 absolute 的 View：自适应内容为 0（仅 padding）
+        View onlyAbs;
+        onlyAbs.props.padding = EdgeInsets{7};
+        onlyAbs.addChild(makeBox(40, 20, true));
+        ms = layoutAt(onlyAbs, 200, Constraints::INF);
+        CHECK(near(ms.width, 14) && near(ms.height, 14));
+    }
+
+    // ③ Stack：普通子项保持居中 + x/y；absolute 共享定位器；全 absolute 自适应为 padding
+    {
+        StackLayout st;
+        st.props.width = 100;
+        st.props.height = 100;
+        st.props.padding = EdgeInsets{10};
+        auto normal = makeBox(40, 20);
+        normal->props.x = 2;
+        normal->props.y = 3;
+        auto corner = makeBox(10, 10, true);
+        corner->props.absLeft = 5;
+        corner->props.absTop = 6;
+        corner->props.x = 1;
+        corner->props.y = 2;
+        auto fill = makeBox(0, 0, true);
+        fill->props.width.reset();
+        fill->props.height.reset();
+        fill->props.absLeft = 5;
+        fill->props.absRight = 5;
+        fill->props.absTop = 5;
+        fill->props.absBottom = 5;
+        View *np = normal.get();
+        View *cp = corner.get();
+        View *fp = fill.get();
+        st.addChild(std::move(normal));
+        st.addChild(std::move(corner));
+        st.addChild(std::move(fill));
+        layoutAt(st, 100, 100);
+        CHECK(near(np->frame.x, 32) && near(np->frame.y, 43));    // 居中 (30,35) + (2,3)
+        CHECK(near(cp->frame.x, 16) && near(cp->frame.y, 18));
+        CHECK(near(fp->frame.x, 15) && near(fp->frame.y, 15) && near(fp->frame.width, 70)
+              && near(fp->frame.height, 70));
+
+        // 全 absolute：不参与自适应尺寸 → 仅 padding（20×20）；
+        // 但 absolute 子项显式尺寸不被零内容区夹紧（仍 30×40，内容区原点 10,10）
+        StackLayout st2;
+        st2.props.padding = EdgeInsets{10};
+        auto onlyChild = makeBox(30, 40, true);
+        View *onlyPtr = onlyChild.get();
+        st2.addChild(std::move(onlyChild));
+        Size ms = layoutAt(st2, 200, Constraints::INF);
+        CHECK(near(ms.width, 20) && near(ms.height, 20));
+        CHECK(near(onlyPtr->frame.x, 10) && near(onlyPtr->frame.y, 10) && near(onlyPtr->frame.width, 30)
+              && near(onlyPtr->frame.height, 40));
+        // 显式尺寸优先
+        StackLayout st3;
+        st3.props.width = 60;
+        st3.props.height = 70;
+        st3.props.padding = EdgeInsets{10};
+        st3.addChild(makeBox(30, 40, true));
+        ms = layoutAt(st3, 200, 100);
+        CHECK(near(ms.width, 60) && near(ms.height, 70));
+    }
+
+    // ④ Flex：absolute 不占行位/不参与自动宽；流式子项 x/y 最终偏移
+    {
+        FlexLayout fl{ViewProps{}, ContainerProps{}};
+        fl.props.width = 200;
+        fl.props.height = 100;
+        fl.props.padding = EdgeInsets{10};
+        // direction 默认 Row；gap 默认 0；交叉轴 stretch 默认
+        auto f1 = makeBox(30, 20);
+        f1->props.x = 2;
+        auto f2 = makeBox(40, 20);
+        auto abs = makeBox(50, 50, true);
+        abs->props.absRight = 5;
+        abs->props.absBottom = 5;
+        View *p1 = f1.get();
+        View *p2 = f2.get();
+        View *ap = abs.get();
+        fl.addChild(std::move(f1));
+        fl.addChild(std::move(abs));
+        fl.addChild(std::move(f2));
+        layoutAt(fl, 200, 100);
+        CHECK(near(p1->frame.x, 12) && near(p1->frame.y, 10));    // 10 + x=2
+        CHECK(near(p2->frame.x, 40) && near(p2->frame.y, 10));    // 10 + 30（x/y 不占流）
+        CHECK(near(ap->frame.x, 135) && near(ap->frame.y, 35) && near(ap->frame.width, 50));
+
+        // 自动宽 = 流式 30+40+padding20 = 90（absolute 不参与）
+        FlexLayout fl2{ViewProps{}, ContainerProps{}};
+        fl2.props.height = 100;
+        fl2.props.padding = EdgeInsets{10};
+        fl2.addChild(makeBox(30, 20));
+        fl2.addChild(makeBox(40, 20));
+        fl2.addChild(makeBox(50, 50, true));
+        Size ms = layoutAt(fl2, 300, 100);
+        CHECK(near(ms.width, 90));
+    }
+
+    // ⑤ Grid：absolute 不占格/不参与行高；流式子项格内对齐后叠加 x/y
+    {
+        ContainerProps cp;
+        cp.gridCols = 1;
+        cp.gridRows = 1;
+        cp.columnGap = 10;
+        cp.rowGap = 10;
+        GridLayout grid{ViewProps{}, cp};
+        grid.props.width = 200;
+        grid.props.height = 150;
+        grid.props.padding = EdgeInsets{10};
+        auto flow = makeBox(0, 30);
+        flow->props.width.reset();
+        flow->props.x = 3;
+        auto abs = makeBox(50, 100, true);
+        abs->props.absLeft = 5;
+        abs->props.absTop = 6;
+        View *fp = flow.get();
+        View *ap = abs.get();
+        grid.addChild(std::move(flow));
+        grid.addChild(std::move(abs));
+        layoutAt(grid, 200, 150);
+        CHECK(near(fp->frame.x, 13) && near(fp->frame.y, 10));    // 格内 stretch 180 宽 + x=3
+        CHECK(near(fp->frame.width, 180));
+        CHECK(near(ap->frame.x, 15) && near(ap->frame.y, 16) && near(ap->frame.width, 50)
+              && near(ap->frame.height, 100));
+
+        // 自适应高度只计流式行高（30 + padding 20 = 50；absolute 100 不计）
+        GridLayout grid2{ViewProps{}, cp};
+        grid2.props.width = 200;
+        grid2.props.padding = EdgeInsets{10};
+        auto gf = makeBox(0, 30);
+        gf->props.width.reset();
+        grid2.addChild(std::move(gf));
+        auto gabs = makeBox(50, 100, true);
+        gabs->props.absLeft = 5;
+        View *gap = gabs.get();
+        grid2.addChild(std::move(gabs));
+        Size ms = layoutAt(grid2, 200, Constraints::INF);
+        CHECK(near(ms.height, 50));    // 行高不受 absolute 影响
+        CHECK(near(gap->frame.width, 50) && near(gap->frame.height, 100));    // 显式尺寸不被内容区夹紧
+    }
+
+    // ⑥ ScrollView：普通子项内容原点 + x/y；absolute 相对内容区；内容尺寸按实际 frame
+    {
+        ScrollViewProps sp;
+        sp.direction = ScrollDirection::Both;
+        sp.showScrollbar = false;
+        ScrollView sv{ViewProps{}, sp};
+        sv.props.width = 200;
+        sv.props.height = 150;
+        sv.props.padding = EdgeInsets{10};
+        auto abs = makeBox(50, 100, true);
+        abs->props.absTop = 300;
+        abs->props.absLeft = 5;
+        abs->props.x = 1;
+        auto adj = makeBox(0, 20, true);
+        adj->props.width.reset();
+        adj->props.absLeft = 10;
+        adj->props.absRight = 10;
+        adj->props.absTop = 0;
+        View *ap = abs.get();
+        View *jp = adj.get();
+        sv.addChild(std::move(abs));
+        sv.addChild(std::move(adj));
+        layoutAt(sv, 200, 150);
+        CHECK(near(ap->frame.x, 16) && near(ap->frame.y, 310) && near(ap->frame.height, 100));
+        // 视口内容宽 180：left10+right10+无显式宽 → 160
+        CHECK(near(jp->frame.x, 20) && near(jp->frame.width, 160));
+
+        // 内容总尺寸按实际 frame：abs 右缘相对内容原点 = 5+1+50=56，底缘 = 300+100=400
+        ScrollArgs got{};
+        sv.handlers.onScroll = [&](const ScrollArgs &a) { got = a; };
+        sv.applyScroll(0, -100.0f, ScrollDeltaMode::Pixel);
+        CHECK(near(got.contentHeight, 400));
+        CHECK(near(got.contentWidth, 170));    // adj 相对内容原点 x=10 + 宽 160 = 170
+    }
+
+    // ⑦ List：absolute 不占流/不参与自适应高；可定位并计入滚动范围；流式 x/y 偏移
+    {
+        ListLayout list;
+        list.props.width = 100;
+        list.props.height = 100;
+        list.props.padding = EdgeInsets{10};
+        auto f1 = makeBox(0, 30);
+        f1->props.width.reset();
+        f1->props.y = 3;
+        auto f2 = makeBox(0, 20);
+        f2->props.width.reset();
+        auto abs = makeBox(20, 30, true);
+        abs->props.absTop = 200;
+        abs->props.absLeft = 5;
+        View *p1 = f1.get();
+        View *p2 = f2.get();
+        View *ap = abs.get();
+        list.addChild(std::move(f1));
+        list.addChild(std::move(f2));
+        list.addChild(std::move(abs));
+        layoutAt(list, 100, 100);
+        CHECK(near(p1->frame.x, 10) && near(p1->frame.y, 13) && near(p1->frame.width, 80));
+        CHECK(near(p2->frame.x, 10) && near(p2->frame.y, 40));
+        CHECK(near(ap->frame.x, 15) && near(ap->frame.y, 210) && near(ap->frame.height, 30));
+        // 流内容 50 + absolute 下边界相对内容原点 200+30=230 → 滚动范围 230−视口高 80 = 150
+        CHECK(near(list.contentSize.height, 230));
+        list.applyScroll(0, -9999.0f, ScrollDeltaMode::Pixel);
+        CHECK(near(list.scrollOffset.y, 150));
+
+        // 自适应 List 高只计流式子项（30 + padding 20 = 50）
+        ListLayout list2;
+        list2.props.padding = EdgeInsets{10};
+        list2.addChild(makeBox(0, 30));
+        list2.children.back()->props.width.reset();
+        list2.addChild(makeBox(20, 100, true));
+        Size ms = layoutAt(list2, 200, Constraints::INF);
+        CHECK(near(ms.height, 50));
+    }
+
+    // ⑧ LayerView：自由模式基准 = base 内容原点；容器模式 absolute 不占容器自动高
+    {
+        auto setupPage = [](View &page, LayerStack &stack) {
+            page.props.width = 400;
+            page.props.height = 300;
+            page.setTreeService(View::kSvcLayerStack, &stack);
+            stack.setBase(&page);
+        };
+
+        // 自由模式：layer frame = base 全屏 frame，absolute 子项相对 base 内容原点定位
+        {
+            View page;
+            LayerStack stack;
+            setupPage(page, stack);
+            LayerProps lp;
+            lp.active = true;
+            lp.transparent = true;
+            auto layer = std::make_unique<LayerView>(ViewProps{}, lp);
+            auto child = makeBox(10, 10, true);
+            child->props.absLeft = 5;
+            child->props.absTop = 6;
+            child->props.x = 1;
+            child->props.y = 2;
+            View *cp = child.get();
+            layer->addChild(std::move(child));
+            page.addChild(std::move(layer));
+            page.layout(Rect{100, 50, 400, 300});
+            CHECK(near(cp->frame.x, 106) && near(cp->frame.y, 58));
+        }
+
+        // 容器模式：content 自动高 = 流式 20 + padding 20 = 40（absolute 高 100 不计）
+        {
+            View page;
+            LayerStack stack;
+            setupPage(page, stack);
+            LayerProps lp;
+            lp.active = true;
+            lp.width = 200;
+            lp.height = 0;
+            lp.padding = EdgeInsets{10};
+            auto layer = std::make_unique<LayerView>(ViewProps{}, lp);
+            auto flow = makeBox(100, 20);
+            auto abs = makeBox(30, 15, true);
+            abs->props.absLeft = 5;
+            abs->props.absTop = 6;
+            View *fp = flow.get();
+            View *ap = abs.get();
+            layer->addChild(std::move(flow));
+            layer->addChild(std::move(abs));
+            page.addChild(std::move(layer));
+            page.layout(Rect{0, 0, 400, 300});
+            // contentBounds 200×40 居中：x=100,y=130；内容区原点 (110,140)
+            CHECK(near(fp->frame.x, 110) && near(fp->frame.y, 140));
+            CHECK(near(ap->frame.x, 115) && near(ap->frame.y, 146) && near(ap->frame.height, 15));
+        }
+    }
 }
 
 // ── 行为锁: Grid 测量子级 + 显式高度优先（C4 修复回归防线）──
@@ -2099,7 +2716,7 @@ static void test_damage_overflow_children() {
     child->props.background = Color{0, 200, 0, 255};
     child->props.width = 50;
     child->props.height = 50;
-    child->props.hasExplicitX = true;    // 显式 x 越出父 frame 右缘（overflow:visible 可见）
+    child->props.absolute = true;    // absolute + x 越出父 frame 右缘（overflow:visible 可见）
     child->props.x = 20;
     parent->addChild(std::move(child));
     root.addChild(std::move(parent));
@@ -7443,7 +8060,7 @@ int main() {
     test_command_queue_wake_protocol();    // 渲染队列提交/停止唤醒协议（阻塞回归锁）
     test_surrogate_recombine();
     test_focus_process_append();
-    test_xy_writer_sets_explicit_flag();
+    test_xy_writer_final_offset();
     test_texture_manager_domain_isolation();
     test_texture_manager_budget_eviction();
     test_text_cache_unfittable_glyph_no_storm();
@@ -7451,6 +8068,7 @@ int main() {
     test_b2_width_pct_and_aliases();
     test_b2b_numeric_entries();
     test_b2c_string_enum_entries();
+    test_position_bus_and_z_order();    // Stack 定位总线 + z 解析/绘制升序/命中降序
     test_lazy_list_sizes_growth();
     test_lazy_list_wheel_scroll_draws();
     test_scroll_view_events();
@@ -7487,7 +8105,8 @@ int main() {
     test_right_button_dispatch();
     test_l1_isfinite_rejection();
     test_c3_visible_relayout();
-    test_c1_align_measure_mirror();
+    test_c1_out_of_flow_measure_mirror();
+    test_unified_out_of_flow_model();
     test_c4_grid_measure_children();
     test_grid_layout_full();    // Grid auto-flow/dense/span 占位/夹紧/对齐/自动行高
     test_4b_list_hittest_and_boundary();

@@ -36,27 +36,29 @@ inline constexpr KW17Reader kW17GenReaders[] = {
     [](const ViewProps &p) -> TypedProp { return TypedProp{p.margin}; },  /* 15 margin */
     nullptr,  /* 16 x（手写行） */
     nullptr,  /* 17 y（手写行） */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.absTop)}; },  /* 18 absTop */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.absLeft)}; },  /* 19 absLeft */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.absRight)}; },  /* 20 absRight */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.absBottom)}; },  /* 21 absBottom */
-    nullptr,  /* 22 textColor（手写行） */
-    nullptr,  /* 23 fontSize（手写行） */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropBlur)}; },  /* 24 backdropBlur */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropRefraction)}; },  /* 25 backdropRefraction */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropSpecular)}; },  /* 26 backdropSpecular */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexGrow)}; },  /* 27 flexGrow */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexShrink)}; },  /* 28 flexShrink */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexBasis)}; },  /* 29 flexBasis */
-    nullptr,  /* 30 gridRow（手写行） */
-    nullptr,  /* 31 gridColumn（手写行） */
-    nullptr,  /* 32 gridRowSpan（手写行） */
-    nullptr,  /* 33 gridColumnSpan（手写行） */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.transitionDuration)}; },  /* 34 transitionDuration */
-    nullptr,  /* 35 align（手写行） */
-    nullptr,  /* 36 borderStyle（手写行） */
-    nullptr,  /* 37 gradient（手写行） */
-    [](const ViewProps &p) -> TypedProp { return TypedProp{p.disabled}; },  /* 38 disabled */
+    nullptr,  /* 18 top（手写行） */
+    nullptr,  /* 19 left（手写行） */
+    nullptr,  /* 20 right（手写行） */
+    nullptr,  /* 21 bottom（手写行） */
+    nullptr,  /* 22 position（手写行） */
+    nullptr,  /* 23 z（手写行） */
+    nullptr,  /* 24 textColor（手写行） */
+    nullptr,  /* 25 fontSize（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropBlur)}; },  /* 26 backdropBlur */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropRefraction)}; },  /* 27 backdropRefraction */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.backdropSpecular)}; },  /* 28 backdropSpecular */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexGrow)}; },  /* 29 flexGrow */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexShrink)}; },  /* 30 flexShrink */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.flexBasis)}; },  /* 31 flexBasis */
+    nullptr,  /* 32 gridRow（手写行） */
+    nullptr,  /* 33 gridColumn（手写行） */
+    nullptr,  /* 34 gridRowSpan（手写行） */
+    nullptr,  /* 35 gridColumnSpan（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{static_cast<double>(p.transitionDuration)}; },  /* 36 transitionDuration */
+    nullptr,  /* 37 align（手写行） */
+    nullptr,  /* 38 borderStyle（手写行） */
+    nullptr,  /* 39 gradient（手写行） */
+    [](const ViewProps &p) -> TypedProp { return TypedProp{p.disabled}; },  /* 40 disabled */
 };
 
 inline constexpr KW17Writer kW17GenWriters[] = {
@@ -78,10 +80,12 @@ inline constexpr KW17Writer kW17GenWriters[] = {
     [](ViewProps &p, const TypedProp &v) { p.margin = std::get<EdgeInsets>(v); },
     nullptr,
     nullptr,
-    [](ViewProps &p, const TypedProp &v) { p.absTop = static_cast<float>(std::get<double>(v)); },
-    [](ViewProps &p, const TypedProp &v) { p.absLeft = static_cast<float>(std::get<double>(v)); },
-    [](ViewProps &p, const TypedProp &v) { p.absRight = static_cast<float>(std::get<double>(v)); },
-    [](ViewProps &p, const TypedProp &v) { p.absBottom = static_cast<float>(std::get<double>(v)); },
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
     nullptr,
     nullptr,
     [](ViewProps &p, const TypedProp &v) { p.backdropBlur = static_cast<float>(std::get<double>(v)); },

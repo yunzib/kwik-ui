@@ -34,8 +34,8 @@ docsite: image（四节：fit / SVG / 透明度 / 圆角裁剪）
   模板插值注入（占位色 + `replaceAll`），一份图标模板适配深浅主题/hover 态；
   文本随 JS 字节码进 exe（Release 嵌入），零外部资产文件。`svg` 字符串变更
   （reconcile 判据）自动重光栅化；运行时改颜色请走重建树（换 props），svg
-  非 PropBus 运行时字段。图标按钮配套用法：透明 `Button` + 居中 `Image`
-  子级（`align: "center"`）
+  非 PropBus 运行时字段。图标按钮配套用法：透明 `Button` + `position:"absolute"`
+  居中 `Image` 子级（配 `left`/`top` 居中坐标，或外包 Flex 居中）
 
 ## 关联
 

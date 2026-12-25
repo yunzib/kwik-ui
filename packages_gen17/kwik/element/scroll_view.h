@@ -17,8 +17,9 @@
  *
  * 与 ListLayout 的区别：
  *   - ListLayout 干预子节点布局（沿单轴堆叠）；
- *   - ScrollView 不干预布局：子节点在内容原点处按 props.x/y 自由摆放，
- *     内容总尺寸 = 所有子节点包围盒并集，超出视口部分可滚动。
+ *   - ScrollView 不干预布局：普通子节点在内容原点处按 props.x/y 自由摆放，
+ *     position:"absolute" 走共享 out-of-flow 定位器（inset 相对内容区）；
+ *     内容总尺寸按所有子节点实际 frame 包围盒并集计算，超出视口部分可滚动。
  *
  * 滚动机制：
  *   - 滚轮：不消费 onEvent(Scroll)，走 EventDispatcher 阶段②

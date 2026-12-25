@@ -354,7 +354,8 @@ Root({
 
 - **Flex 交叉轴默认起点对齐、不拉伸**：一行只有内容的条（搜索条、分组表头）
   必须显式给 `width`（或用 `flexGrow` 撑满的行内子项）
-- **ScrollView 子节点是画布语义**（`x/y` 定位，不自动堆叠）：内容套一个
+- **ScrollView 子节点是画布语义**（内容原点 + `x/y` 定位，不自动堆叠；也支持
+  `position:"absolute"` 统一脱流定位）：内容套一个
   `Flex({ direction: "column", width: winW })` 承担纵向流式布局
 - 列表行用 `flexGrow: 1` 的文本列撑满剩余宽度（名称 + 右侧时间/徽标）
 - 气泡/卡片等自动宽元素：`wordWrap: true`，长文本给显式宽度，短文本自适应

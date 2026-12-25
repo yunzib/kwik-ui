@@ -15,12 +15,12 @@ var places = [
 // 绘制顺序 = 子项顺序，后画的在上层）
 export default View({}, [
     // ① 地图背景（静态 SVG 底图：渐变底 + 街区 + 路网 + 高亮路线）
-    Image({ src: "../../test/ui/car/icons/mapbg.svg", width: 1170, height: 680, x: 0, y: 0 }),
+    Image({ position: "absolute", src: "../../test/ui/car/icons/mapbg.svg", width: 1170, height: 680, x: 0, y: 0 }),
     // ② 暗色叠加层（参考稿 135° 渐变遮罩的近似）
-    View({ x: 0, y: 0, width: 1170, height: 680, background: [5, 8, 15, 45] }, []),
+    View({ position: "absolute", x: 0, y: 0, width: 1170, height: 680, background: [5, 8, 15, 45] }, []),
 
     // ③ 顶部搜索栏浮层（右侧留 360px 给路线卡）
-    Flex({ direction: "row", gap: 12, alignItems: "center", x: 24, y: 24, width: 786, height: 52 }, [
+    Flex({ position: "absolute", direction: "row", gap: 12, alignItems: "center", x: 24, y: 24, width: 786, height: 52 }, [
         Flex({ direction: "row", gap: 12, alignItems: "center", flexGrow: 1, height: 52,
                background: [15, 18, 28, 220], borderRadius: 16, padding: [0, 18],
                borderWidth: 1, borderColor: [255, 255, 255, 25] },
@@ -33,14 +33,14 @@ export default View({}, [
     ]),
 
     // ④ 导航指示浮层（地图左侧垂直居中）
-    Flex({ direction: "column", alignItems: "center", gap: 4, x: 90, y: 256 }, [
+    Flex({ position: "absolute", direction: "column", alignItems: "center", gap: 4, x: 90, y: 256 }, [
         Image({ src: "../../test/ui/car/icons/navArrowNE.svg", width: 96, height: 96 }),
         Text({ text: "前方 500米", fontSize: 18, fontWeight: "bold", color: "#FFFFFF" }),
         Text({ text: "右转向西三环北路", fontSize: 13, color: "#B0B8C8" }),
     ]),
 
     // ⑤ 推荐路线卡浮层（右上，宽 320；开始导航内嵌卡底）
-    Flex({ direction: "column", width: 320, x: 826, y: 24,
+    Flex({ position: "absolute", direction: "column", width: 320, x: 826, y: 24,
            background: [15, 18, 28, 230], borderRadius: 24, padding: 22,
            borderWidth: 1, borderColor: [255, 255, 255, 25] }, [
         Flex({ direction: "row", alignItems: "center", justifyContent: "spaceBetween", margin: [0, 0, 16, 0] }, [
@@ -83,7 +83,7 @@ export default View({}, [
     ]),
 
     // ⑥ 快捷地点浮层行（底部，右留 360px 与卡片对齐）
-    Flex({ direction: "row", gap: 12, x: 24, y: 572, width: 786 },
+    Flex({ position: "absolute", direction: "row", gap: 12, x: 24, y: 572, width: 786 },
         places.map(function (p) {
             return Flex({ direction: "row", gap: 14, alignItems: "center", flexGrow: 1, height: 84,
                           background: [15, 18, 28, 220], borderRadius: 18, padding: [16, 18],

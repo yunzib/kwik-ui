@@ -26,7 +26,7 @@ for (let i = 0; i < 40; i++) rows.push({ id: i, label: "行 " + i });
 const svRows = [];
 for (let i = 0; i < 40; i++) {
     svRows.push(View({ width: 392, height: 50, background: "#e8f0ff" }, [
-        Text({ text: "ScrollView 行 " + i, x: 12, y: 16, fontSize: 14, color: "#1f2937" }),
+        Text({ position: "absolute", text: "ScrollView 行 " + i, x: 12, y: 16, fontSize: 14, color: "#1f2937" }),
     ]));
 }
 
@@ -78,20 +78,22 @@ export default () => {
     runSelfTest();
     return Root(
         View({ id: "root", width: 900, height: 620, background: "#f5f5f5", padding: 16 }, [
-            Text({ id: "hud", text: "onScroll / onReachEnd / refreshItems self-test",
+            Text({ position: "absolute", id: "hud", text: "onScroll / onReachEnd / refreshItems self-test",
                    x: 16, y: 12, fontSize: 15, fontWeight: "bold" }),
             ScrollView({
+                position: "absolute",
                 id: "sv", x: 16, y: 44, width: 400, height: 540, background: "#ffffff",
                 direction: "vertical",
                 onScroll: (e) => { svScrolls++; svLast = e; },
                 onReachEnd: (e) => { svEnds++; },
             }, [Flex({ direction: "column", gap: 0, padding: 0, alignItems: "stretch" }, svRows)]),
             LazyList({
+                position: "absolute",
                 id: "ll", x: 440, y: 44, width: 400, height: 540, background: "#ffffff",
                 itemHeight: 50, dividerHeight: 1, dividerColor: "#eeeeee",
                 items: rows,
                 itemBuilder: (item, index) => View({ height: 50 }, [
-                    Text({ text: item.label, x: 12, y: 16, fontSize: 14 }),
+                    Text({ position: "absolute", text: item.label, x: 12, y: 16, fontSize: 14 }),
                 ]),
                 onScroll: (e) => { llScrolls++; llLast = e; },
                 onReachEnd: (e) => { llEnds++; },

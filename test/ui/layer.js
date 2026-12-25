@@ -66,13 +66,13 @@ export default Root(
 
         // ══ 4. 下拉菜单（自由模式：无 width/height/anchor → children x/y 自由定位）══
         Layer({ id: "dd1", active: false, transparent: true }, [
-            View({ x: 24, y: 96, width: 160, background: "#fff", borderRadius: 8,
+            View({ position: "absolute", x: 24, y: 96, width: 160, background: "#fff", borderRadius: 8,
                 borderWidth: 1, borderColor: "#E2E8F0", padding: 4 }, [
-                Text({ text: "新建项目", fontSize: 13, color: "#333", padding: [8,12], y: 4,
+                Text({ position: "absolute", text: "新建项目", fontSize: 13, color: "#333", padding: [8,12], y: 4,
                     onClick: () => { console.log("新建"); setProp("dd1", "active", "false"); } }),
-                Text({ text: "打开文件", fontSize: 13, color: "#333", padding: [8,12], y: 36,
+                Text({ position: "absolute", text: "打开文件", fontSize: 13, color: "#333", padding: [8,12], y: 36,
                     onClick: () => { console.log("打开"); setProp("dd1", "active", "false"); } }),
-                Text({ text: "退出", fontSize: 13, color: "#E53935", padding: [8,12], y: 68,
+                Text({ position: "absolute", text: "退出", fontSize: 13, color: "#E53935", padding: [8,12], y: 68,
                     onClick: () => { console.log("退出"); setProp("dd1", "active", "false"); } }),
             ]),
         ]),

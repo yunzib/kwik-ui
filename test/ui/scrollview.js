@@ -17,7 +17,7 @@ const chips = Array.from({ length: 16 }, (_, i) =>
 const cells = [];
 for (let r = 0; r < 5; r++) {
     for (let c = 0; c < 6; c++) {
-        cells.push(View({ width: 145, height: 92, x: 12 + c * 152, y: 12 + r * 100,
+        cells.push(View({ position: "absolute", width: 145, height: 92, x: 12 + c * 152, y: 12 + r * 100,
                           background: palette[(r * 6 + c) % palette.length], borderRadius: 8 }));
     }
 }
@@ -47,7 +47,7 @@ export default () => Root(
                     hdr("BOTH (双轴滚轮 / 两轴滚动条拖拽)"),
                     ScrollView({ direction: "both", height: 330, background: "#FFFFFF",
                                  borderRadius: 12, shadow: "0 1 3 rgba(0,0,0,0.06)" },
-                        [View({ width: 920, height: 500, x: 0, y: 0 }, cells)]),
+                        [View({ position: "absolute", width: 920, height: 500, x: 0, y: 0 }, cells)]),
                     hdr("showScrollbar=false (仅滚轮)"),
                     ScrollView({ direction: "vertical", height: 330, showScrollbar: false,
                                  background: "#FFFFFF", borderRadius: 12, padding: 6 },

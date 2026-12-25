@@ -12,6 +12,7 @@
 #include "kwik/core/log.h"
 #include "kwik/core/prop_meta.h"
 #include "kwik/core/color_parser.h"
+#include "kwik/element/layout/out_of_flow.h"
 #include "kwik/element/animation/animation_engine.h"
 
 #include "kwik/std_umbrella.h"
@@ -158,83 +159,27 @@ Size View::onMeasure(Constraints constraints) {
         }
         float maxChildWidth = 0;
         float totalChildHeight = 0;
-        float maxExplicitBottom = 0;    // 显式 y 定位子节点的下边界包络
         for (auto &child : children) {
             // 隐藏子级不测不占位（与 onLayout 跳过镜像；visible 现带
             // Layout 标志，显隐切换会触发重排）
             if (!child->props.visible) continue;
             Size childSize = child->measure(childConstraints);
+            // absolute 子项脱离流：仍需测量（onLayout 使用）但不参与父自动宽高；
+            // 统一只认 position:"absolute"，旧 align 不再脱流
+            if (child->props.absolute) continue;
             float cw = childSize.width + child->props.margin.horizontal();
             float ch = childSize.height + child->props.margin.vertical();
-
-            // 显式 x：实际占用 = 偏移 + 自身宽（含 margin）；流式子节点取最大宽
-            float extentW = child->props.hasExplicitX ? child->props.x + cw : cw;
-            maxChildWidth = std::max(maxChildWidth, extentW);
-
-            // 脱流判定与 onLayout 镜像（align 定位 / 显式 x / 显式 y 均脱流）：
-            // 显式 y 取 y+高 包络，其余定位子级不贡献纵向测高
-            if (child->props.hasExplicitY) {
-                maxExplicitBottom = std::max(maxExplicitBottom, child->props.y + ch);
-            } else if (child->props.align != Align::Default || child->props.hasExplicitX) {
-                // 定位子级：不占流（onLayout 同判据走 applyChildAlign）
-            } else {
-                totalChildHeight += ch;
-            }
+            maxChildWidth = std::max(maxChildWidth, cw);
+            totalChildHeight += ch;
         }
         // 百分比口径优先：widthPct/heightPct 已在 resolveEffectiveSize 定尺寸，
         // 不再被内容自适应覆写（"50%" 挂 View 流式父下且带子级时被吞成
         // 内容宽的根因——仅无任何显式尺寸声明时才回退内容自适应）
         if (!props.width.has_value() && !props.widthPct.has_value()) w = maxChildWidth + props.padding.horizontal();
         if (!props.height.has_value() && !props.heightPct.has_value())
-            h = std::max(totalChildHeight, maxExplicitBottom) + props.padding.vertical();
+            h = totalChildHeight + props.padding.vertical();
     }
     return constraints.constrain({w, h});
-}
-// ── 子控件对齐辅助 ──
-static void applyChildAlign(float childW, float childH, float baseX, float baseY, float parentContentW,
-                            float parentContentH, Align align, float &outX, float &outY) {
-    switch (align) {
-    case Align::TopLeft:
-        outX = baseX;
-        outY = baseY;
-        break;
-    case Align::TopCenter:
-        outX = baseX + (parentContentW - childW) * 0.5f;
-        outY = baseY;
-        break;
-    case Align::TopRight:
-        outX = baseX + parentContentW - childW;
-        outY = baseY;
-        break;
-    case Align::CenterLeft:
-        outX = baseX;
-        outY = baseY + (parentContentH - childH) * 0.5f;
-        break;
-    case Align::Center:
-        outX = baseX + (parentContentW - childW) * 0.5f;
-        outY = baseY + (parentContentH - childH) * 0.5f;
-        break;
-    case Align::CenterRight:
-        outX = baseX + parentContentW - childW;
-        outY = baseY + (parentContentH - childH) * 0.5f;
-        break;
-    case Align::BottomLeft:
-        outX = baseX;
-        outY = baseY + parentContentH - childH;
-        break;
-    case Align::BottomCenter:
-        outX = baseX + (parentContentW - childW) * 0.5f;
-        outY = baseY + parentContentH - childH;
-        break;
-    case Align::BottomRight:
-        outX = baseX + parentContentW - childW;
-        outY = baseY + parentContentH - childH;
-        break;
-    default:
-        outX = baseX;
-        outY = baseY;
-        break;
-    }
 }
 void View::onLayout() {
     float contentX = frame.x + props.padding.left;
@@ -246,21 +191,16 @@ void View::onLayout() {
         // 隐藏子级不布局不占位（与 onMeasure 跳过镜像）
         if (!child->props.visible) continue;
         Size childSize = child->measure(Constraints::loose(Size{contentW, contentH}));
-        float cw = childSize.width + child->props.margin.horizontal();
-        float ch = childSize.height + child->props.margin.vertical();
-        float px, py;
-        if (child->props.align != Align::Default || child->props.hasExplicitX || child->props.hasExplicitY) {
-            float baseX = contentX + (child->props.hasExplicitX ? child->props.x : 0);
-            float baseY = contentY + (child->props.hasExplicitY ? child->props.y : 0);
-            applyChildAlign(childSize.width, childSize.height, baseX, baseY, contentW, contentH, child->props.align, px,
-                            py);
-            px += child->props.margin.left;
-            py += child->props.margin.top;
-        } else {
-            px = contentX + child->props.margin.left;
-            py = yCursor + child->props.margin.top;
-            yCursor += ch;
+        if (child->props.absolute) {
+            // 脱离流：共享定位器相对父内容区求解（缺省轴 0、双边拉伸、显式尺寸优先、末尾 x/y）
+            child->layout(solveOutOfFlow(child->props, childSize, contentX, contentY, contentW, contentH));
+            continue;
         }
+        // 流式子项：垂直堆叠，x/y 作为最终位置偏移叠加（不占流、不改变父测高）
+        float ch = childSize.height + child->props.margin.vertical();
+        float px = contentX + child->props.margin.left + child->props.x;
+        float py = yCursor + child->props.margin.top + child->props.y;
+        yCursor += ch;
         child->layout(Rect{px, py, childSize.width, childSize.height});
     }
 }
@@ -998,7 +938,8 @@ void View::clearBinding() {
 //
 // string 转换规则：getPropMeta(prop).reader(props) 返回值的变体类型即该属性
 // 的期望类型——double→strtod、Color→parseHexColor、bool→typedToBool、
-// Transform→专用格式；EdgeInsets 等不支持字符串形态（与旧行为一致返回 false）。
+// Transform→专用格式、string 原样透传（position 等）；EdgeInsets 等不支持
+// 字符串形态（与旧行为一致返回 false）。
 // 行为差异说明（相对旧字符串链）：
 //   - 非法数值（如 width="abc"）由 stof 抛异常改为返回 false；
 //   - x/y/scale/translateX 等描述符属性新增字符串可写能力（旧链不支持，超集）；
@@ -1034,6 +975,9 @@ bool View::setPropertyTyped(const char *name, const TypedProp &value) {
 			Transform t;
 			if (!parseTransformString(*s, t)) { return false; }
 			v = t;
+		} else if (std::get_if<std::string>(&expect)) {
+			// reader 返回 string 的属性（position 等）：字符串原样透传给 writer
+			// （writer 自行按同源口径判定，如仅 "absolute" 置位）
 		} else if (std::holds_alternative<std::monostate>(expect)) {
 			// reader 不可表达的属性（shadow/align/borderStyle/gradient 等）：
 			// 字符串原样透传给 writer 自解析（parse 同源函数在 core 层）

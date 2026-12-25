@@ -1,6 +1,6 @@
 // ── ScrollView 文档页 ──
 // 页契约同 view / propbus：meta + content。手稿 = docs/components/scrollview.md。
-// 四个示例小节：垂直视口与滚动条 / x·y 自由摆放 / 水平滚动 / 定制与命令式读写。
+// 四个示例小节：垂直视口与滚动条 / absolute + x·y 自由摆放 / 水平滚动 / 定制与命令式读写。
 // 示例代码与演示同构：C1–C4 逐行镜像 demo1–demo4（改演示必须同步改代码，
 // 反之亦然；同 flex / grid / stack / list 页纪律）。
 import { View, Flex, Text, Button, ScrollView, State, setProp, getProp } from 'kwikui';
@@ -14,12 +14,14 @@ export const meta = {
     group: 'layout',
     title: { zh: 'ScrollView 滚动视图', en: 'ScrollView' },
     desc: {
-        zh: '通用滚动视口（overflow:auto 语义）：不干预子布局，子节点按 x / y 自由摆放、'
-            + '内容尺寸 = 包围盒并集（流式内容包一个 Flex 作唯一内容子节点）；direction 三向'
+        zh: '通用滚动视口（overflow:auto 语义）：不干预子布局，子节点按内容原点 + x / y 自由摆放'
+            + '（也支持 position:"absolute" 走统一定位）、内容尺寸按实际 frame 包围盒并集计算'
+            + '（流式内容包一个 Flex 作唯一内容子节点）；direction 三向'
             + '（vertical / horizontal / both 大画布）；内置比例滚动条（拖拽 / 点轨道跳转、'
             + '可定制粗细与配色）；滚轮自动滚动，scrollX / scrollY 经 getProp / setProp 读写。',
-        en: 'General scrolling viewport (overflow:auto): children place freely with x / y and '
-            + 'content size is the bounding-box union (wrap flowing content in a single Flex); '
+        en: 'General scrolling viewport (overflow:auto): children place freely at the content origin '
+            + 'with x / y (position:"absolute" also follows the unified model) and content size is '
+            + 'the actual-frame bounding-box union (wrap flowing content in a single Flex); '
             + 'direction covers vertical / horizontal / both (big canvas); proportional scrollbars '
             + 'support drag and track clicks with customizable thickness and colors; the wheel '
             + 'scrolls automatically and scrollX / scrollY read/write via getProp / setProp.',
@@ -40,7 +42,7 @@ export const meta = {
 
 const L = {
     s1: { zh: '垂直视口与比例滚动条', en: 'Vertical viewport & scrollbar' },
-    s2: { zh: '子节点 x / y 自由摆放', en: 'Free x / y placement' },
+    s2: { zh: '子节点 absolute + x / y 自由摆放', en: 'Free placement (absolute + x / y)' },
     s3: { zh: '水平滚动', en: 'Horizontal scrolling' },
     s4: { zh: '滚动条定制与命令式读写', en: 'Styling & imperative access' },
     toTop: { zh: '回顶部', en: 'Top' },
@@ -48,18 +50,20 @@ const L = {
     toEnd: { zh: '贴底', en: 'Bottom' },
     read: { zh: '读取 scrollY', en: 'Read scrollY' },
     rowN: { zh: '行', en: 'Row' },
-    hint1: { zh: 'ScrollView 不干预子布局：子节点按 x / y 摆放、内容尺寸 = 包围盒并集——'
+    hint1: { zh: 'ScrollView 不干预子布局：子节点按内容原点 + x / y 摆放、内容尺寸按实际 frame 包围盒并集计算——'
             + '流式内容包一个 Flex 作唯一内容子节点（框架契约）。内容高 12×38+11×6 = 522 '
             + '> 视口 174 → 出现比例滚动条（拖拽 / 点轨道跳转，滚轮每格 scrollStep px）。',
-             en: 'ScrollView never lays out children: they place by x / y and content size is the '
-             + 'bounding-box union — wrap flowing content in a single Flex child (framework '
+             en: 'ScrollView never lays out children: they place at the content origin with x / y and '
+             + 'content size is the actual-frame bounding-box union — wrap flowing content in a single Flex child (framework '
              + 'contract). Content height 12×38+11×6 = 522 over the 174 viewport → the '
              + 'proportional scrollbar appears (drag / track-click; wheel steps scrollStep px)' },
-    hint2: { zh: '子节点按 x / y 自由摆放（不做流式排版），内容尺寸 = 全部子节点包围盒并集——'
+    hint2: { zh: '子节点用 position:"absolute" + x / y 相对内容原点自由摆放（也支持四边 inset 拉伸），'
+            + '内容尺寸 = 全部子节点实际 frame 包围盒并集——'
             + '滚动范围 = 包围盒 − 视口。direction:"both" 双轴滚动，垂直 + 水平滚动条同时出现'
             + '（本例包围盒 580×350 > 视口 420×180）。',
-             en: 'Children place freely by x / y (no flow layout) and content size is the '
-             + 'bounding-box union — scroll range = bbox − viewport. direction:"both" scrolls '
+             en: 'Children place freely with position:"absolute" + x / y relative to the content origin '
+             + '(inset stretching also works); content size is the actual-frame bounding-box union — '
+             + 'scroll range = bbox − viewport. direction:"both" scrolls '
              + 'both axes with both scrollbars (here the bbox is 580×350 over a 420×180 viewport)' },
     hint3: { zh: 'direction:"horizontal"：高有界、宽无界，仅水平滚动条；'
             + 'win32 无水平滚轮——滚轮回退用垂直 delta（dx != 0 ? dx : dy）。',
@@ -111,15 +115,15 @@ const C2 = `import { View, Text, ScrollView } from 'kwikui';
 // 小标签（深字）
 const label = (txt) => Text({ text: txt, fontSize: 11.5, color: '#334155', padding: [4, 0, 0, 8] });
 
-// 子节点按 x / y 自由摆放；内容尺寸 = 包围盒并集（580×350）→ 双轴滚动
+// 子节点用 position:'absolute' + x / y 相对内容原点自由摆放；内容尺寸按实际 frame 并集（580×350）→ 双轴滚动
 ScrollView({
     direction: 'both', width: 420, height: 180,
     background: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, showScrollbar: true,
 }, [
-    View({ x: 0, y: 0, width: 200, height: 84, background: '#BFDBFE', borderRadius: 8 }, [label('x 0 · y 0')]),
-    View({ x: 260, y: 40, width: 180, height: 120, background: '#BBF7D0', borderRadius: 8 }, [label('x 260 · y 40')]),
-    View({ x: 80, y: 190, width: 220, height: 90, background: '#FDE68A', borderRadius: 8 }, [label('x 80 · y 190')]),
-    View({ x: 420, y: 280, width: 160, height: 70, background: '#FECACA', borderRadius: 8 }, [label('x 420 · y 280')]),
+    View({ position: 'absolute', x: 0, y: 0, width: 200, height: 84, background: '#BFDBFE', borderRadius: 8 }, [label('x 0 · y 0')]),
+    View({ position: 'absolute', x: 260, y: 40, width: 180, height: 120, background: '#BBF7D0', borderRadius: 8 }, [label('x 260 · y 40')]),
+    View({ position: 'absolute', x: 80, y: 190, width: 220, height: 90, background: '#FDE68A', borderRadius: 8 }, [label('x 80 · y 190')]),
+    View({ position: 'absolute', x: 420, y: 280, width: 160, height: 70, background: '#FECACA', borderRadius: 8 }, [label('x 420 · y 280')]),
 ]);`;
 
 const demo2 = () => [
@@ -127,10 +131,10 @@ const demo2 = () => [
         direction: 'both', width: 420, height: 180,
         background: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, showScrollbar: true,
     }, [
-        View({ x: 0, y: 0, width: 200, height: 84, background: '#BFDBFE', borderRadius: 8 }, [label('x 0 · y 0', true)]),
-        View({ x: 260, y: 40, width: 180, height: 120, background: '#BBF7D0', borderRadius: 8 }, [label('x 260 · y 40', true)]),
-        View({ x: 80, y: 190, width: 220, height: 90, background: '#FDE68A', borderRadius: 8 }, [label('x 80 · y 190', true)]),
-        View({ x: 420, y: 280, width: 160, height: 70, background: '#FECACA', borderRadius: 8 }, [label('x 420 · y 280', true)]),
+        View({ position: 'absolute', x: 0, y: 0, width: 200, height: 84, background: '#BFDBFE', borderRadius: 8 }, [label('x 0 · y 0', true)]),
+        View({ position: 'absolute', x: 260, y: 40, width: 180, height: 120, background: '#BBF7D0', borderRadius: 8 }, [label('x 260 · y 40', true)]),
+        View({ position: 'absolute', x: 80, y: 190, width: 220, height: 90, background: '#FDE68A', borderRadius: 8 }, [label('x 80 · y 190', true)]),
+        View({ position: 'absolute', x: 420, y: 280, width: 160, height: 70, background: '#FECACA', borderRadius: 8 }, [label('x 420 · y 280', true)]),
     ]),
     Text({ text: t(L.hint2), fontSize: 11, color: '#94A3B8', width: 440, wordWrap: true, margin: [10, 0, 0, 0] }),
 ];

@@ -1,16 +1,35 @@
 # 更新日志
 
+# 0.6.36 — 2026-12-25
+
+### 新增（统一定位模型）
+- **共享 out-of-flow 定位器**：新增 `kwik.layout.out_of_flow`（`solveOutOfFlow` / `solveOutOfFlowAxis`），统一 absolute 几何规则：相对直接父内容区、缺省轴 0（内容区左上角）、单边贴边、同轴双边且无显式尺寸（px/百分比）拉伸填满、显式尺寸优先、末尾叠加 x/y。
+- **全布局容器接入 absolute**：View / Flex / Grid / Stack / ScrollView / Layer / List 支持 `position:"absolute"` 脱离流——不占流位、不参与父自动宽高；List absolute 子项可定位并计入滚动范围，ScrollView 内容总尺寸按实际 frame 包围盒计算，Layer 自由模式以 base 内容原点为基准、容器模式 absolute 不参与容器自动高度。
+- **`x/y` 统一为最终位置偏移**：删除 `hasExplicitX/Y`；x/y 叠加在流式/绝对定位结果之上，不触发脱离流、不参与流测量；各布局容器流式子项统一消费 x/y 偏移。
+- **`align` 废弃**：保留解析与属性总线兼容（旧代码不报未知属性），不再触发布局或脱离流；demo / 文档 / 单测迁移至 Stack 默认居中、Flex 对齐或 `position:"absolute"`。
+- **文档与 demo**：View / Stack / Flex / Grid / ScrollView / List / LazyList / Layer 组件文档、布局系统文档与 docsite 页同步统一定位语义；View 旧 x/y 坐标用法迁移为 `position:"absolute"`。
+
+### 修复
+- **Stack absolute 缺省轴居中与拉伸误判**：缺省轴改为 0（左上角），同轴双边拉伸仅在该轴无 px/百分比显式尺寸时生效，absolute 子项不再参与 Stack 自适应宽高。
+- **旧 x/y 隐式脱流导致定位二义**：移除 `hasExplicitX/Y` 隐式定位门，脱离流统一只认 `position:"absolute"`，流式与绝对定位的 x/y 统一为最终偏移。
+- **List 脱离流子项被流式排布吞掉**：absolute 子项不再占用行位或计入容器自适应高度，定位后的实际 frame 并入滚动内容范围。
+- **ScrollView 内容范围未反映实际摆位**：内容总尺寸改为按子项实际 frame 包围盒计算，absolute 子项相对内容区定位并计入滚动范围。
+- **Layer 容器自动高度被 absolute 子项撑开**：容器模式测量排除 absolute 子项，absolute 子项改在容器内容区内按统一规则定位。
+
 # 0.6.35 — 2026-12-24
 
-### 新增（Grid 布局补全）
+### 新增（Grid 布局补全 / 定位与层叠）
 - **自动排布与 dense**：`ContainerProps` 新增 `GridAutoFlow`（`row` / `column` / `row dense` / `column dense`），JS 容器属性 `gridAutoFlow` 解析对应值（兼容 `row-dense` / `column-dense` 连字符写法）。`ViewProps::gridRow` / `gridColumn` 默认改为 `-1` 自动哨兵（显式 `0` 仍是有效坐标，负值按 auto）；未写坐标的可见子项不再全部叠在 `(0,0)`，按声明顺序与流方向填入空位并在满行/满列时扩展隐式轨道，dense 模式每项从 `(0,0)` 回填先前空洞。
 - **显式放置、span 语义与越界夹紧**：双坐标显式项优先占格，坐标夹紧到显式 `columns × rows`，span 夹紧到剩余轨道；仅写行或仅写列的项在锁定轴定位、自动轴扫首个连续空位并可按需扩展隐式轨道；span 按完整矩形占位（自动排布跳过被跨格覆盖的所有格子），隐藏子项不占格。`planGrid` 统一产出放置方案供 `onMeasure` / `onLayout` 共用。
 - **格内对齐**：容器属性 `justifyItems`（水平）/ `alignItems`（垂直）映射到 `ContainerProps::gridJustifyItems` / `gridAlignItems`，支持 `start` / `center` / `end` / `stretch`（含 `flex-start` / `flex-end` 别名），默认 `stretch` 保持旧"填满格内可用区"行为；非 stretch 按子项测量尺寸在扣除 margin 的格内区域对齐。`alignItems` 一次 `getEnum` 同时写入 Flex 交叉轴与 Grid 垂直对齐字段（Flex 默认仍为 `start`）。
 - **自动行高**：无显式 `height`/`heightPct` 且父高度无界时，容器高 = 各行内容高包络 + `rowGap` + padding，各行按自身内容高排列；跨行项高度不足时按跨度升序把缺口补给其末跨行（跨格矩形含内部 `rowGap`）。显式高度/百分比或有界父高时保持各行等高均分。
 - **Grid 子项属性总线**：`gridRow` / `gridColumn` / `gridRowSpan` / `gridColumnSpan` 接入 ViewProps 运行时总线（手写 reader/writer，`PropFlags::Layout`），`setProp`/动画修改会触发重排。
-- **文档**：Grid 组件文档与文档站/demo 补充自动排布、dense、格内对齐示例与属性表，修正"无自动排布"旧描述。
+- **Stack 定位属性接入总线**：`top` / `left` / `right` / `bottom` 映射 `abs*` 哨兵字段（`Layout | Anim`），`position` 映射 `absolute`（`Layout`；reader 回显 `absolute` / `relative`），运行期 `setProp` 可写；旧生成名 `absTop` / `absLeft` / `absRight` / `absBottom` 退役。Layer 自身 `position` / `anchor` 锚点保留专有拦截并补 `getProperty` 回显。
+- **`z` 层叠通道**：`z` 接入属性总线（手写 int↔double 读写，不带 Layout/Anim 标志），运行期 `setProp`/绑定可写。
+- **文档**：Grid 组件文档与文档站/demo 补充自动排布、dense、格内对齐示例与属性表，修正"无自动排布"旧描述；View / Stack 与布局系统文档同步定位属性名、`z` 绘制升序/命中降序语义。
 
 ### 修复
+- **`z` 未解析与层叠顺序未统一**：解析器补齐 `z`（四舍五入取整、拒绝非有限值），`ScrollView::onDraw` 与 `ListLayout` 绘制/命中补齐 z 稳定升/降序排序，`View` / `Stack` / `ScrollView` / `List` / `Layer` 同级绘制统一升序、命中统一降序，运行期修改 `z` 触发父级引用段重建与重绘。
 - **Grid 测量宽度误用 `rowSpan`**：子项测量宽度改按 `gridColumnSpan` 计算并扣除水平 margin（此前误用 `gridRowSpan` 作列跨度）；`onLayout` 共用放置规划并夹紧越界行列与 span，越界项不再溢出网格。
 - **Grid 自动行高被子项无穷高撑开**：无显式尺寸且高度无界的子项测得非有限高度时按 0 计入行高包络，避免整行/整表被撑成 `INF`。
 

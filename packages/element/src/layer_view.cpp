@@ -14,6 +14,7 @@ import kwik.core.types;
 import kwik.render.graphics;
 import kwik.core.log;
 import kwik.core.constraints;
+import kwik.layout.out_of_flow;
 
 import std;
 
@@ -140,7 +141,8 @@ void LayerView::onLayout() {
     frame = rf;    // 层始终全屏（mask 用）
 
     if (!isContainerMode()) {
-        // 自由模式：children 用 x/y/align 在全局系自由定位
+        // 自由模式：基准原点 = base（全屏 frame）内容区原点；View 流式子项 + position:"absolute"
+        // 脱离流统一语义（children 用 absolute + x/y 自由定位）
         View::onLayout();
         return;
     }
@@ -152,10 +154,13 @@ void LayerView::onLayout() {
 
     Constraints cc = {0, iw > 0 ? iw : rf.width, 0, FLT_MAX};
     std::size_t n = children.size();
-    std::vector<float> childHeights(n);
+    std::vector<float> childHeights(n, 0.0f);
     float sum = 0, maxW = 0;
     for (std::size_t i = 0; i < n; ++i) {
-        Size s = children[i]->measure(cc);
+        auto &child = children[i];
+        // 隐藏/absolute 子项不参与流测量与容器自动宽高
+        if (!child->props.visible || child->props.absolute) continue;
+        Size s = child->measure(cc);
         float h = std::isnan(s.height) ? 0 : s.height;
         childHeights[i] = h;
         sum += h;
@@ -182,10 +187,23 @@ void LayerView::onLayout() {
         }
     }
 
-    float y0 = contentBounds_.y + lp_.padding.top;
+    // 容器内容区 = contentBounds 扣除 padding（absolute 子项相对该内容区定位）
     float ix = contentBounds_.x + lp_.padding.left;
+    float iy = contentBounds_.y + lp_.padding.top;
+    float contentW = std::max(0.0f, iw > 0 ? iw : (cw - lp_.padding.horizontal()));
+    float contentH = std::max(0.0f, contentBounds_.height - lp_.padding.vertical());
+    float y0 = iy;
     for (std::size_t i = 0; i < n; ++i) {
-        children[i]->layout({ix, y0, iw > 0 ? iw : (cw - lp_.padding.horizontal()), childHeights[i]});
+        auto &child = children[i];
+        if (!child->props.visible) continue;
+        if (child->props.absolute) {
+            // absolute 脱离流：共享定位器相对容器内容区定位（缺省轴 0、拉伸、显式尺寸优先、x/y 叠加）
+            Size cs = child->measure(Constraints::loose(Size{contentW, contentH}));
+            child->layout(solveOutOfFlow(child->props, cs, ix, iy, contentW, contentH));
+            continue;
+        }
+        // 流式子项：x/y 作为最终位置偏移叠加（不改变容器自动高度）
+        child->layout({ix + child->props.x, y0 + child->props.y, contentW, childHeights[i]});
         y0 += childHeights[i];
     }
 }
@@ -346,6 +364,10 @@ std::string LayerView::getProperty(const char *name) const {
     if (strcmp(name, "active") == 0) return lp_.active ? "true" : "false";
     if (strcmp(name, "modal") == 0) return lp_.modal ? "true" : "false";
     if (strcmp(name, "open") == 0) return lp_.active ? "true" : "false";
+    // position/anchor 属 LayerProps 锚点字段（与 setPropertyTyped 专有拦截配对）；
+    // 不回显 lp_ 会被基类 position 行（ViewProps::absolute）误读
+    if (strcmp(name, "position") == 0) return lp_.position;
+    if (strcmp(name, "anchor") == 0) return lp_.anchor;
     return View::getProperty(name);
 }
 

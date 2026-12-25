@@ -4717,6 +4717,43 @@ static void test_grid_props_parse() {
     }
 }
 
+// ── 行为锁: View 定位与 z 属性解析（消费集合 + 字段落地）──
+// z 原未消费 → 触发未知属性告警且不生效；position 走 get<string> 同时登记
+// PropType::String 元数据；z 走 float 提取（四舍五入 + 非有限拒绝）。
+static void test_view_position_z_parse() {
+    JSContext *c = g_ctx->getPtr();
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "position", JS_NewString(c, "absolute"));
+        JS_SetPropertyStr(c, props, "top", JS_NewFloat64(c, 10));
+        JS_SetPropertyStr(c, props, "left", JS_NewFloat64(c, 4));
+        JS_SetPropertyStr(c, props, "right", JS_NewFloat64(c, 6));
+        JS_SetPropertyStr(c, props, "bottom", JS_NewFloat64(c, 8));
+        JS_SetPropertyStr(c, props, "z", JS_NewFloat64(c, 2.6));
+        JS_SetPropertyStr(c, props, "x", JS_NewFloat64(c, -5));
+        JS_SetPropertyStr(c, props, "y", JS_NewFloat64(c, 7));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ViewProps vp = parseViewProps(ex);
+        CHECK(vp.absolute);
+        CHECK(vp.absTop == 10.0f && vp.absLeft == 4.0f && vp.absRight == 6.0f && vp.absBottom == 8.0f);
+        CHECK(vp.z == 3);    // 四舍五入取整
+        CHECK(vp.x == -5.0f && vp.y == 7.0f);    // x/y 为最终位置偏移（无显式定位标志）
+        CHECK(ex.diagnose("View").empty());    // 全部属性已消费，无未知属性告警
+    }
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "position", JS_NewString(c, "relative"));
+        JS_SetPropertyStr(c, props, "z", JS_NewFloat64(c, -1.4));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ViewProps vp = parseViewProps(ex);
+        CHECK(!vp.absolute);
+        CHECK(vp.z == -1);    // 负值四舍五入保留符号
+        CHECK(ex.diagnose("View").empty());
+    }
+}
+
 int main() {
     g_ctx = std::make_unique<QuickJSContext>();
     // kwikui 模块注册通常由 KwikRuntime::init 完成；headless 夹具自行注册
@@ -4728,6 +4765,7 @@ int main() {
     test_js_exception_report();          // 异常诊断统一取 .stack（文件名可定位）
     test_props_diagnostics();            // 未知属性拼写建议 / 未知枚举告警 / 别名零误报
     test_grid_props_parse();             // Grid 坐标 auto 哨兵 / 自动流 / 格内对齐解析
+    test_view_position_z_parse();        // View position/top/z 解析与未知属性收口
     test_dump_tree_observability();      // dumpTree 观测出口（F16 地基；须在 storm 前保纯净 VM）
     test_state_update_enumerates_string_keys();
     test_state_nested_proxy_cache_release();

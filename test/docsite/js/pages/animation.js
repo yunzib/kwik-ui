@@ -8,7 +8,7 @@
 //   · loop: 数字=次数，'infinite' / true = 无限；direction: forward|reverse|alternate
 //   · stop(id[, prop]) 按 id 或 id+属性停；isAnimating(id[, prop]) 查引擎活跃表
 //   · 插值结果写视图属性，不触发树重建；x/y/width/height/padding/margin 走布局重排
-import { View, Flex, Text, Button, animate, stop, isAnimating } from 'kwikui';
+import { View, Flex, Stack, Text, Button, animate, stop, isAnimating } from 'kwikui';
 import { t } from '../lang.js';
 import { pageTitle, pageDesc } from '../ui/page_parts.js';
 import { propsTable } from '../ui/props_table.js';
@@ -167,9 +167,9 @@ const propTable = (w) => {
 // ════════════════════════════════════════════════════════════════════════════
 const A = { spring: false, combo: false, kf: false, loop: false };
 
-const cardBar = (label, color, w) => View({
+const cardBar = (label, color, w) => Stack({
     id: label, width: w, height: 84, background: color,
-    borderRadius: 8, align: 'center',
+    borderRadius: 8,
 }, [Text({ text: label, fontSize: 12, fontWeight: 'bold', color: '#FFFFFF' })]);
 
 const demoCardBox = (title, boxColor, w, children) => View({

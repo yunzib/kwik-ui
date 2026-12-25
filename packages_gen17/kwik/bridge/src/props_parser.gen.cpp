@@ -398,24 +398,33 @@ ViewProps parseViewProps(PropsExtractor &ex) {
         if (ex.get("gridRowSpan", tmp)) result.gridRowSpan = std::max(1, tmp);
         if (ex.get("gridColumnSpan", tmp)) result.gridColumnSpan = std::max(1, tmp);
     }
-    if (ex.has("position")) result.absolute = (ex.raw().getProperty("position").toString() == "absolute");
+    {
+        // position：用 get<string> 而非 has+raw——同时登记 PropType::String 类型元数据
+        // （getProp 类型化返回/绑定）；仅 "absolute" 脱离所在容器流布局（所有布局容器统一）
+        std::string pos;
+        if (ex.get("position", pos)) result.absolute = (pos == "absolute");
+    }
+    // 绝对定位四边 inset（相对直接父内容区，-1=自动；同轴两侧都设且无显式尺寸时拉伸）
     ex.get("top", result.absTop);
     ex.get("left", result.absLeft);
     ex.get("right", result.absRight);
     ex.get("bottom", result.absBottom);
-    if (ex.has("align")) result.align = parseAlign(ex.raw().getProperty("align").toString());
-
     {
+        // z：层叠优先级（四舍五入取整）。走 float 提取以登记 PropType::Float 并
+        // 复用非有限值拒绝，与总线 double writer 类型对齐；超出 int 范围先夹紧
         float tmp = 0;
-        if (ex.get("x", tmp)) {
-            result.x = tmp;
-            result.hasExplicitX = true;
-        }
-        if (ex.get("y", tmp)) {
-            result.y = tmp;
-            result.hasExplicitY = true;
+        if (ex.get("z", tmp)) {
+            double r = std::round(static_cast<double>(tmp));
+            r = std::clamp(r, -2147483648.0, 2147483647.0);
+            result.z = static_cast<int>(r);
         }
     }
+    // align 已废弃：保留解析以消费旧属性（不报未知属性），但不再参与布局/脱流
+    if (ex.has("align")) result.align = parseAlign(ex.raw().getProperty("align").toString());
+
+    // x/y 统一为最终位置偏移（叠加在流式/绝对定位结果上，不再置显式定位标志）
+    ex.get("x", result.x);
+    ex.get("y", result.y);
 
     // 通用交互态样式（嵌套对象独立命名，不与组件子区域同名键冲突）
     parseInteractionStyle(ex, "hover", result.hover, result.themeTokens);

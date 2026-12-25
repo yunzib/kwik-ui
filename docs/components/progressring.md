@@ -41,7 +41,8 @@ docsite: progressring（两节：ref 动态环——控制按钮 + 中央数值�
   6 顶点 1 个 quad，圆度/渐变/端帽全在 fragment 逐像素求值（fwidth 抗锯齿
   下限 0.75px），零折线细分、无 miter 接缝。
 - 环带中心透明（SDF 覆盖率 0）→ 中央文字可作 ProgressRing 直接子节点
-  （Text align:"center"），环带后绘不遮挡、随 value 同步刷新。
+  （Text 用 `position:"absolute"` + 四边 0 拉伸 + `textAlign:"center"` 居中），
+  环带后绘不遮挡、随 value 同步刷新。
 
 ## 示例
 

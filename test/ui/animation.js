@@ -1,4 +1,4 @@
-import { View, Text, Button, Flex, animate, stop, isAnimating } from 'kwikui';
+import { View, Text, Button, Flex, Stack, animate, stop, isAnimating } from 'kwikui';
 
 const $ = globalThis.__animState ??= {};
 
@@ -21,8 +21,8 @@ export default View({
         // ── 弹簧 ──
         View({ width: 250, height: 280, background: "#fff", borderRadius: 8,
                padding: 14, overflow: "hidden" }, [
-            View({ id: 'spring-box', width: 120, height: 100, background: '#409EFF',
-                   borderRadius: 8, align: "center" }, [
+            Stack({ id: 'spring-box', width: 120, height: 100, background: '#409EFF',
+                   borderRadius: 8, }, [
                 Text({ text: '弹簧', fontSize: 16, fontWeight: 'bold', color: '#FFFFFF' })
             ]),
             Button({
@@ -40,8 +40,8 @@ export default View({
         // ── 淡出 ──
         View({ width: 250, height: 280, background: "#fff", borderRadius: 8,
                padding: 14, overflow: "hidden" }, [
-            View({ id: 'fade-box', width: 222, height: 170, background: '#E6A23C',
-                   borderRadius: 8, align: "center" }, [
+            Stack({ id: 'fade-box', width: 222, height: 170, background: '#E6A23C',
+                   borderRadius: 8, }, [
                 Text({ text: '淡出', fontSize: 16, fontWeight: 'bold', color: '#FFFFFF' })
             ]),
             Button({
@@ -59,8 +59,8 @@ export default View({
         // ── 圆角 ──
         View({ width: 250, height: 280, background: "#fff", borderRadius: 8,
                padding: 14, overflow: "hidden" }, [
-            View({ id: 'radius-box', width: 222, height: 170, background: '#F56C6C',
-                   borderRadius: 8, align: "center" }, [
+            Stack({ id: 'radius-box', width: 222, height: 170, background: '#F56C6C',
+                   borderRadius: 8, }, [
                 Text({ text: '圆角', fontSize: 16, fontWeight: 'bold', color: '#FFFFFF' })
             ]),
             Button({
@@ -81,8 +81,8 @@ export default View({
         // ── 组合动画 ──
         View({ width: 250, height: 280, background: "#fff", borderRadius: 8,
                padding: 14, overflow: "hidden" }, [
-            View({ id: 'combo-box', width: 120, height: 100, background: '#409EFF',
-                   borderRadius: 8, align: "center" }, [
+            Stack({ id: 'combo-box', width: 120, height: 100, background: '#409EFF',
+                   borderRadius: 8, }, [
                 Text({ text: '组合动画', fontSize: 16, fontWeight: 'bold', color: '#FFFFFF' })
             ]),
             Flex({ direction: "row", gap: 8, margin: [8, 0, 0, 0] }, [
@@ -113,8 +113,8 @@ export default View({
         // ── 关键帧 ──
         View({ width: 250, height: 280, background: "#fff", borderRadius: 8,
                padding: 14, overflow: "hidden" }, [
-            View({ id: 'blink-box', width: 222, height: 170, background: '#FF9800',
-                   borderRadius: 8, align: "center" }, [
+            Stack({ id: 'blink-box', width: 222, height: 170, background: '#FF9800',
+                   borderRadius: 8, }, [
                 Text({ text: '关键帧', fontSize: 16, fontWeight: 'bold', color: '#FFFFFF' })
             ]),
             Flex({ direction: "row", gap: 8, margin: [8, 0, 0, 0] }, [
@@ -135,8 +135,8 @@ export default View({
         // ── 往返 ──
         View({ width: 250, height: 280, background: "#fff", borderRadius: 8,
                padding: 14, overflow: "hidden" }, [
-            View({ id: 'bounce-box', width: 120, height: 100, background: '#9C27B0',
-                   borderRadius: 8, align: "center" }, [
+            Stack({ id: 'bounce-box', width: 120, height: 100, background: '#9C27B0',
+                   borderRadius: 8, }, [
                 Text({ text: '往返缩放', fontSize: 16, fontWeight: 'bold', color: '#FFFFFF' })
             ]),
             Flex({ direction: "row", gap: 8, margin: [8, 0, 0, 0] }, [

@@ -85,12 +85,12 @@ export default () => Root(
         }, [
             View({ height: 52, background: "#1A1A1A", borderRadius: 8, margin: [0, 0, 4, 0] }, [
             View({ height: 52, background: "#1A1A1A", borderRadius: 8, margin: [0, 0, 4, 0] }, [
-                View({ width: 40, height: 40, background: "#FF00FF", borderRadius: 4, x: 6, y: 6 }),
-                Text({ text: "Test Card", fontSize: 14, fontWeight: "bold", color: "#E8E8E8", x: 54, y: 8 }),
+                View({ position: "absolute", width: 40, height: 40, background: "#FF00FF", borderRadius: 4, x: 6, y: 6 }),
+                Text({ position: "absolute", text: "Test Card", fontSize: 14, fontWeight: "bold", color: "#E8E8E8", x: 54, y: 8 }),
             ]),
             View({ height: 52, background: "#1A1A1A", borderRadius: 8, margin: [0, 0, 4, 0] }, [
-                View({ width: 40, height: 40, background: "#FF00FF", borderRadius: 4, x: 6, y: 6 }),
-                Text({ text: "Test Card 2", fontSize: 14, fontWeight: "bold", color: "#E8E8E8", x: 54, y: 8 }),
+                View({ position: "absolute", width: 40, height: 40, background: "#FF00FF", borderRadius: 4, x: 6, y: 6 }),
+                Text({ position: "absolute", text: "Test Card 2", fontSize: 14, fontWeight: "bold", color: "#E8E8E8", x: 54, y: 8 }),
             ]),
         ]),
     ])

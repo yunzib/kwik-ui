@@ -30,10 +30,12 @@ export const meta = {
         { title: { zh: '布局与定位', en: 'Layout & Position' }, rows: [
             ['margin', 'number | [h,v] | [t,r,b,l]', '0', { zh: '外边距（布局容器消费）；四值数组按上/右/下/左（CSS 顺时针）', en: 'Outer spacing (consumed by layout parents); 4-tuple = top/right/bottom/left (CSS order)' }],
             ['padding', 'number | [h,v] | [t,r,b,l]', '0', { zh: '内边距：内容被推入；四值数组按上/右/下/左（CSS 顺时针）', en: 'Inner spacing; 4-tuple = top/right/bottom/left (CSS order)' }],
-            ['align', 'string', 'default', { zh: '父容器交叉轴对齐覆盖（start/center/end/stretch）', en: 'Cross-axis alignment override in layout parent' }],
+            ['align', 'string', 'default', { zh: '已废弃：保留解析兼容旧代码，不再参与布局/脱流', en: 'Deprecated: parsed for compatibility; no layout/out-of-flow effect' }],
             ['flexGrow / flexShrink', 'number', '0', { zh: '弹性生长/收缩比（Flex/列表布局消费）', en: 'Flex grow/shrink factor (consumed by flex layouts)' }],
-            ['absolute', 'boolean', 'false', { zh: '绝对定位（Stack 布局消费；配合 absTop/absLeft/absRight/absBottom）', en: 'Absolute positioning in Stack layout (with absTop/absLeft/…)' }],
-            ['z', 'number', '0', { zh: '层叠优先级：值越高越优先命中/绘制', en: 'Stacking priority; higher = on top & hit first' }],
+            ['position', '"relative" | "absolute"', '"relative"', { zh: '定位模式：absolute 脱离所在容器流布局，所有布局容器统一支持', en: 'Position mode: absolute leaves the container flow (all layout containers)' }],
+            ['top / left / right / bottom', 'number', '-1 (auto)', { zh: 'absolute 四边 inset（相对直接父内容区；同轴双边且无显式尺寸 → 拉伸，缺省轴取 0）', en: 'Absolute insets relative to parent content; both sides without explicit size stretches; default axis = 0' }],
+            ['x / y', 'number', '0', { zh: '最终位置偏移：叠加在流式/绝对定位结果上（不触发脱流）', en: 'Final position offset added after flow/absolute placement (no out-of-flow)' }],
+            ['z', 'number', '0', { zh: '同级层叠优先级：绘制按 z 升序（同 z 声明序），命中按 z 降序（越大越靠前）', en: 'Sibling stacking: paints in ascending z (ties keep declaration order), hit-tests in descending z' }],
         ]},
         { title: { zh: '外观', en: 'Appearance' }, rows: [
             ['background', 'string', 'transparent', { zh: '背景色（#RRGGBB / #RRGGBBAA）', en: 'Background color (#RRGGBB / #RRGGBBAA)' }],
@@ -319,6 +321,7 @@ let bx = 0, by = 0;   // 拖起基点（onPanBegin 时的卡位）
 View({ width: 420, height: 150, background: '#F8FAFC',
        borderColor: '#E2E8F0', borderWidth: 1, borderRadius: 8 }, [
     View({
+        position: 'absolute',                        // 脱离流：x/y 相对父内容原点做最终偏移
         x: ref(pos, 'x'), y: ref(pos, 'y'),          // 基点+累计位移写回 State
         width: 120, height: 56, borderRadius: 10,
         background: pos.on ? '#1D4ED8' : '#2563EB',
@@ -337,6 +340,7 @@ const demo8 = () => [
     Flex({ direction: 'column', gap: 8 }, [
         View({ width: 420, height: 150, background: '#F8FAFC', borderColor: '#E2E8F0', borderWidth: 1, borderRadius: 8 }, [
             View({
+                position: 'absolute',
                 x: ref(dragSt, 'x'), y: ref(dragSt, 'y'),
                 width: 120, height: 56, borderRadius: 10,
                 background: dragSt.on ? '#1D4ED8' : '#2563EB',

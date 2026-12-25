@@ -17,8 +17,10 @@ import std;
  * @brief LayerView — 统一浮层（替代 Dialog/Tip）
  *
  * 双模式（自动切换）：
- *   自由模式  width=0 && height=0 && anchor="" → 全屏层，children x/y 自由定位
- *   容器模式  否则 → contentBounds（视口 9 锚点 / anchor 锚定）+ padding 容器
+ *   自由模式  width=0 && height=0 && anchor="" → 全屏层，children 以 base 内容原点
+ *             为基准，用 position:"absolute" + x/y 自由定位
+ *   容器模式  否则 → contentBounds（视口 9 锚点 / anchor 锚定）+ padding 容器；
+ *             absolute 子项脱离流、不参与容器自动宽高
  *
  * mask：modal=true && !transparent → 全屏遮罩 + 阻断 + ESC/maskClosable 关闭
  *       transparent=true → 无遮罩无容器，全穿透（tooltip/toast）

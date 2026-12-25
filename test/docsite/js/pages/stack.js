@@ -30,7 +30,7 @@ export const meta = {
             ['position', '"relative" | "absolute"', '"relative"', { zh: 'absolute 后启用四边 inset 定位', en: 'Enables inset positioning' }],
             ['top / right / bottom / left', 'number', '-', { zh: 'absolute 的四边 inset；同轴两侧都设且不写显式尺寸 → 拉伸', en: 'Insets; both set without explicit size stretches' }],
             ['x / y', 'number', '-', { zh: '显式偏移：居中 / 锚定结果上叠加，两种定位都适用', en: 'Explicit offset added after centering/anchoring' }],
-            ['z', 'number', '0', { zh: '同级层叠顺序（越大越靠前，默认按声明序）', en: 'Sibling stacking order (higher = front)' }],
+            ['z', 'number', '0', { zh: '同级层叠顺序：绘制升序、命中降序（越大越靠前，同 z 按声明序）', en: 'Sibling stacking: paint ascending, hit-test descending (higher = front; ties keep declaration order)' }],
         ] },
     ],
 };
@@ -46,9 +46,11 @@ const L = {
              + 'Z order (later paints on top). Bottom: without width/height the stack wraps its '
              + 'largest child plus padding (180×90 + 8 → 196×106)' },
     hint2: { zh: 'position:"absolute" 后，top / right / bottom / left 相对内容区锚定：'
-            + '只写一侧贴该侧，同轴两侧都不写则该轴居中（与普通子项一致）',
+            + '只写一侧贴该侧，同轴两侧都不写则取 0（内容区左上角，不再居中）；'
+            + '同一套定位规则也适用于 View / Flex / Grid / ScrollView / Layer / List',
              en: 'With position:"absolute", top / right / bottom / left anchor to the content '
-             + 'area: one side set pins to it; neither set centers on that axis (same as plain children)' },
+             + 'area: one side set pins to it; neither set defaults to 0 (top-left, no longer centered); '
+             + 'the same rules apply to View / Flex / Grid / ScrollView / Layer / List' },
     hint3: { zh: '同轴两侧 inset 都设且不写该轴显式尺寸 → 拉伸填满两 inset 之间：'
             + '本例顶 / 底栏水平通铺、左栏纵贯、主区四边全设双轴拉伸；'
             + '写了显式宽 / 高则只锚定不拉伸',
@@ -56,10 +58,10 @@ const L = {
              + 'and bottom bars span horizontally, the rail runs vertically and the main area '
              + 'stretches on both axes; an explicit width/height anchors without stretching' },
     hint4: { zh: '默认 Z 序 = 声明顺序（后者画在上层）；z 越大越靠前——蓝块最先声明却盖住后两块；'
-            + '同 z 保持声明序。x / y 为显式偏移，在居中 / 锚定结果上叠加，absolute 与普通子项都适用',
+            + '同 z 保持声明序。x / y 为最终位置偏移，在居中 / 锚定结果上叠加，absolute 与普通子项都适用',
              en: 'The default Z order is declaration order (later paints on top); higher z wins '
              + 'regardless — the blue block is declared first yet covers the other two; equal z '
-             + 'keeps declaration order. x / y offset after centering/anchoring, in both modes' },
+             + 'keeps declaration order. x / y are final offsets added after centering/anchoring, in both modes' },
 };
 
 const C1 = `import { View, Text, Stack } from 'kwikui';
@@ -96,7 +98,7 @@ const C2 = `import { View, Text, Stack } from 'kwikui';
 const label = (txt, dark) => Text({ text: txt, fontSize: 11.5,
                                     color: dark ? '#334155' : '#FFFFFF', padding: [4, 0, 0, 8] });
 
-// 四角锚定：只写一侧贴该侧，两侧都不写的轴居中
+// 四角锚定：只写一侧贴该侧，两侧都不写的轴取 0（内容区左上角）
 Stack({ width: 360, height: 180, background: '#F8FAFC', borderRadius: 8 }, [
     View({ width: 54, height: 54, background: '#2563EB', borderRadius: 8,
            position: 'absolute', top: 12, left: 12 }, [label('TL')]),
@@ -126,6 +128,7 @@ const C3 = `import { View, Stack } from 'kwikui';
 
 // label 见「absolute 四角定位」一节
 // 同轴两侧都设且不写显式尺寸 → 拉伸：顶/底栏水平通铺、左栏纵贯、主区双轴拉伸
+// 缺省轴（两侧都未写）按 0 起 = 内容区左上角
 Stack({ width: 360, height: 220, background: '#F8FAFC', borderRadius: 8 }, [
     View({ position: 'absolute', top: 12, left: 12, right: 12, height: 40,
            background: '#BFDBFE', borderRadius: 8 }, [label('top+left+right', true)]),

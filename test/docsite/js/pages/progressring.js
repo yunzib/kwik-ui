@@ -47,9 +47,9 @@ const L = {
     cap3: { zh: '180° 半圆 紫→红', en: '180° half-circle purple→red' },
     cap4: { zh: 'roundCap:false 平头单色', en: 'roundCap:false flat, single color' },
     hint1: { zh: 'value: ref(cpu, "v") 绑定——控制按钮写 State 即改值，经 setPropertyTyped '
-               + '增量更新；中央数值不入弧体：Text 作子件、align:"center"，环带中心透明不被遮挡。',
+               + '增量更新；中央数值不入弧体：Text 作子件（absolute 拉伸 + textAlign center 居中），环带中心透明不被遮挡。',
             en: 'value ref-binds (State, "v"): button writes sweep the ring via setPropertyTyped. '
-               + 'The center value is a child Text with align:"center" — the ring core is transparent.' },
+               + 'The center value is a child Text stretched absolute with textAlign center — the ring core is transparent.' },
     hint2: { zh: '三环静态展示：startAngle/sweep 任意开环（-90 = 顶部起、180 = 左侧起）；'
                + 'roundCap:false 两端平头（demo 取 startColor = endColor 成单色对照）；'
                + '渐变沿已填弧段铺开（随 fillRatio 伸缩）。',
@@ -91,7 +91,7 @@ const demo1 = () => [
                 trackThickness: 30,              // 外环带宽（px）
                 thickness: 29,                   // 内环带宽（px）
             }, [
-                Text({ text: ref(cpu, 'v'), align: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
+                Text({ text: ref(cpu, 'v'), position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, textAlign: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
             ]),
             Text({ text: t(L.cap1), fontSize: 12, color: [120, 120, 120, 255] }),
         ]),
@@ -111,7 +111,7 @@ const demo2 = () => [
                 endColor: [0, 188, 212, 255],
                 trackThickness: 18, thickness: 12,
             }, [
-                Text({ text: '75', align: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
+                Text({ text: '75', position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, textAlign: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
             ]),
             Text({ text: t(L.cap2), fontSize: 12, color: [120, 120, 120, 255] }),
         ]),
@@ -123,7 +123,7 @@ const demo2 = () => [
                 startColor: [156, 39, 176, 255],
                 endColor: [244, 67, 54, 255],
             }, [
-                Text({ text: '62', align: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
+                Text({ text: '62', position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, textAlign: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
             ]),
             Text({ text: t(L.cap3), fontSize: 12, color: [120, 120, 120, 255] }),
         ]),
@@ -135,7 +135,7 @@ const demo2 = () => [
                 startColor: [0, 151, 167, 255],
                 endColor: [0, 151, 167, 255],
             }, [
-                Text({ text: '45', align: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
+                Text({ text: '45', position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, textAlign: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
             ]),
             Text({ text: t(L.cap4), fontSize: 12, color: [120, 120, 120, 255] }),
         ]),
@@ -162,7 +162,7 @@ ProgressRing({
     thickness: 29,                   // 内环带宽
 }, [
     // 中央数值：子件组合（环带中心透明，不遮文字）
-    Text({ text: ref(cpu, 'v'), align: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
+    Text({ text: ref(cpu, 'v'), position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, textAlign: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
 ]);`;
 
 const C2 = `// ① 270° 半开环：起始 -90°（顶部），粗外环细进度环
@@ -173,7 +173,7 @@ ProgressRing({
     endColor: [0, 188, 212, 255],
     trackThickness: 18, thickness: 12,
 }, [
-    Text({ text: '75', align: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
+    Text({ text: '75', position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, textAlign: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
 ]);
 
 // ② 180° 半圆：起始 180°（左侧），默认带宽，圆头
@@ -183,7 +183,7 @@ ProgressRing({
     startColor: [156, 39, 176, 255],
     endColor: [244, 67, 54, 255],
 }, [
-    Text({ text: '62', align: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
+    Text({ text: '62', position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, textAlign: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
 ]);
 
 // ③ 平头单色：roundCap:false（两端平头；startColor = endColor）
@@ -193,7 +193,7 @@ ProgressRing({
     startColor: [0, 151, 167, 255],
     endColor: [0, 151, 167, 255],
 }, [
-    Text({ text: '45', align: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
+    Text({ text: '45', position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, textAlign: 'center', fontSize: 36, color: [20, 30, 45, 255] }),
 ]);`;
 
 export const content = (innerW = 884) => [

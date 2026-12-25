@@ -45,7 +45,10 @@ Size LazyListRow::onMeasure(Constraints constraints) {
 
 void LazyListRow::onLayout() {
     if (children.empty()) return;
-    children.front()->layout(Rect{frame.x, frame.y, frame.width, frame.height});
+    // 虚拟行槽位固定占满整行（仅流内）：item 根的 position:"absolute" 不脱流；
+    // x/y 仍按统一语义作为最终位置偏移叠加在行槽位结果上
+    auto &item = *children.front();
+    item.layout(Rect{frame.x + item.props.x, frame.y + item.props.y, frame.width, frame.height});
 }
 
 void LazyListRow::onDraw(Graphics &g) {

@@ -3,6 +3,7 @@
 #include "kwik/core/props.h"
 #include "kwik/core/types.h"
 #include "kwik/core/constraints.h"
+#include "kwik/element/layout/out_of_flow.h"
 #include "kwik/std_umbrella.h"
 
 namespace {
@@ -29,7 +30,7 @@ struct GridPlan {
  * ② 仅写 gridRow 或仅写 gridColumn：锁定轴定位，自动轴扫首个连续空位，满则沿自动轴扩轨道
  * ③ 两轴都未写：按 gridAutoFlow 行优先/列优先填空——流轴可扩隐式轨道（行流扩行、
  *    列流扩列）；sparse 游标接着上一项往下扫，dense 每项从 (0,0) 回填前面空洞
- * ④ span 按矩形占位（跨过的每个格都标记占用），隐藏子项不参与占格
+ * ④ span 按矩形占位（跨过的每个格都标记占用），隐藏与 absolute 子项不参与占格
  */
 GridPlan planGrid(const std::vector<std::unique_ptr<View>> &children, const ContainerProps &cp) {
     GridPlan plan;
@@ -75,7 +76,7 @@ GridPlan planGrid(const std::vector<std::unique_ptr<View>> &children, const Cont
     // ① 双坐标显式项优先占格（声明顺序不影响显式保留；越界坐标/span 夹紧）
     for (std::size_t i = 0; i < children.size(); ++i) {
         const auto &child = children[i];
-        if (!child->props.visible) continue;
+        if (!child->props.visible || child->props.absolute) continue;
         int gr = child->props.gridRow;
         int gc = child->props.gridColumn;
         if (gr < 0 || gc < 0) continue;
@@ -96,7 +97,7 @@ GridPlan planGrid(const std::vector<std::unique_ptr<View>> &children, const Cont
     for (std::size_t i = 0; i < children.size(); ++i) {
         if (placed[i]) continue;
         const auto &child = children[i];
-        if (!child->props.visible) continue;
+        if (!child->props.visible || child->props.absolute) continue;
         int gr = child->props.gridRow;
         int gc = child->props.gridColumn;
         int rowSpan = std::max(1, child->props.gridRowSpan);
@@ -214,7 +215,7 @@ void measureGridChildren(const std::vector<std::unique_ptr<View>> &children, con
     std::vector<SpanNeed> spanNeeds;
     for (std::size_t i = 0; i < children.size(); ++i) {
         const auto &child = children[i];
-        if (!child->props.visible) continue;
+        if (!child->props.visible || child->props.absolute) continue;    // absolute 不占格、不参与行高
         const GridItemPlacement &p = plan.items[i];
         float spanW = cellW * p.colSpan + columnGap * (p.colSpan - 1);
         float innerW = std::max(0.0f, spanW - child->props.margin.horizontal());
@@ -308,7 +309,7 @@ void GridLayout::onLayout() {
 
     for (std::size_t i = 0; i < children.size(); ++i) {
         auto &child = children[i];
-        if (!child->props.visible) continue;
+        if (!child->props.visible || child->props.absolute) continue;    // absolute 另行脱离流定位
         const GridItemPlacement &p = plan.items[i];
         // 跨格矩形（含中间 gap），margin 在格内内缩得到可用区
         float cellX = contentX + p.col * (cellW + container_.columnGap);
@@ -334,6 +335,14 @@ void GridLayout::onLayout() {
         float fy = iy;
         if (vAlign == CrossAlign::Center) fy += (ih - fh) * 0.5f;
         else if (vAlign == CrossAlign::End) fy += ih - fh;
-        child->layout(Rect{fx, fy, fw, fh});
+        // x/y 统一为最终位置偏移：叠加在格内对齐结果之上
+        child->layout(Rect{fx + child->props.x, fy + child->props.y, fw, fh});
+    }
+
+    // ── 脱离流子项：共享定位器相对 Grid 内容区（frame 减 padding）定位 ──
+    for (auto &child : children) {
+        if (!child->props.visible || !child->props.absolute) continue;
+        Size cs = child->measure(Constraints::loose(Size{contentW, contentH}));
+        child->layout(solveOutOfFlow(child->props, cs, contentX, contentY, contentW, contentH));
     }
 }

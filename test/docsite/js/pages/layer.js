@@ -15,12 +15,13 @@ export const meta = {
     title: { zh: 'Layer 浮层', en: 'Layer' },
     desc: {
         zh: '统一浮层原语：容器模式（width / height / anchor 任一非空）按视口 9 锚点或目标锚定摆放，'
-            + '自由模式全屏、子项用 x / y 定位；浮层走 LayerStack 始终绘制在 View 树最上层、'
+            + '自由模式全屏、子项以 base 内容原点为基准用 position:"absolute" + x / y 定位；'
+            + '浮层走 LayerStack 始终绘制在 View 树最上层、'
             + '不被祖先裁剪。modal 遮罩阻断，transparent 全穿透（tooltip / toast）；'
             + 'active 经 ref 绑定或 setProp 命令式开关，关闭触发 onClose。',
         en: 'Unified overlay primitive: container mode (any of width / height / anchor set) anchors '
             + 'to the viewport (9 positions) or a target element; free mode is a fullscreen canvas '
-            + 'with x / y children. Layers ride the LayerStack above the whole tree, never clipped '
+            + 'with position:"absolute" + x / y children based on the base content origin. Layers ride the LayerStack above the whole tree, never clipped '
             + 'by ancestors. modal masks and blocks, transparent passes everything through '
             + '(tooltips / toasts); active toggles via ref binding or setProp, closing fires onClose.',
     },
@@ -79,10 +80,11 @@ const L = {
              en: 'An empty anchor selects viewport mode: position picks one of the nine anchors '
              + '(bottomRight here) with offsetX / offsetY trims; non-modal means no mask and no '
              + 'blocking, and a setTimeout closes it via setProp' },
-    hint4: { zh: 'width / height / anchor 全空 → 自由模式：全屏层、children 用 x / y 自由定位'
-            + '（toast / 自绘浮层）；transparent 穿透层外点击，菜单项点击后 setProp 关闭。',
+    hint4: { zh: 'width / height / anchor 全空 → 自由模式：全屏层、children 以 base 内容原点为基准，'
+            + '用 position:"absolute" + x / y 自由定位（toast / 自绘浮层）；transparent 穿透层外点击，菜单项点击后 setProp 关闭。',
              en: 'With width / height / anchor all empty the layer goes free-mode: a fullscreen '
-             + 'canvas whose children place by x / y (toasts / custom overlays); transparent lets '
+             + 'canvas whose children use position:"absolute" + x / y relative to the base content origin '
+             + '(toasts / custom overlays); transparent lets '
              + 'outside clicks pass and menu items close via setProp' },
 };
 
@@ -213,15 +215,15 @@ Button({ text: '打开自由菜单', width: 140, height: 32, fontSize: 12,
          background: '#EEF2F7', color: '#334155', borderRadius: 6,
          onClick: () => setProp('menu-layer', 'active', 'true') });
 
-// 自由模式：无 width / height / anchor → 全屏层，children 用 x / y 定位
+// 自由模式：无 width / height / anchor → 全屏层，children 用 position:'absolute' + x / y 定位
 Layer({ id: 'menu-layer', active: false, transparent: true }, [
-    View({ x: 24, y: 210, width: 170, background: '#FFFFFF', borderRadius: 8,
+    View({ position: 'absolute', x: 24, y: 210, width: 170, background: '#FFFFFF', borderRadius: 8,
            borderWidth: 1, borderColor: '#E2E8F0', padding: 4 }, [
-        Text({ text: '新建项目', fontSize: 13, color: '#334155', padding: [8, 12], y: 4,
+        Text({ position: 'absolute', text: '新建项目', fontSize: 13, color: '#334155', padding: [8, 12], y: 4,
                onClick: () => setProp('menu-layer', 'active', 'false') }),
-        Text({ text: '打开文件', fontSize: 13, color: '#334155', padding: [8, 12], y: 36,
+        Text({ position: 'absolute', text: '打开文件', fontSize: 13, color: '#334155', padding: [8, 12], y: 36,
                onClick: () => setProp('menu-layer', 'active', 'false') }),
-        Text({ text: '退出', fontSize: 13, color: '#E5484D', padding: [8, 12], y: 68,
+        Text({ position: 'absolute', text: '退出', fontSize: 13, color: '#E5484D', padding: [8, 12], y: 68,
                onClick: () => setProp('menu-layer', 'active', 'false') }),
     ]),
 ]);`;
@@ -233,13 +235,13 @@ const demo4 = () => [
         onClick: () => setProp('menu-layer', 'active', 'true'),
     }),
     Layer({ id: 'menu-layer', active: false, transparent: true }, [
-        View({ x: 24, y: 210, width: 170, background: '#FFFFFF', borderRadius: 8,
+        View({ position: 'absolute', x: 24, y: 210, width: 170, background: '#FFFFFF', borderRadius: 8,
                borderWidth: 1, borderColor: '#E2E8F0', padding: 4 }, [
-            Text({ text: t(L.miNew), fontSize: 13, color: '#334155', padding: [8, 12], y: 4,
+            Text({ position: 'absolute', text: t(L.miNew), fontSize: 13, color: '#334155', padding: [8, 12], y: 4,
                    onClick: () => setProp('menu-layer', 'active', 'false') }),
-            Text({ text: t(L.miOpen), fontSize: 13, color: '#334155', padding: [8, 12], y: 36,
+            Text({ position: 'absolute', text: t(L.miOpen), fontSize: 13, color: '#334155', padding: [8, 12], y: 36,
                    onClick: () => setProp('menu-layer', 'active', 'false') }),
-            Text({ text: t(L.miQuit), fontSize: 13, color: '#E5484D', padding: [8, 12], y: 68,
+            Text({ position: 'absolute', text: t(L.miQuit), fontSize: 13, color: '#E5484D', padding: [8, 12], y: 68,
                    onClick: () => setProp('menu-layer', 'active', 'false') }),
         ]),
     ]),

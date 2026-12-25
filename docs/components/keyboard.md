@@ -123,7 +123,7 @@ import { View, Text, Input, Root, Keyboard, keys } from 'kwikui';
 
 export default () => Root(
     View({ id: "root", width: 1280, height: 800, background: "#f5f5f5" }, [
-        Input({ id: "inp", placeholder: "点击此处输入", width: 400, height: 40, x: 20, y: 20 }),
+        Input({ id: "inp", placeholder: "点击此处输入", width: 400, height: 40, position: "absolute", x: 20, y: 20 }),
         // 键盘常驻底部；点 Input 聚焦后按键自动输入；点空白自动收起
         Keyboard({ id: "kb", visible: true, layout: "text",
                    onKey: (e) => console.log("[onKey]", e.key, e.code, e.keyCode === keys.Enter) })
