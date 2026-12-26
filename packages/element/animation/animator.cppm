@@ -50,10 +50,11 @@ export struct ActiveAnimation {
     int currentSegment = 0;
 
     /// ── 时间控制 ──
-    double startTime = 0.0;      ///< steady_clock 绝对时间（秒）
-    double pauseOffset = 0.0;    ///< 暂停时的累计时间偏移
-    double delay = 0.0;          ///< 延迟（秒）
-    double duration = 0.3;       ///< 总时长（秒）
+    double startTime = 0.0;       ///< steady_clock 绝对时间（秒）：时间轴起点
+    double pauseOffset = 0.0;     ///< 累计暂停/时间平移量（elapsed = now - startTime - pauseOffset）
+    double pauseStartTime = 0.0;  ///< 进入暂停的时刻（Paused 时冻结 elapsed 与进度）
+    double delay = 0.0;           ///< 延迟（秒，仅首轮等待）
+    double duration = 0.3;        ///< 总时长（秒）
 
     /// ── 缓动 ──
     EasingConfig easing;             ///< 正向缓动曲线
@@ -99,18 +100,21 @@ export struct ActiveAnimation {
     bool tick(double now);
 
     /**
-     * @brief 暂停动画（保持当前值，冻结时间）
+     * @brief 暂停动画（保持当前值，冻结时间；Pending 延迟期同样冻结）
      */
     void pause();
 
     /**
-     * @brief 从暂停恢复
+     * @brief 从暂停恢复（从暂停时的进度继续，不重置时间轴）
      */
     void resume();
 
     /**
-     * @brief 跳转到指定进度
-     * @param progress [0, 1]，越界自动 clamp
+     * @brief 跳转到指定进度并立即写入该进度对应的属性值
+     * @param progress [0, 1]，越界自动 clamp；后续 tick 从该位置继续
+     *
+     *  Finished 状态忽略（不复活已结束动画）；Paused 状态跳转后仍保持
+     *  暂停，resume 时从新位置继续。
      */
     void seek(float progress);
 

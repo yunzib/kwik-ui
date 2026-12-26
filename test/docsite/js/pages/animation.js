@@ -7,6 +7,7 @@
 //   · keyframes 只有长度与值数组相等时才用，否则退化为等距时间分布
 //   · loop: 数字=次数，'infinite' / true = 无限；direction: forward|reverse|alternate
 //   · stop(id[, prop]) 按 id 或 id+属性停；isAnimating(id[, prop]) 查引擎活跃表
+//   · 返回 Promise 上挂 pause/resume/seek/setDirection 控制闭包（作用于本次调用整组）
 //   · 插值结果写视图属性，不触发树重建；x/y/width/height/padding/margin 走布局重排
 import { View, Flex, Stack, Text, Button, animate, stop, isAnimating } from 'kwikui';
 import { t } from '../lang.js';
@@ -36,7 +37,13 @@ export const meta = {
             ['direction', '"forward" \\| "reverse" \\| "alternate"', 'forward', { zh: '播放方向；alternate 往返', en: 'Playback direction; alternate ping-pongs' }],
             ['stagger', 'number', '0', { zh: 'target 为数组时每项延迟偏移（秒）', en: 'Per-target delay offset when target is an array' }],
             ['keyframes', 'number[]', '-', { zh: '显式时间位置 [0…1]；长度须与值数组一致', en: 'Explicit times [0…1]; length must match the value array' }],
-            ['返回值', 'Promise<{completed}>', '-', { zh: '所有属性动画结束时 resolve', en: 'Resolves when all animations finish' }],
+            ['返回值', 'Promise<{completed}>', '-', { zh: '所有属性动画结束时 resolve；Promise 上另挂控制方法', en: 'Resolves when all animations finish; control methods attached' }],
+        ] },
+        { title: { zh: '控制面（返回 Promise 上的方法）', en: 'Controls (on returned Promise)' }, rows: [
+            ['anim.pause()', 'void', '-', { zh: '暂停整组并冻结当前进度（含 delay 等待期）', en: 'Pause all and freeze progress (including delay)' }],
+            ['anim.resume()', 'void', '-', { zh: '从暂停位置继续播放，不重置时间轴', en: 'Resume from paused position without restarting' }],
+            ['anim.seek(progress)', 'void', '-', { zh: '跳到 [0,1] 进度并立即写值，后续 tick 从此继续；非有限数字抛 TypeError', en: 'Jump to [0,1] and write immediately; ticks continue from there; TypeError on invalid number' }],
+            ['anim.setDirection(dir)', 'void', '-', { zh: '"forward" | "reverse" | "alternate"；非法方向抛 TypeError', en: '"forward" | "reverse" | "alternate"; TypeError otherwise' }],
         ] },
         { title: { zh: '停止与查询', en: 'Stop & query' }, rows: [
             ['stop(target)', 'void', '-', { zh: '停掉该 View 上所有动画', en: 'Stop every animation on the view' }],
@@ -63,7 +70,7 @@ export const meta = {
             ['弹簧 overshoot', '进度可超 [0,1]', '-', { zh: '插值结果不受限：opacity 可能算出负值', en: 'Progress is unclamped: opacity may go negative' }],
             ['keyframes 与值数组不等长', '退化为等距分布', '-', { zh: '长度必须一致才会按指定时间走', en: 'Only equal lengths are honored' }],
             ['同一属性重复 animate', '新动画覆盖旧的', '-', { zh: '不是排队；要串行请用 Promise 串起来', en: 'Not queued; chain Promises for sequences' }],
-            ['Promise 无控制句柄', '-', '-', { zh: 'pause / resume / seek 引擎有实现但未接线，中途停只能用 stop()', en: 'No pause/resume/seek on the JS side; use stop()' }],
+            ['组结束后调控制方法', 'no-op', '-', { zh: '不复活已结束动画；中途停止用 stop()', en: 'No-op after completion; use stop() to end early' }],
         ] },
     ],
 };
@@ -78,8 +85,8 @@ const L = {
     dcApi: { zh: 'animate 调用', en: 'animate call' },
 
     sApi: { zh: 'animate / stop / isAnimating', en: 'animate / stop / isAnimating' },
-    fApi1: { zh: 'animate(id, props, opts) 返回一个 Promise<{completed}>：所有属性动画结束后 resolve；串行要自己串。', en: 'animate(id, props, opts) returns Promise<{completed}>: resolves when every property finishes; chain manually.' },
-    fApi2: { zh: 'stop(id) 停全部、stop(id, prop) 停单项；isAnimating(id[, prop]) 查引擎活跃表——暂停/恢复未接线，中途控制只有 stop。', en: 'stop(id) clears all, stop(id, prop) clears one; isAnimating(id[, prop]) queries the engine. No pause/resume — only stop.' },
+    fApi1: { zh: 'animate(id, props, opts) 返回 Promise<{completed}> 并挂 pause/resume/seek/setDirection 控制方法，仍可直接 await；所有属性动画结束后 resolve，串行要自己串。', en: 'animate(id, props, opts) returns Promise<{completed}> with pause/resume/seek/setDirection attached; still awaitable; chain manually for sequences.' },
+    fApi2: { zh: 'stop(id) 停全部、stop(id, prop) 停单项；isAnimating(id[, prop]) 查引擎活跃表；运行期控制面经返回 Promise 上的 pause/resume/seek/setDirection，组结束后调用 no-op。', en: 'stop(id) clears all, stop(id, prop) clears one; isAnimating(id[, prop]) queries the engine; runtime control via pause/resume/seek/setDirection on the returned Promise (no-op after completion).' },
     fApi3: { zh: 'target 传数组 + stagger 可让多个目标依次入场；delay 对所有目标生效，stagger 按索引追加偏移。', en: 'Pass an array target with stagger for a sequenced entrance; delay applies to all, stagger offsets per index.' },
 
     sDemo: { zh: '四种典型用法', en: 'Four typical usages' },

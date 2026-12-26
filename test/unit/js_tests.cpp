@@ -25,6 +25,7 @@ import kwik.element.element_type;
 import kwik.element.image;          // Image（ImageFit 解析映射行为锁直驱）
 import kwik.element.layer_stack;    // LayerStack / layersOf（LayerView 析构注销行为锁直驱）
 import kwik.animation.engine;       // AnimationEngine（动画反注册行为锁直驱）
+import kwik.animation.animator;     // ActiveAnimation（控制面计时/状态行为锁直驱）
 import kwik.element.dropdown;       // Dropdown（选中索引夹紧行为锁）
 import kwik.element.text;           // Text（reconcile @token 解析行为锁直驱）
 import kwik.element.table;          // Table（Native Source 行/单元格适配 + 主题覆盖锁）
@@ -3047,6 +3048,139 @@ static void test_view_dtor_stops_animations() {
     teardown_callbacks();
 }
 
+// ── 行为锁: 动画控制面 JS 导出（pause / resume / seek / setDirection）──
+// animate() 返回的 Promise 上挂四个控制闭包（捕获组 ID，路由 engine *Group）：
+// ① pause 冻结时间/属性值；② resume 从暂停进度续播且不重置 startTime；
+// ③ seek 立即写该进度值并让后续 tick 从该位置继续（旧公式会把时间轴推成
+// 负 elapsed 冻结）；④ setDirection reverse/forward 翻转插值端点；
+// ⑤ 非法参数抛 TypeError；⑥ 控制方法不影响自然完成与 Promise resolve。
+static void test_animation_control_js_export() {
+    reset_callbacks();
+
+    auto root = std::make_unique<View>();
+    auto child = std::make_unique<View>();
+    View *target = child.get();
+    child->props.id = "anim-ctl";
+    child->props.opacity = 1.0f;
+    root->addChild(std::move(child));
+    g_ctx->setUserPointer(root.get());
+
+    AnimationEngine engine;
+    root->setTreeService(View::kSvcAnimEngine, &engine);
+    JSContext *c = g_ctx->getPtr();
+
+    auto nowSec = []() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+
+    CHECK(eval_module("anim_control_fixture.mjs", R"JS(
+import { animate } from 'kwikui';
+const anim = animate('anim-ctl', { opacity: 0.0 }, { duration: 1.0, easing: 'linear' });
+globalThis.__animCtl = {
+    pause: typeof anim.pause === 'function' ? 1 : 0,
+    resume: typeof anim.resume === 'function' ? 1 : 0,
+    seek: typeof anim.seek === 'function' ? 1 : 0,
+    dir: typeof anim.setDirection === 'function' ? 1 : 0,
+    then: typeof anim.then === 'function' ? 1 : 0,
+};
+globalThis.__animPause = () => anim.pause();
+globalThis.__animResume = () => anim.resume();
+globalThis.__animSeekHalf = () => anim.seek(0.5);
+globalThis.__animSeekQuarter = () => anim.seek(0.25);
+globalThis.__animSeekOne = () => anim.seek(1.0);
+globalThis.__animDirForward = () => anim.setDirection('forward');
+globalThis.__animDirReverse = () => anim.setDirection('reverse');
+globalThis.__animDirAlternate = () => anim.setDirection('alternate');
+globalThis.__animBadSeek = () => { try { anim.seek('0.5'); return 0; } catch (e) { return e instanceof TypeError ? 1 : 2; } };
+globalThis.__animBadSeekNaN = () => { try { anim.seek(NaN); return 0; } catch (e) { return e instanceof TypeError ? 1 : 2; } };
+globalThis.__animBadDir = () => { try { anim.setDirection('sideways'); return 0; } catch (e) { return e instanceof TypeError ? 1 : 2; } };
+globalThis.__animMissingSeek = () => { try { anim.seek(); return 0; } catch (e) { return e instanceof TypeError ? 1 : 2; } };
+globalThis.__animDetachedPause = () => { const p = anim.pause; p(); };
+globalThis.__animDone = -1;
+anim.then((r) => { globalThis.__animDone = r.completed ? 1 : 0; }, () => { globalThis.__animDone = 2; });
+export default null;
+)JS"));
+
+    CHECK(globalIntField(c, "__animCtl", "pause") == 1);
+    CHECK(globalIntField(c, "__animCtl", "resume") == 1);
+    CHECK(globalIntField(c, "__animCtl", "seek") == 1);
+    CHECK(globalIntField(c, "__animCtl", "dir") == 1);
+    CHECK(globalIntField(c, "__animCtl", "then") == 1);    // 仍为 thenable Promise
+
+    auto animIt = engine.begin();
+    CHECK(animIt != engine.end());
+    ActiveAnimation *anim = animIt->get();
+    CHECK(anim->state == ActiveAnimation::Running);
+
+    // ① pause 冻结时间与属性值：即使 update 推进大时间戳也不改变
+    callGlobalVoid(c, "__animPause");
+    CHECK(anim->state == ActiveAnimation::Paused);
+    CHECK(anim->progress() < 0.01f);
+    engine.update(nowSec() + 5.0, root.get());
+    CHECK(std::abs(target->props.opacity - 1.0f) < 1e-4f);
+
+    // ② resume 从暂停进度续播：startTime 不被重置，0.4 进度续到下一帧
+    const double beforeResume = nowSec();
+    anim->startTime = beforeResume - 0.4;
+    anim->pauseStartTime = beforeResume;
+    anim->pauseOffset = 0.0;
+    callGlobalVoid(c, "__animResume");
+    CHECK(anim->state == ActiveAnimation::Running);
+    CHECK(std::abs(anim->startTime - (beforeResume - 0.4)) < 1e-9);
+    const double afterResume = nowSec();
+    CHECK(anim->pauseOffset >= 0.0 && anim->pauseOffset < 0.05);
+    engine.update(afterResume, root.get());
+    CHECK(std::abs(target->props.opacity - 0.6f) < 0.05f);
+
+    // ③ seek 立即写入 0.5 且后续 tick 从 0.5 前进到 0.75
+    callGlobalVoid(c, "__animSeekHalf");
+    CHECK(std::abs(target->props.opacity - 0.5f) < 1e-4f);
+    const double afterSeek = nowSec();
+    engine.update(afterSeek + 0.25, root.get());
+    CHECK(std::abs(target->props.opacity - 0.25f) < 0.05f);
+
+    // ④ setDirection：reverse 从 to→from 插值，forward 恢复 from→to
+    callGlobalVoid(c, "__animDirReverse");
+    CHECK(anim->direction == AnimDirection::Reverse && anim->isReversing);
+    callGlobalVoid(c, "__animSeekQuarter");
+    CHECK(std::abs(target->props.opacity - 0.25f) < 1e-4f);
+    callGlobalVoid(c, "__animDirForward");
+    CHECK(anim->direction == AnimDirection::Forward && !anim->isReversing);
+    callGlobalVoid(c, "__animSeekQuarter");
+    CHECK(std::abs(target->props.opacity - 0.75f) < 1e-4f);
+    callGlobalVoid(c, "__animDirAlternate");
+    CHECK(anim->direction == AnimDirection::Alternate && !anim->isReversing);
+
+    // ⑤ 参数校验：非数字/NaN/缺参 seek 与非法方向均抛 TypeError
+    CHECK(callGlobalInt(c, "__animBadSeek") == 1);
+    CHECK(callGlobalInt(c, "__animBadSeekNaN") == 1);
+    CHECK(callGlobalInt(c, "__animBadDir") == 1);
+    CHECK(callGlobalInt(c, "__animMissingSeek") == 1);
+
+    // 解构取出的闭包不依赖 this，仍作用于同一组
+    callGlobalVoid(c, "__animDetachedPause");
+    CHECK(anim->state == ActiveAnimation::Paused);
+    callGlobalVoid(c, "__animResume");
+    CHECK(anim->state == ActiveAnimation::Running);
+
+    // ⑥ 控制操作后仍可自然完成并 resolve Promise {completed:true}
+    callGlobalVoid(c, "__animSeekOne");
+    CHECK(std::abs(target->props.opacity - 0.0f) < 1e-4f);
+    engine.update(nowSec() + 0.01, root.get());
+    g_ctx->processMicrotasks();
+    CHECK(globalInt(c, "__animDone") == 1);
+    CHECK(!engine.hasActiveAnimation("anim-ctl"));
+
+    // 组完成后控制方法 no-op（不崩溃）
+    callGlobalVoid(c, "__animPause");
+    callGlobalVoid(c, "__animResume");
+    CHECK(true);
+
+    root->setTreeService(View::kSvcAnimEngine, nullptr);
+    g_ctx->setUserPointer(nullptr);
+    teardown_callbacks();
+}
+
 // ── 行为锁: 组件状态机越界/悬空防线 ──
 // ① Dropdown items 缩短后 selectedIndex 夹紧（onDraw 按索引直取显示文本，
 //    越界即读）；
@@ -5413,6 +5547,7 @@ int main() {
 #endif
     test_layer_view_dtor_unregisters();
     test_view_dtor_stops_animations();
+    test_animation_control_js_export();
     test_component_state_machine_guards();
     test_scrollview_ensure_visible();     // ScrollView ensureVisible 最小位移/边界收口（纯几何，无 VM）
     test_incremental_ref_raw_wire();

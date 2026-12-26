@@ -1,5 +1,16 @@
 # 更新日志
 
+# 0.6.44 — 2026-12-26
+
+### 新增（动画控制面 JS 导出）
+- **`animate()` 返回 Promise 附加控制面方法**：`pause()` / `resume()` / `seek(progress)` / `setDirection(direction)` 挂在返回的 Promise 上（闭包捕获 `startMulti` 组 ID，经根节点动画服务槽现取引擎路由 `pauseGroup` / `resumeGroup` / `seekGroup` / `setDirectionGroup`；不依赖 `this`，解构后单独调用仍作用于同一次 `animate()`；仍可直接 `await`，组完成后调用 no-op）；`seek` 要求有限数字并 clamp 到 [0,1]，`setDirection` 接受 `"forward" | "reverse" | "alternate"`，非法参数抛 `TypeError`；`AnimationEngine` 新增 `setDirectionGroup`。
+
+### 修复（动画控制面计时语义）
+- **暂停/恢复续播**：`pause()` 记录暂停时刻并冻结进度（Running 与 delay 等待期均可暂停）；`resume()` 将实际暂停时长折入时间偏移后从暂停进度继续（不再重置 `startTime` 导致从头播放），`progress()` 在暂停态按冻结时刻读数。
+- **seek 跳转与推进**：`seek()` 重设时间轴锚点并立即写入目标进度对应值，后续 tick 从该位置继续（修复原 `pauseOffset` 公式使 elapsed 变负导致冻结）；暂停态跳转保持暂停；Finished 后忽略。
+- **延迟与循环计时**：`update()` 的 Pending→Running 不再重置 `startTime` 重复计算 delay；`nextDelayMs` 扣除暂停偏移；循环进入下一轮不再重复等待首轮 delay。
+- **行为锁**：js_tests 新增 `test_animation_control_js_export`，覆盖 Promise 控制方法面与 thenable 保持、pause 冻结属性/进度、resume 保持 `startTime` 并续播、seek 立即写值与后续 tick 推进、setDirection reverse/forward/alternate 插值端点、非法参数 TypeError、解构调用、自然完成 resolve 及组结束后控制方法 no-op。
+
 # 0.6.43 — 2026-12-26
 
 ### 修复（G2D clip 与录制缓冲收口）
