@@ -43,6 +43,66 @@ Size G2D::onMeasure(Constraints constraints) {
 }
 
 // ============================================================================
+// 录命令上界 / 矩形路径判定
+// ============================================================================
+bool G2D::pushCmd(G2DCmd cmd) {
+    if (drawList_.size() >= kMaxCommands) {
+        overflowed_ = true;
+        if (!overflowWarned_) {
+            Log::warn("G2D 命令数达到上限 {}，后续绘制命令已忽略；逐帧动画请每帧 reset()", kMaxCommands);
+            overflowWarned_ = true;
+        }
+        return false;
+    }
+    drawList_.push_back(std::move(cmd));
+    return true;
+}
+
+bool G2D::extractClipRect(const Path &path, Rect &out) {
+    // 仅支持单轮廓轴对齐矩形（4 个唯一角点，允许闭合重复首点/相邻重复点）
+    const auto &contours = path.contours();
+    if (contours.size() != 1) return false;
+    const auto &src = contours[0].points;
+    if (src.size() < 4) return false;
+    std::vector<Vec2> pts;
+    pts.reserve(src.size());
+    auto near = [](const Vec2 &a, const Vec2 &b) {
+        return std::abs(a.x - b.x) < 1e-4f && std::abs(a.y - b.y) < 1e-4f;
+    };
+    for (const Vec2 &p : src) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y)) return false;
+        if (pts.empty() || !near(pts.back(), p)) pts.push_back(p);
+    }
+    if (pts.size() > 1 && near(pts.front(), pts.back())) pts.pop_back();
+    if (pts.size() != 4) return false;
+    float minX = pts[0].x, maxX = pts[0].x, minY = pts[0].y, maxY = pts[0].y;
+    for (const Vec2 &p : pts) {
+        minX = std::min(minX, p.x);
+        maxX = std::max(maxX, p.x);
+        minY = std::min(minY, p.y);
+        maxY = std::max(maxY, p.y);
+    }
+    const float w = maxX - minX;
+    const float h = maxY - minY;
+    if (!(w > 1e-4f) || !(h > 1e-4f) || !std::isfinite(w) || !std::isfinite(h)) return false;
+    const Vec2 corners[4] = {{minX, minY}, {maxX, minY}, {maxX, maxY}, {minX, maxY}};
+    bool used[4] = {false, false, false, false};
+    for (const Vec2 &p : pts) {
+        int hit = -1;
+        for (int c = 0; c < 4; ++c) {
+            if (near(p, corners[c])) {
+                hit = c;
+                break;
+            }
+        }
+        if (hit < 0 || used[hit]) return false;
+        used[hit] = true;
+    }
+    out = Rect{minX, minY, w, h};
+    return true;
+}
+
+// ============================================================================
 // onDraw — 顺序重放命令变体（无闭包；变换命令进 Graphics 状态栈）
 // ============================================================================
 void G2D::onDraw(Graphics &graphics) {
@@ -56,7 +116,13 @@ void G2D::onDraw(Graphics &graphics) {
     // 伤害带嵌套求交，越界绘制整体根除
     graphics.clipRoundedRect({0, 0, frame.width, frame.height}, 0);
 
-    for (const G2DCmd &cmd : drawList_) {
+    // 录制命令上界在 pushCmd 已收口；重放仍防御性按 kMaxCommands 截断。
+    // Save/Restore 记录重放侧开合数：若上限截断落在 Save 之后导致 Restore
+    // 被丢弃，末尾补齐恢复，保证 Graphics 状态栈平衡（不触发 endFrame 断言）。
+    std::size_t replaySaves = 0;
+    const std::size_t replayCount = std::min(drawList_.size(), kMaxCommands);
+    for (std::size_t ci = 0; ci < replayCount; ++ci) {
+        const G2DCmd &cmd = drawList_[ci];
         if (auto *c = std::get_if<FillRectC>(&cmd)) {
             graphics.drawRect(c->r, c->c);
         } else if (auto *c = std::get_if<FillRectGradC>(&cmd)) {
@@ -84,26 +150,32 @@ void G2D::onDraw(Graphics &graphics) {
             graphics.rotate(c->angleDeg);
         } else if (auto *c = std::get_if<ScaleC>(&cmd)) {
             graphics.scale(c->sx, c->sy);
+        } else if (auto *c = std::get_if<ClipRectC>(&cmd)) {
+            // 矩形路径 clip（重放期与当前变换/外层裁剪嵌套求交）
+            graphics.clipRoundedRect(c->r, 0.0f);
         } else if (std::get_if<SaveC>(&cmd)) {
             graphics.save();
+            ++replaySaves;
         } else if (std::get_if<RestoreC>(&cmd)) {
-            graphics.restore();
+            if (replaySaves > 0) {
+                graphics.restore();
+                --replaySaves;
+            }
         }
+    }
+    while (replaySaves > 0) {
+        graphics.restore();
+        --replaySaves;
     }
 
     graphics.resetClip();
     graphics.restore();
 
-    // 防误用上界：逐帧动画契约是「reset() 后重录」（test/ui/g2d.js），若 JS
-    // 忘记 reset 而持续 push，命令列表随绘制调用无界增长且每帧重放越来越慢。
-    // 重放后超限 → 清空释放峰值内存并告警一次，下一帧重新录制。
-    if (drawList_.size() > kMaxCommands) {
-        if (!overflowWarned_) {
-            Log::warn("G2D 命令数超过上限 {}，已清空；逐帧动画请每帧 reset()", kMaxCommands);
-            overflowWarned_ = true;
-        }
+    // 录制期超限（pushCmd 已告警）：重放后清空命令但保留 vector 容量复用，
+    // 下一帧可重新录制；避免 shrink_to_fit 造成反复分配抖动。
+    if (overflowed_) {
         drawList_.clear();
-        drawList_.shrink_to_fit();
+        overflowed_ = false;
     }
 }
 
@@ -134,11 +206,11 @@ void G2D::drawTextCmd(Graphics &graphics, const FillTextC &c) {
 
 void G2D::fillRect(float x, float y, float w, float h) {
     if (fillGradient_) {
-        drawList_.push_back(FillRectGradC{{x, y, w, h}, *fillGradient_});
+        pushCmd(FillRectGradC{{x, y, w, h}, *fillGradient_});
     } else {
         Color c = fillStyle_;
         c.a = static_cast<std::uint8_t>(c.a * globalAlpha_);
-        drawList_.push_back(FillRectC{{x, y, w, h}, c});
+        pushCmd(FillRectC{{x, y, w, h}, c});
     }
     markDirty();
 }
@@ -148,12 +220,12 @@ void G2D::strokeRect(float x, float y, float w, float h) {
     // 渐变描边底层不支持 → 取起点色兜底
     if (strokeGradient_) c = strokeGradient_->color0;
     c.a = static_cast<std::uint8_t>(c.a * globalAlpha_);
-    drawList_.push_back(StrokeRectC{{x, y, w, h}, c, lineWidth_});
+    pushCmd(StrokeRectC{{x, y, w, h}, c, lineWidth_});
     markDirty();
 }
 
 void G2D::clearRect(float x, float y, float w, float h) {
-    drawList_.push_back(ClearRectC{{x, y, w, h}});
+    pushCmd(ClearRectC{{x, y, w, h}});
     markDirty();
 }
 
@@ -168,7 +240,7 @@ void G2D::fill() {
     // 路径填充底层不支持渐变 → 取渐变起点色兜底
     if (fillGradient_) c = fillGradient_->color0;
     c.a = static_cast<std::uint8_t>(c.a * globalAlpha_);
-    drawList_.push_back(FillPathC{std::move(path_), c});
+    pushCmd(FillPathC{std::move(path_), c});
     path_.clear();
     markDirty();
 }
@@ -191,19 +263,30 @@ void G2D::stroke() {
         if (da <= 0.0f) da += kTau;
         if (da > kTau) da = kTau;
         float a0 = t.ccw ? t.a1 : t.a0;
-        drawList_.push_back(StrokeRingC{t.cx, t.cy, t.r, a0, a0 + da, c, lineWidth_});
+        pushCmd(StrokeRingC{t.cx, t.cy, t.r, a0, a0 + da, c, lineWidth_});
     } else {
-        drawList_.push_back(StrokePathC{std::move(path_), c, lineWidth_});
+        pushCmd(StrokePathC{std::move(path_), c, lineWidth_});
     }
     path_.clear();
     markDirty();
 }
 
 // ============================================================================
-// clip — Phase 1 骨架
+// clip — 矩形路径裁剪（非矩形显式告警，不静默空实现）
 // ============================================================================
 void G2D::clip() {
-    // TODO: Phase 2 使用 stencil buffer 实现路径剪裁
+    if (path_.isEmpty()) return;    // Canvas 空路径 clip：无操作
+    Rect clipRect;
+    if (!extractClipRect(path_, clipRect)) {
+        if (!clipWarned_) {
+            Log::warn("G2D clip(): 当前仅支持单轮廓轴对齐矩形路径裁剪；非矩形路径已忽略（可使用矩形路径或宿主离屏遮罩）");
+            clipWarned_ = true;
+        }
+        markDirty();
+        return;
+    }
+    // 录制矩形裁剪命令；restore/重放由 Graphics PushClip/PopClip 状态栈恢复
+    pushCmd(ClipRectC{clipRect});
     markDirty();
 }
 
@@ -211,9 +294,9 @@ void G2D::clip() {
 // save / restore — 状态栈（样式快照录制期弹压 + 变换命令重放期弹压）
 // ============================================================================
 void G2D::save() {
+    if (!pushCmd(SaveC{})) return;    // 超限丢弃时不同步压样式栈，避免状态失配
     stateStack_.push_back({fillStyle_, strokeStyle_, lineWidth_, globalAlpha_,
                            fillGradient_, strokeGradient_});
-    drawList_.push_back(SaveC{});
     markDirty();
 }
 
@@ -227,7 +310,7 @@ void G2D::restore() {
         globalAlpha_ = s.globalAlpha;
         fillGradient_ = s.fillGradient;
         strokeGradient_ = s.strokeGradient;
-        drawList_.push_back(RestoreC{});
+        pushCmd(RestoreC{});
         markDirty();
     }
 }
@@ -239,7 +322,7 @@ void G2D::fillText(const std::string &text, float x, float y, float fontSize) {
     Color c = fillStyle_;
     if (fillGradient_) c = fillGradient_->color0;
     c.a = static_cast<std::uint8_t>(c.a * globalAlpha_);
-    drawList_.push_back(FillTextC{text, x, y, fontSize, c});
+    pushCmd(FillTextC{text, x, y, fontSize, c});
     markDirty();
 }
 
@@ -247,15 +330,16 @@ void G2D::fillText(const std::string &text, float x, float y, float fontSize) {
 // drawImage
 // ============================================================================
 void G2D::drawImage(std::uint32_t textureId, float x, float y, float w, float h) {
-    drawList_.push_back(DrawImageC{textureId, {x, y, w, h}, globalAlpha_});
+    pushCmd(DrawImageC{textureId, {x, y, w, h}, globalAlpha_});
     markDirty();
 }
 
 // ============================================================================
-// reset
+// reset — 清命令/样式但保留录制缓冲容量复用
 // ============================================================================
 void G2D::reset() {
-    drawList_.clear();
+    drawList_.clear();    // 仅清元素不释放 capacity（长脚本逐帧重录零重分配）
+    overflowed_ = false;
     path_.clear();
     arcTrack_ = {};
     fillStyle_ = Color::black();

@@ -1,5 +1,12 @@
 # 更新日志
 
+# 0.6.43 — 2026-12-26
+
+### 修复（G2D clip 与录制缓冲收口）
+- **G2D `clip()` 空实现收口**：新增矩形路径裁剪命令 `ClipRectC`，重放期转 `Graphics::clipRoundedRect`（与画布外框裁剪、嵌套裁剪求交及 save/restore 状态栈统一）；单轮廓轴对齐矩形路径（4 角点，允许闭合重复点）生效，空路径 no-op 且不消费当前路径；非矩形/多轮廓路径忽略并显式告警一次（不静默空实现）。
+- **G2D `drawList_` 上界与录制缓冲复用**：所有录制入口统一走 `pushCmd`，在录制期即封顶 `kMaxCommands = 65536`（超限忽略后续命令并告警一次，不再等重放后才增长）；`reset()` 与溢出后清理只清元素保留 vector 容量复用，移除 `shrink_to_fit` 抖动；溢出截断落在 Save 之后时重放侧补齐 restore 保证 Graphics 状态栈平衡；新增 `commandCount()` / `commandCapacity()` 观测口。
+- **行为锁**：core_tests 新增 G2D 矩形 clip/嵌套 save-restore PushClip/PopClip 平衡、非矩形告警忽略、空路径 no-op 与路径保留、命令录制期封顶、reset 容量复用、溢出后容量保留及 Save 截断平衡断言。
+
 # 0.6.42 — 2026-12-26
 
 ### 修复（文本编辑一致性）

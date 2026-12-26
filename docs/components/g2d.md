@@ -39,6 +39,7 @@ r2d.stroke();
 - 路径：beginPath / moveTo / lineTo / quadraticCurveTo / bezierCurveTo
 - 圆弧：arc / ellipse / closePath
 - 上色：fill / stroke
+- 裁剪：clip —— 当前路径为单轮廓轴对齐矩形时与当前裁剪域求交，随 save/restore 恢复、支持嵌套；非矩形/多轮廓路径忽略并显式告警一次（不静默空实现），空路径 no-op；clip 不消费当前路径
 - 状态：save / restore
 - 样式：setFillStyle / setStrokeStyle / setLineWidth / setGlobalAlpha
   （fillStyle / strokeStyle 亦可直接以属性赋值）
@@ -54,7 +55,13 @@ r2d.stroke();
 
 - 命令录制为轻量变体（std::variant 内联存储，无 std::function 闭包堆分配），
   onDraw 顺序重放；变换/Save/Restore 命令重放期进 Graphics 状态栈，样式在
-  录制期烘焙进命令。
+  录制期烘焙进命令。矩形 clip 录制为裁剪命令，重放期转 Graphics PushClip/PopClip
+  状态栈（save/restore、嵌套求交与画布外框裁剪统一由 ClipManager 收口）。
+- **录制上界与缓冲复用**：`pushCmd` 在录制期即限制命令数 ≤ `kMaxCommands`
+  （65536），超限忽略后续命令并告警一次；溢出重放后清空命令列表但保留
+  vector 容量，`reset()` 仅 clear 不释放容量，避免长脚本逐帧重录反复分配
+  与无界内存/回放成本增长；溢出截断落在 Save 后时 onDraw 重放侧补齐 restore
+  保证 Graphics 状态栈平衡。
 - 路径填充 triangulateFill 为 ear clipping 剖分：任意凹/凸简单多边形正确，
   AA 轮廓边/内部边精确区分；多轮廓各自独立填充（带洞填充不支持，donut 类
   仍建议 fillRing）。

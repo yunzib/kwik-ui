@@ -39,8 +39,16 @@ import std;
  */
 export class G2D : public View {
 public:
+    /** @brief 单画布录制命令上界（防忘记 reset 的无界增长；超限忽略后续命令并告警） */
+    static constexpr std::size_t kMaxCommands = 65536;
+
     G2D() = default;
     explicit G2D(ViewProps vp) : View(std::move(vp)) {}
+
+    /** @brief 当前录制命令数（行为锁/观测面） */
+    std::size_t commandCount() const { return drawList_.size(); }
+    /** @brief 录制向量当前容量（reset 后保留复用；行为锁/观测面） */
+    std::size_t commandCapacity() const { return drawList_.capacity(); }
 
     // ─── 属性读写 ─────────────────────────────────────
     std::string getProperty(const char *name) const override;
@@ -131,9 +139,18 @@ public:
 
     /// 重放期变换（录制为命令，onDraw 时进 Graphics 状态栈；save/restore
     /// 同时恢复变换与样式——样式在录制期烘焙进命令，变换在重放期生效）
-    void translate(float dx, float dy) { drawList_.push_back(TranslateC{dx, dy}); markDirty(); }
-    void rotate(float angleDeg) { drawList_.push_back(RotateC{angleDeg}); markDirty(); }
-    void scale(float sx, float sy) { drawList_.push_back(ScaleC{sx, sy}); markDirty(); }
+    void translate(float dx, float dy) {
+        pushCmd(TranslateC{dx, dy});
+        markDirty();
+    }
+    void rotate(float angleDeg) {
+        pushCmd(RotateC{angleDeg});
+        markDirty();
+    }
+    void scale(float sx, float sy) {
+        pushCmd(ScaleC{sx, sy});
+        markDirty();
+    }
 
     /** @brief 重置所有状态 */
     void reset();
@@ -185,15 +202,21 @@ private:
     struct TranslateC { float dx, dy; };
     struct RotateC { float angleDeg; };
     struct ScaleC { float sx, sy; };
+    struct ClipRectC { Rect r; };    ///< 矩形路径 clip（重放期转 Graphics::clipRoundedRect）
     struct SaveC {};
     struct RestoreC {};
     using G2DCmd = std::variant<FillRectC, FillRectGradC, StrokeRectC, ClearRectC, FillPathC,
                                 StrokePathC, StrokeRingC, DrawImageC, FillTextC, TranslateC, RotateC, ScaleC,
-                                SaveC, RestoreC>;
+                                ClipRectC, SaveC, RestoreC>;
     std::vector<G2DCmd> drawList_;
-    /** 单帧命令上界（防忘记 reset 的无界增长；重放后超限即清空并告警） */
-    static constexpr std::size_t kMaxCommands = 65536;
     bool overflowWarned_ = false;    ///< 超限只告警一次，避免逐帧刷屏
+    bool overflowed_ = false;        ///< 本轮录制发生过丢弃（重放后清空命令但保留容量）
+    bool clipWarned_ = false;        ///< 非矩形 clip 仅告警一次（避免逐帧刷屏）
+
+    /** @brief 受上界约束的命令入队：达到 kMaxCommands 后忽略并告警一次 */
+    bool pushCmd(G2DCmd cmd);
+    /** @brief 矩形路径检测纯函数（单轮廓轴对齐 4 角矩形；供 clip 与单测） */
+    static bool extractClipRect(const Path &path, Rect &out);
 
     // ── 单弧路径追踪（stroke 快速路径：beginPath 后仅一次 arc → Ring SDF）──
     // pure=false 表示路径混入其他构建操作 / 已被 fill/stroke 消费
