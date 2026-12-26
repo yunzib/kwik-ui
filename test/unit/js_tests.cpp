@@ -2148,6 +2148,227 @@ static void test_textview_placeholder_linekeys_paste() {
     }
 }
 
+// ── 行为锁: 26 文本编辑一致性（跨 run 删除/选区样式 + Home/End 行级边界）──
+// 覆盖：光标在 run 边界 Delete 不得误删前一 run；多字节跨 run 删除；
+// 跨 run 选区删除保留末 run 后缀样式；TextView 空行/未布局视觉行 Home/End；
+// TextArea 未布局（frame 宽 0）与硬换行行级 Home/End。
+static void test_text_edit_consistency_26() {
+    auto &pipe_ = TextRenderPipeline::instance();
+    pipe_.addFontDir("resources/fonts");
+    FontId fid = pipe_.loadFont("NotoSansSC-Regular");
+    CHECK(fid != kInvalidFontId);
+
+    auto key = [](View &v, std::uint32_t vk, std::uint32_t mods = 0) {
+        DispatchEvent ev;
+        ev.type = DispatchEvent::Type::KeyAction;
+        ev.keyCode = vk;
+        ev.modifiers = mods;
+        v.onEvent(ev);
+    };
+    auto type = [](View &v, char ch) {
+        DispatchEvent ev;
+        ev.type = DispatchEvent::Type::CharInput;
+        ev.charCode = static_cast<std::uint32_t>(ch);
+        v.onEvent(ev);
+    };
+
+    // ① TextView 跨 run 光标边界 Delete：删 run1 首字符而非整个 run0
+    {
+        TextViewProps tp;
+        TextRun r0;
+        r0.text = "ab";
+        r0.style.fontWeight = FontWeight::Bold;
+        TextRun r1;
+        r1.text = "cd";
+        r1.style.fontWeight = FontWeight::Normal;
+        tp.content = {r0, r1};
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        vp.padding = EdgeInsets{4};
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 220, 80});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 36);    // Home：行首
+        key(vv, 39);    // →
+        key(vv, 39);    // →：run0/run1 边界（字节 2）
+        key(vv, 46);    // Delete：应删 'c'（run1）
+        CHECK(tv.value() == "abd");
+        const auto &runs = tv.runs();
+        CHECK(runs.size() == 2);
+        if (runs.size() == 2) {
+            CHECK(runs[0].text == "ab" && runs[0].style.fontWeight == FontWeight::Bold);
+            CHECK(runs[1].text == "d" && runs[1].style.fontWeight == FontWeight::Normal);
+        }
+    }
+
+    // ② 多字节字符跨 run Delete：按完整 UTF-8 码点从 run1 删除，不伤 run0
+    {
+        TextViewProps tp;
+        TextRun r0;
+        r0.text = "ab";
+        TextRun r1;
+        r1.text = "你好";
+        tp.content = {r0, r1};
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 220, 80});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 36);
+        key(vv, 39);
+        key(vv, 39);
+        key(vv, 46);    // 删“你”（3B）
+        CHECK(tv.value() == "ab好");
+        CHECK(tv.runs().size() == 2 && tv.runs()[0].text == "ab" && tv.runs()[1].text == "好");
+    }
+
+    // ③ 跨 run 选区删除：剩余后缀保持末 run 样式（不被并入首 run 样式）
+    {
+        TextViewProps tp;
+        TextRun r0;
+        r0.text = "ab";
+        r0.style.fontWeight = FontWeight::Bold;
+        TextRun r1;
+        r1.text = "cd";
+        r1.style.fontWeight = FontWeight::Normal;
+        tp.content = {r0, r1};
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 220, 80});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 36);                // Home
+        key(vv, 39, 0x02);          // Shift+→
+        key(vv, 39, 0x02);
+        key(vv, 39, 0x02);          // 选区 "abc"
+        key(vv, 46);                // Delete 选区
+        CHECK(tv.value() == "d");
+        CHECK(tv.runs().size() == 1);
+        if (!tv.runs().empty()) {
+            CHECK(tv.runs()[0].text == "d" && tv.runs()[0].style.fontWeight == FontWeight::Normal);
+        }
+    }
+
+    // ④ TextView 未布局（frame 宽 0）+ 空行：Home/End 仍按逻辑/视觉行定位
+    {
+        TextViewProps tp;
+        tp.value = "ab\ncd";
+        TextView tv(ViewProps{}, tp);    // 不 layout
+        tv.focus();
+        View &vv = tv;
+        key(vv, 35);    // End：首行尾（"ab" 后、\n 前）
+        key(vv, 40);    // ↓：第二行
+        key(vv, 36);    // Home：第二行首
+        type(vv, 'Z');
+        CHECK(tv.value() == "ab\nZcd");
+    }
+    {
+        TextViewProps tp;
+        tp.value = "ab\n\ncd";
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 100;
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 220, 100});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 35);    // End 首行
+        key(vv, 40);    // ↓ 进入空行
+        key(vv, 36);    // Home 空行行首（第二换行前）
+        type(vv, 'Z');
+        CHECK(tv.value() == "ab\nZ\ncd");    // 空行未被吞、Home/End 行级生效
+    }
+
+    // ⑤ TextArea 未布局（frame 宽 0）Home 仍按行级（第二行首），非文档头/字符级
+    {
+        TextAreaProps tp;
+        tp.value = "ab\ncd";
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        vp.padding = EdgeInsets{4};
+        TextArea ta(vp, tp);    // 不 layout
+        ta.focus();             // 光标置文末（第二行尾）
+        View &vv = ta;
+        key(vv, 36);    // Home：第二行首
+        type(vv, 'Z');
+        CHECK(ta.value() == "ab\nZcd");
+    }
+    {
+        TextAreaProps tp;
+        tp.value = "ab\n\ncd";
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        vp.padding = EdgeInsets{4};
+        TextArea ta(vp, tp);
+        ta.focus();
+        View &vv = ta;
+        key(vv, 36);    // Home：末行首
+        type(vv, 'Z');
+        CHECK(ta.value() == "ab\n\nZcd");
+    }
+
+    // ⑥ TextArea 行级 End：首行 End 停在行尾（\n 前），非文档尾
+    {
+        TextAreaProps tp;
+        tp.value = "ab\ncd";
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        vp.padding = EdgeInsets{4};
+        TextArea ta(vp, tp);
+        ta.layout(Rect{0, 0, 220, 80});
+        ta.focus();     // 文末第二行
+        View &vv = ta;
+        key(vv, 36);    // Home：第二行首
+        key(vv, 38);    // ↑：第一行同列（行首）
+        key(vv, 35);    // End：第一行尾（"ab" 后、\n 前）
+        type(vv, 'X');
+        CHECK(ta.value() == "abX\ncd");
+    }
+
+    // ⑦ 软换行视觉行：TextView End/TextArea Home 不退回文档首尾
+    {
+        TextViewProps tp;
+        tp.value = "WWWWWWWWWW";
+        ViewProps vp;
+        vp.width = 60;
+        vp.height = 120;
+        vp.padding = EdgeInsets{0};
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 60, 120});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 35);    // End：首个视觉行尾（非文档尾 10）
+        type(vv, 'X');
+        std::size_t pos = tv.value().find('X');
+        CHECK(pos != std::string::npos && pos > 0 && pos < 10);
+    }
+    {
+        TextAreaProps tp;
+        tp.value = "abcdefghijkl";
+        ViewProps vp;
+        vp.width = 60;
+        vp.height = 120;
+        vp.padding = EdgeInsets{0};
+        TextArea ta(vp, tp);
+        ta.layout(Rect{0, 0, 60, 120});
+        ta.focus();     // 文末（末视觉行）
+        View &vv = ta;
+        key(vv, 36);    // Home：末视觉行行首（非文档头 0）
+        type(vv, 'Z');
+        std::size_t pos = ta.value().find('Z');
+        CHECK(pos != std::string::npos && pos > 0 && pos < 12);
+    }
+}
+
 // ── 行为锁: TextView 字形墨迹水平 bearing/x_offset（j 不再右偏压相邻字形）──
 // 回归：LineGlyph.x 是行内落笔位，而 ShapedGlyph.x 才是"落笔 + x_offset +
 // horiBearingX"的墨迹原点。onDraw 曾直接用落笔 x 覆盖 sg.x，丢掉负 bearing
@@ -5207,6 +5428,7 @@ int main() {
     test_scroll_events_js_surface();
     test_textview_draw_ink_in_box();       // 置末段：真字体（加载后不再有文本度量类测试）
     test_textview_placeholder_linekeys_paste();    // 置末段：真字体（placeholder 绘制/Home-End/粘贴校验）
+    test_text_edit_consistency_26();       // 置末段：真字体（跨 run 删除/选区样式 + Home/End 行级）
     test_textview_glyph_ink_offset();      // 置末段：真字体（TextView j 字形负 bearing 水平定位）
     test_reveal_text_scroll_lock();        // 置末段：真字体 + JS revealText 端到端
     test_dropdown_menu_width_autofit();    // 置末段：真字体 + Dropdown 菜单宽度自适应

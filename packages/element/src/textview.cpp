@@ -356,12 +356,11 @@ void TextView::rebuildLines_(float availWidth) {
 
             // ── \n 硬换行 ──
             if (gBytePos < plainText_.size() && plainText_[gBytePos] == '\n') {
-                if (!line.glyphs.empty() || lines_.empty()) {
-                    line.width = lineX;
-                    line.height = lineH;
-                    line.endByte = gBytePos;
-                    lines_.push_back(line);
-                }
+                // 连续 \n/行首 \n 也产生空行记录（行级 Home/End 与空行高度一致）
+                line.width = lineX;
+                line.height = lineH;
+                line.endByte = gBytePos;
+                lines_.push_back(line);
                 line = LineInfo{};
                 lineX = 0;
                 lineH = lhMul_(16.0f);
@@ -1042,12 +1041,8 @@ bool TextView::onEvent(const DispatchEvent &event) {
             case keyValue(Key::ArrowRight): moveCursorRight_(shift); break;
             case keyValue(Key::ArrowUp): moveCursorUp_(shift); break;
             case keyValue(Key::ArrowDown): moveCursorDown_(shift); break;
-            case keyValue(Key::Home): {    // VK_HOME → 当前行首
-                // 首次按键可能早于 onLayout：frame 已有宽时补建行，确保行级定位
-                if (lines_.empty()) {
-                    float aw = frame.width - props.padding.horizontal();
-                    if (aw > 0) rebuildLines_(aw);
-                }
+            case keyValue(Key::Home): {    // VK_HOME → 当前视觉行行首
+                ensureLinesForNavigation_();
                 std::size_t target = 0;
                 if (!lines_.empty()) {
                     std::size_t li = lineForByte_(cursorPos_);
@@ -1057,11 +1052,8 @@ bool TextView::onEvent(const DispatchEvent &event) {
                 if (!shift) selectionStart_ = cursorPos_;
                 break;
             }
-            case keyValue(Key::End): {    // VK_END → 当前行尾（行 endByte 不含换行）
-                if (lines_.empty()) {
-                    float aw = frame.width - props.padding.horizontal();
-                    if (aw > 0) rebuildLines_(aw);
-                }
+            case keyValue(Key::End): {    // VK_END → 当前视觉行行尾（行 endByte 不含换行）
+                ensureLinesForNavigation_();
                 std::size_t target = plainText_.size();
                 if (!lines_.empty()) {
                     std::size_t li = lineForByte_(cursorPos_);
@@ -1239,89 +1231,120 @@ void TextView::insertRunsAtCursor_(const std::vector<TextRun> &runs) {
 }
 
 /**
- * @brief 退格删除光标前一个字符
+ * @brief 按纯文本字节区间 [s,e) 删除，跨 run 保持首尾未删片段样式/链接身份
  *
- * 跨 run 边界时删除所在 run（文本会丢失样式边界）。
+ * 旧 locateByte_ 在 run 边界把位置归给前一个 run：当光标恰在 run 边界时
+ * deleteAfterCursor_ 会删掉前一个 run 整段，删选区则把末 run 后缀并入首
+ * run 样式。统一按字节区间遍历切分 content_（端内前后片段各自保留原样式）。
+ */
+void TextView::erasePlainRange_(std::size_t s, std::size_t e) {
+    const std::size_t total = plainText_.size();
+    s = std::min(s, total);
+    e = std::min(e, total);
+    if (s >= e) return;
+
+    std::vector<TextRun> next;
+    next.reserve(content_.size());
+    TextStyle removedStyle{};
+    std::string removedLink;
+    bool capturedStyle = false;
+    std::size_t acc = 0;
+    for (const auto &run : content_) {
+        const std::size_t n = run.text.size();
+        const std::size_t rs = acc;
+        const std::size_t re = acc + n;
+        acc = re;
+        if (re <= s || rs >= e) {
+            next.push_back(run);    // 区间外（含空 run）原样保留
+            continue;
+        }
+        if (!capturedStyle) {
+            removedStyle = run.style;
+            removedLink = run.link;
+            capturedStyle = true;
+        }
+        if (s > rs && e < re) {
+            // 区间完整落在本 run 内：拼接前后片段保持单 run（不无故拆段）
+            TextRun mid = run;
+            const std::size_t keep = s - rs;
+            const std::size_t skip = e - rs;
+            mid.text = run.text.substr(0, keep) + run.text.substr(skip);
+            next.push_back(std::move(mid));
+            continue;
+        }
+        if (s > rs) {
+            const std::size_t keep = std::min(s - rs, n);
+            if (keep > 0) {
+                TextRun head = run;
+                head.text = run.text.substr(0, keep);
+                next.push_back(std::move(head));
+            }
+        }
+        if (e < re) {
+            const std::size_t skip = e > rs ? e - rs : 0;
+            if (skip < n) {
+                TextRun tail = run;
+                tail.text = run.text.substr(skip);
+                next.push_back(std::move(tail));
+            }
+        }
+    }
+    if (next.empty()) {
+        // 全删收场保留空 run（沿用被删首段样式，与单 run 清空行为一致）
+        TextRun empty;
+        if (capturedStyle) {
+            empty.style = removedStyle;
+            empty.link = removedLink;
+        }
+        next.push_back(std::move(empty));
+    }
+    content_ = std::move(next);
+    plainText_.erase(s, e - s);    // 与 content_ 同步，选区删除后同帧插入仍读一致文本
+}
+
+/**
+ * @brief 退格删除光标前一个字符
  */
 void TextView::deleteBeforeCursor_() {
     if (selectionStart_ != cursorPos_) {
         deleteSelection_();
         return;
     }
+    cursorPos_ = std::min(cursorPos_, plainText_.size());
     if (cursorPos_ == 0) return;
 
     std::size_t prev = cursorPos_ - 1;
     while (prev > 0 && (plainText_[prev] & 0xC0) == 0x80) prev--;
-    std::size_t delLen = cursorPos_ - prev;
-
-    std::size_t ri, off;
-    locateByte_(prev, ri, off);
-    if (ri >= content_.size()) return;
-
-    auto &run = content_[ri];
-    if (off + delLen > run.text.size()) {
-        // 跨 run 删除：删掉整个 run
-        content_.erase(content_.begin() + ri);
-        cursorPos_ = prev;
-        selectionStart_ = cursorPos_;
-        return;
-    }
-
-    run.text.erase(off, delLen);
+    erasePlainRange_(prev, cursorPos_);
     cursorPos_ = prev;
     selectionStart_ = cursorPos_;
 }
 
 /**
- * @brief 删除光标后一个字符
+ * @brief 删除光标后一个字符（跨 run 边界按字节区间正确落入下一 run）
  */
 void TextView::deleteAfterCursor_() {
     if (selectionStart_ != cursorPos_) {
         deleteSelection_();
         return;
     }
+    cursorPos_ = std::min(cursorPos_, plainText_.size());
     if (cursorPos_ >= plainText_.size()) return;
 
     std::size_t next = cursorPos_ + 1;
     while (next < plainText_.size() && (plainText_[next] & 0xC0) == 0x80) next++;
-    std::size_t delLen = next - cursorPos_;
-
-    std::size_t ri, off;
-    locateByte_(cursorPos_, ri, off);
-    if (ri >= content_.size()) return;
-
-    auto &run = content_[ri];
-    if (off + delLen > run.text.size()) {
-        content_.erase(content_.begin() + ri);
-        return;
-    }
-    run.text.erase(off, delLen);
+    erasePlainRange_(cursorPos_, next);
+    selectionStart_ = cursorPos_;    // 删除后无选区（保持光标位）
 }
 
 /**
- * @brief 删除选区文本
- *
- * 跨 run 时合并选区首尾 run。
+ * @brief 删除选区文本（跨 run 保留首尾未删片段原样式）
  */
 void TextView::deleteSelection_() {
     std::size_t s = std::min(selectionStart_, cursorPos_);
     std::size_t e = std::max(selectionStart_, cursorPos_);
-    if (s == e) return;
-
-    std::size_t riS, offS, riE, offE;
-    locateByte_(s, riS, offS);
-    locateByte_(e, riE, offE);
-
-    if (riS == riE) {
-        content_[riS].text.erase(offS, offE - offS);
-    } else {
-        content_[riS].text.erase(offS);
-        content_[riE].text.erase(0, offE);
-        std::string tail = content_[riE].text;
-        content_.erase(content_.begin() + riS + 1, content_.begin() + riE + 1);
-        content_[riS].text += tail;
-    }
-
+    if (s >= e) return;
+    erasePlainRange_(s, e);
     cursorPos_ = s;
     selectionStart_ = s;
 }
@@ -1541,17 +1564,35 @@ void TextView::toggleStyle_(void (*mod)(TextStyle &)) {
  */
 std::size_t TextView::lineForByte_(std::size_t pos) const {
     // 软换行边界处上一行 endByte == 下一行 startByte：位置归属下一行
-    // （行首 Home 定位下一行行首而非上一行行首）；硬换行 \n 字节位/末行
-    // 文末仍归属本行/末行。
+    // （行首 Home 定位下一行行首而非上一行行首）；空行 start==end 单独
+    // 归属该行；硬换行 \n 字节位/末行文末仍归属本行/末行。
     for (std::size_t i = 0; i < lines_.size(); ++i) {
         const auto &ln = lines_[i];
         if (pos < ln.startByte) continue;
         if (pos < ln.endByte) return i;
+        if (ln.startByte == ln.endByte && pos == ln.startByte) return i;
         const bool sharedWithNext = (i + 1 < lines_.size() && lines_[i + 1].startByte == ln.endByte);
         if (pos == ln.endByte && !sharedWithNext) return i;
     }
     if (!lines_.empty() && pos >= lines_.back().endByte) return lines_.size() - 1;
     return 0;
+}
+
+/**
+ * @brief 键盘 Home/End 前确保视觉行已构建
+ *
+ * 未经过 onLayout/onMeasure 时 frame 宽为 0：用显式 props.width 估算可用宽，
+ * 无显式宽则以大宽度仅按硬换行切分逻辑行（避免退回文档级首/尾定位）。
+ */
+void TextView::ensureLinesForNavigation_() {
+    if (!lines_.empty()) return;
+    float aw = frame.width - props.padding.horizontal();
+    if (!(aw > 0.0f) || !std::isfinite(aw)) {
+        if (props.width.has_value() && std::isfinite(*props.width))
+            aw = *props.width - props.padding.horizontal();
+    }
+    if (!(aw > 0.0f) || !std::isfinite(aw)) aw = 1e9f;
+    rebuildLines_(aw);
 }
 
 /**

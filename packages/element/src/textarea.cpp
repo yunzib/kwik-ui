@@ -139,14 +139,28 @@ float TextArea::lineHeight() const {
 
 // ensureTextLayout — 与 onDraw/tap 同口径懒排版（Home/End 在首帧绘制前也可行级定位）
 void TextArea::ensureTextLayout() const {
-    if (text_.empty()) return;
+    if (text_.empty()) {
+        textResult_.reset();    // 空文本清旧缓存，防 Home/End 读旧行元数据
+        return;
+    }
     auto &pipe = TextRenderPipeline::instance();
     const float fs = props_.fontSize <= 0 ? 16.0f : props_.fontSize;
     const FontId fid = pipe.activeFont();
     const Rect inner = frame.inset(props.padding.left, props.padding.top, props.padding.right, props.padding.bottom);
     TextLayoutConfig cfg;
-    cfg.maxWidth = std::max(inner.width, 1.0f);
-    cfg.wrap = WrapMode::WordWrap;
+    float availW = inner.width;
+    if (!(availW > 0.0f) || !std::isfinite(availW)) {
+        if (props.width.has_value() && std::isfinite(*props.width))
+            availW = *props.width - props.padding.horizontal();
+    }
+    if (availW > 0.0f && std::isfinite(availW)) {
+        cfg.maxWidth = availW;
+        cfg.wrap = WrapMode::WordWrap;
+    } else {
+        // 尚未布局/宽度未知：按不换行仅切硬换行，Home/End 仍按逻辑行定位
+        cfg.maxWidth = 1e10f;
+        cfg.wrap = WrapMode::NoWrap;
+    }
     if (!textResult_ || !textResult_->matchesKey(text_, fid, fs, cfg)) {
         textResult_ = pipe.layoutText(text_, fid, fs, cfg);
     }
@@ -344,6 +358,7 @@ std::size_t TextArea::tapByteOffsetForLine(const TextLayoutResult &layout, int l
 }
 
 void TextArea::moveCursorUp(bool extend) {
+    ensureTextLayout();
     int lineIdx = lineForByte(cursorBytePos_);
     if (lineIdx <= 0) {
         cursorBytePos_ = 0;
@@ -366,6 +381,7 @@ void TextArea::moveCursorUp(bool extend) {
 }
 
 void TextArea::moveCursorDown(bool extend) {
+    ensureTextLayout();
     int lineIdx = lineForByte(cursorBytePos_);
     if (lineIdx < 0 || lineIdx >= (int)textResult_->lines.size() - 1) {
         cursorBytePos_ = text_.size();

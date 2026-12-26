@@ -1,5 +1,12 @@
 # 更新日志
 
+# 0.6.42 — 2026-12-26
+
+### 修复（文本编辑一致性）
+- **TextView 跨 run 删除与选区收口**：Backspace/Delete/选区删除统一走 `erasePlainRange_` 纯文本字节区间删除——光标恰在 run 边界时 Delete 删除下一 run 首字符（不再误删前一 run 整段），多字节 UTF-8 字符跨 run 完整删除；跨 run 选区删除保留首尾未删片段各自的样式与链接身份（末 run 后缀不再被并入首 run 样式）；同一 run 内删除保持单段不拆裂，`plainText_` 与 `content_` 同步更新。
+- **TextArea / TextView Home/End 行级定位收口**：Home/End 定位当前视觉行行首/行尾（硬换行、软换行、空行均按行级，Shift 保留选区锚点）；未布局/宽度未知时按显式宽度或大宽度仅切硬换行兜底，不回退到文档首尾或 1px 字符级折行；TextView 连续 `\n`/尾随换行保留空行行记录与行高，空行 `lineForByte_` 命中该行；TextArea 懒排版在 frame 宽 0 时回退 NoWrap，上下方向键补 `ensureTextLayout`。
+- **行为锁**：js_tests 新增跨 run 边界 Delete/多字节删除/跨 run 选区样式保留、TextView 空行与未布局 Home/End、TextArea 未布局与硬换行行级 Home/End、软换行视觉行 Home/End 断言。
+
 # 0.6.41 — 2026-12-26
 
 ### 新增（文本字重与字体映射）
