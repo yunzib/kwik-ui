@@ -15,14 +15,14 @@ docsite: checkbox（四节：基础绑定 / 多选组批量控制 / 外观定制
 {
     "text": "string",                  // 标签文字 (默认 "")
     "fontSize": "number",              // 标签字号 (默认 16)
-    "color": "#rrggbb",                // 标签颜色 (默认 "#000000")
+    "color": "#rrggbb | @token",       // 标签颜色 (默认透明 → onSurface 回填)
     "fontWeight": "\"thin\" … \"black\" | 100–900",  // 9 档真实字重
     "fontFamily": "string",            // 字体文件名或系统字族名
     "checked": "boolean | ref(state,key)",  // 选中状态 / 双向绑定 (点击即写回)
-    "checkedColor": "#rrggbb | @token",     // 选中边框色 (默认 "#1976D2")
-    "checkedFillColor": "#rrggbb | @token", // 选中填充色 (默认 "#1976D2")
-    "checkMarkColor": "#rrggbb | @token",   // ✓ 号颜色 (默认 "#ffffff")
-    "uncheckedColor": "#rrggbb | @token",   // 未选中边框色 (默认 "#9E9E9E")
+    "checkedColor": "#rrggbb | @token",     // 选中边框色 (默认透明 → primary 回填)
+    "checkedFillColor": "#rrggbb | @token", // 选中填充色 (默认透明 → primary 回填)
+    "checkMarkColor": "#rrggbb | @token",   // ✓ 号颜色 (默认透明 → onPrimary 回填)
+    "uncheckedColor": "#rrggbb | @token",   // 未选中边框色 (默认透明 → outline 回填)
     "boxSize": "number",               // 方框边长 px (默认 20)
     "borderRadius": "number | @token", // 方框圆角 (默认 4, 999 = 圆形)
     "ringWidth": "number",             // 边框线宽 px (默认 2)
@@ -33,7 +33,7 @@ docsite: checkbox（四节：基础绑定 / 多选组批量控制 / 外观定制
 
 ## 状态管理与回调
 
-- 点击切换选中状态（`checked`，默认 false），Tap 被消费不冒泡
+- 点击切换选中状态（`checked`，默认 false），Tap 被消费不冒泡；未选中方框填充默认取主题 `surface`
 - **ref 双向绑定**：`checked: ref(state, key)`——点击即时写回 State（增量更新）
 - 悬停/按下默认叠加主题主色低透明状态层（统一交互态契约见 [view.md](view.md#hover--pressed-交互态)）
 - 状态变更回调 `onChange`，事件形状 `e={checked: bool}`（与绑定可单独/并用）

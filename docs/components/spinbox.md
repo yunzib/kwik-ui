@@ -17,14 +17,14 @@ docsite: spinbox（四节：绑定与输入 / 约束与只读 / 外观定制 / o
     "max": "number",                    // 最大值 (可选, 未设置不限制)
     "step": "number",                   // 步进 (可选, 未设置时箭头按 1)
     "arrowsWidth": "number",            // 右侧箭头区宽度 (默认 24)
-    "arrowColor": "#rrggbb",            // 箭头颜色 (默认 "#999999")
-    "arrowHoverColor": "#rrggbb",       // 箭头悬停颜色 (默认 "#333333")
+    "arrowColor": "#rrggbb | @token",            // 箭头颜色 (默认透明 → onSurfaceVariant 回填)
+    "arrowHoverColor": "#rrggbb | @token",       // 箭头悬停颜色 (默认透明 → onSurface 回填)
     "placeholder": "string",            // 占位符
     "fontSize": "number",               // 字号 (默认 16)
-    "textColor": "#rrggbb",             // 文字颜色 (默认 "#000000")
-    "placeholderColor": "#rrggbb",      // 占位符颜色 (默认 "#999999")
-    "cursorColor": "#rrggbb",           // 光标颜色 (默认 "#4285F4")
-    "focusedBorderColor": "#rrggbb",    // 聚焦时边框色 (默认 "#4285F4")
+    "textColor": "#rrggbb | @token",             // 文字颜色 (默认透明 → onSurface 回填)
+    "placeholderColor": "#rrggbb | @token",      // 占位符颜色 (默认透明 → onSurfaceVariant 回填)
+    "cursorColor": "#rrggbb | @token",           // 光标颜色 (默认透明 → primary 回填)
+    "focusedBorderColor": "#rrggbb | @token",    // 聚焦时边框色 (默认透明 → primary 回填)
     "readOnly": "boolean",              // 只读 (禁编辑 + 禁箭头, 默认 false)
     "onChange": "(v) => {}"             // 值变更回调 v={value: number}
 }
@@ -38,7 +38,9 @@ docsite: spinbox（四节：绑定与输入 / 约束与只读 / 外观定制 / o
   clamp + 按 step 对齐
 - 输入过程实时解析并同步 State（float），不打断输入、不强制重写；
   "-"、"1e" 等中间态不外发 onChange
-- 聚焦时边框高亮（`focusedBorderColor`，默认蓝）
+- 聚焦时边框高亮（`focusedBorderColor`，默认主题 primary）；容器背景/边框默认取主题
+  `surface` / `outline`，箭头区分隔线取 `divider`；内部 Input 字段由 SpinBox 统一托管
+  外观（禁用自绘边框/聚焦框，避免主题解析后出现双框），字段文字/占位/光标色同步宿主
 - **value 门控**（reconcile）：解析值与上轮相同时保留运行值且不回写字段
   ——未声明 value 的 SpinBox 步进/输入不会被 rebuild 打回 0，ref 绑定的
   "12." 中间态也不会被格式化值顶掉

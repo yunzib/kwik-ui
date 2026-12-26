@@ -13,7 +13,7 @@ docsite: list（四节：垂直堆叠与分割线 / 水平列表 / 固定 header
 ```json
 {
     "scrollDirection": "\"vertical\" | \"horizontal\" | \"both\"",  // 滚动方向 (默认 "vertical")
-    "dividerColor": "#rrggbb",                        // 行间分割线颜色 (默认透明)
+    "dividerColor": "#rrggbb | @token",               // 行间分割线颜色 (默认透明哨兵 → 主题 divider；仅 dividerHeight>0 绘制)
     "dividerHeight": "number",                        // 行间分割线粗细 px (默认 0；兼作行距)
     "header": "View",                                 // 固定首栏 (属性值，滚动区外)
     "footer": "View"                                  // 固定尾栏 (属性值，滚动区外)

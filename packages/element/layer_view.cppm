@@ -37,12 +37,14 @@ export class LayerView : public View {
 public:
     LayerView() = default;
     explicit LayerView(ViewProps vp, LayerProps lp)
-        : View(std::move(vp)), lp_(std::move(lp)), lastParsedActive_(lp_.active) {
+        : View(std::move(vp)), lp_(std::move(lp)), lastParsedProps_(lp_),
+          lastParsedActive_(lp_.active) {
         lp_.position = canonicalLayerPosition(lp_.position);    // 初始构造同样归一化锚点大小写
     }
     ~LayerView() override;
 
     ElementType type() const override { return ElementType::LayerView; }
+    const LayerProps &layerProps() const { return lp_; }
     std::string getProperty(const char *name) const override;
     bool setPropertyTyped(const char *name, const TypedProp &value) override;
 
@@ -57,6 +59,9 @@ public:
      *  Layer 背景唯一来源是 lp_.background（onDraw 按 contentBounds 绘制）；
      *  drawSelfContent 的全屏 frame 通用背景在透传帧会覆盖子内容，故一律禁用。 */
     void stripGenericBackground();
+
+    /** @brief 主题 token 解析 + 遮罩/容器背景哨兵回填 */
+    void resolveThemeDefaults() override;
 
     /** @brief 树服务接线后尝试激活初始 active=true 的层（KwikRuntime 在服务槽接线后调用） */
     void tryActivate();
@@ -77,6 +82,7 @@ protected:
 
 private:
     LayerProps lp_;
+    LayerProps lastParsedProps_;    // 上轮解析原件（零动作/主题重放基准）
     // 受控回写门基准（同 StackIndex.lastParsedIndex_/Slider.lastParsedValue_ 惯例）：
     // 上一轮 reconcile 解析的声明式 active 字面量，显式构造时取构造值初始化。
     // rebuild 未声明新 active（无关 State 写/首帧字面量重放）→ 保留命令式运行值

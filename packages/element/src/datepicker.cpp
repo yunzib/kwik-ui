@@ -30,6 +30,7 @@ import kwik.element.view;
 import kwik.element.layer_stack;
 import kwik.element.layer_view; // LayerStack
 import kwik.core.props;
+import kwik.core.props_compare;    // structPropsEqual — reconcile 解析原件基准
 import kwik.core.types;
 import kwik.core.constraints;
 import kwik.render.graphics;
@@ -360,7 +361,7 @@ protected:
         drawButtonBar(g, p.x + kPad, barY, p.width - 2 * kPad, mode);
 
         g.resetClip();
-        g.drawRoundedRectStroke(p, 8.0f, {203, 213, 225, 255}, 1.0f);
+        g.drawRoundedRectStroke(p, 8.0f, owner_.theme().colors.outline, 1.0f);
     }
 
 private:
@@ -929,12 +930,34 @@ void DateTimePicker::syncOpenPanelFromSelection() {
 
 // applyDateTimePickerProps — reconcile 原地覆盖专有属性（声明在 datepicker.cppm）
 void DateTimePicker::applyDateTimePickerProps(const DateTimePickerProps &dp) {
+    // P1a：按上轮解析原件比对——主题回填色不参与零动作判定
+    const bool sameParsed = structPropsEqual(dp, lastParsedProps_);
+    lastParsedProps_ = dp;
     // value 门控（同 Slider/Dropdown 的受控回写门）：解析值与上轮解析值相同
     // = rebuild 未声明新 value（确认后 onChange 写 State 触发的常见路径），
     // 保留已提交选中与视图月份——否则未声明 value 的选择器每次 reconcile
     // 恒被 parseValue() 清回未选状态（确认完立刻弹回占位符）
     bool valueFresh = (dp.value != lastParsedValue_);
     lastParsedValue_ = dp.value;
+    if (sameParsed) {
+        // 解析原件未变：还原主题 14 色槽位供 resolveThemeDefaults 重放，
+        // 保留运行 value/selection 状态与解析视图月份
+        dp_.textColor = dp.textColor;
+        dp_.placeholderColor = dp.placeholderColor;
+        dp_.arrowColor = dp.arrowColor;
+        dp_.panelBackground = dp.panelBackground;
+        dp_.headerColor = dp.headerColor;
+        dp_.weekdayColor = dp.weekdayColor;
+        dp_.todayColor = dp.todayColor;
+        dp_.selectedBackground = dp.selectedBackground;
+        dp_.selectedTextColor = dp.selectedTextColor;
+        dp_.hoverBackground = dp.hoverBackground;
+        dp_.outOfMonthColor = dp.outOfMonthColor;
+        dp_.navArrowColor = dp.navArrowColor;
+        dp_.wheelDimColor = dp.wheelDimColor;
+        dp_.separatorColor = dp.separatorColor;
+        return;
+    }
     std::string runtimeValue = dp_.value;
     bool modeFresh = (dp.mode != dp_.mode);
     dp_ = dp;
@@ -1056,8 +1079,8 @@ void DateTimePicker::onDraw(Graphics &g) {
     auto &pipe = TextRenderPipeline::instance();
     FontId fid = pipe.activeFont();
     Rect inner = frame.inset(props.padding.left, props.padding.top, props.padding.right, props.padding.bottom);
-    // 展开时蓝色聚焦边框
-    if (open_) g.drawRoundedRectStroke(frame, props.borderRadius, {66, 133, 244, 255}, 2.0f);
+    // 展开时主题主色聚焦边框
+    if (open_) g.drawRoundedRectStroke(frame, props.borderRadius, theme().colors.primary, 2.0f);
     g.clipRoundedRect(inner, props.borderRadius);
 
     // 触发区文字
@@ -1151,6 +1174,22 @@ void DateTimePicker::resolveThemeDefaults() {
         if (dp_.hoverBackground.isTransparent()) dp_.hoverBackground = t.colors.surfaceVariant;
     if (!c("selectedBackground", dp_.selectedBackground))
         if (dp_.selectedBackground.isTransparent()) dp_.selectedBackground = t.colors.primary;
+    if (!c("headerColor", dp_.headerColor))
+        if (dp_.headerColor.isTransparent()) dp_.headerColor = t.colors.onSurface;
+    if (!c("weekdayColor", dp_.weekdayColor))
+        if (dp_.weekdayColor.isTransparent()) dp_.weekdayColor = t.colors.onSurfaceVariant;
+    if (!c("todayColor", dp_.todayColor))
+        if (dp_.todayColor.isTransparent()) dp_.todayColor = t.colors.primary;
+    if (!c("selectedTextColor", dp_.selectedTextColor))
+        if (dp_.selectedTextColor.isTransparent()) dp_.selectedTextColor = t.colors.onPrimary;
+    if (!c("outOfMonthColor", dp_.outOfMonthColor))
+        if (dp_.outOfMonthColor.isTransparent()) dp_.outOfMonthColor = t.colors.disabledText;
+    if (!c("navArrowColor", dp_.navArrowColor))
+        if (dp_.navArrowColor.isTransparent()) dp_.navArrowColor = t.colors.onSurfaceVariant;
+    if (!c("wheelDimColor", dp_.wheelDimColor))
+        if (dp_.wheelDimColor.isTransparent()) dp_.wheelDimColor = t.colors.disabledText;
+    if (!c("separatorColor", dp_.separatorColor))
+        if (dp_.separatorColor.isTransparent()) dp_.separatorColor = t.colors.divider;
     // 触发区默认边框：未显式设 borderColor 时取主题 outline
     if (props.borderColor.isTransparent() && !props.themeTokens.count("borderColor")) {
         props.borderColor = t.colors.outline;

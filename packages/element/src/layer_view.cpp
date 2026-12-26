@@ -10,6 +10,8 @@ import kwik.element.view;
 import kwik.element.layer_stack;
 import kwik.event;
 import kwik.core.keys;
+import kwik.core.props;
+import kwik.core.props_compare;    // structPropsEqual — reconcile 解析原件基准
 import kwik.core.types;
 import kwik.render.graphics;
 import kwik.core.log;
@@ -465,6 +467,9 @@ bool LayerView::setPropertyTyped(const char *name, const TypedProp &value) {
 // ── reconcile 同步：整体覆盖 LayerProps + active 受控回写门 ──
 void LayerView::applyLayerProps(const LayerProps &lp) {
     stripGenericBackground();
+    // P1a：按上轮解析原件比对——主题回填色不参与零动作判定
+    const bool sameParsed = structPropsEqual(lp, lastParsedProps_);
+    lastParsedProps_ = lp;
     // active 门控：本次解析值与上轮声明字面量相同 = rebuild 未声明新 active
     // （无关 State 写触发 rebuild、首帧字面量重放等路径）→ 保留命令式运行值，
     // 且不做状态迁移。门控缺失时声明式字面量（active:false）在每次 reconcile
@@ -472,6 +477,13 @@ void LayerView::applyLayerProps(const LayerProps &lp) {
     // （通知/提示随整树重渲染闪失）——同 StackIndex 的 index 门控
     bool activeFresh = (lp.active != lastParsedActive_);
     lastParsedActive_ = lp.active;
+    if (sameParsed) {
+        // 解析原件未变：还原遮罩/背景色槽位供 resolveThemeDefaults 重放，
+        // 保留运行 active/modal/几何等命令式状态
+        lp_.maskColor = lp.maskColor;
+        lp_.background = lp.background;
+        return;
+    }
     bool wasActive = lp_.active;    // 命令式运行值（setProp/close 写入；须在覆盖前捕获）
     bool wasModal = lp_.modal;
     lp_ = lp;
@@ -497,4 +509,24 @@ void LayerView::stripGenericBackground() {
     props.borderColor = Color{0, 0, 0, 0};
     props.gradient = std::nullopt;
     props.shadow.reset();
+}
+
+void LayerView::resolveThemeDefaults() {
+    // ViewProps 级 background 的 @token 由 resolveViewPropTokens 先行回填；
+    // Layer 背景唯一来源是 lp_.background，此处再次清除通用背景防重复铺底
+    stripGenericBackground();
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end() && t.resolveToken(it->second)) {
+            v = *t.resolveToken(it->second);
+            return true;
+        }
+        return false;
+    };
+    if (!c("maskColor", lp_.maskColor))
+        if (lp_.maskColor.isTransparent()) lp_.maskColor = Color{0, 0, 0, 102};
+    if (!c("background", lp_.background))
+        if (lp_.background.isTransparent()) lp_.background = t.colors.surface;
 }

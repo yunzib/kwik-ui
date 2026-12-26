@@ -110,6 +110,12 @@ public:
      */
     void setNumberConstraints(std::optional<double> min, std::optional<double> max, std::optional<double> step);
 
+    /** @brief 宿主包装场景（SpinBox）禁用内部 Input 自绘背景/边框/聚焦框
+     *  （边框/背景/聚焦框由宿主统一绘制，避免主题解析时恢复 1px 双框） */
+    void setChromeSuppressed(bool suppressed);
+    /** @brief 宿主同步内部字段文字/占位/光标色（宿主主题解析后调用） */
+    void setFieldColors(const Color &textColor, const Color &placeholderColor, const Color &cursorColor);
+
     // ── Selectable 接口（选区状态自持于 selectionStart_/cursorPos_；经服务
     //    只做全局互斥登记——他处开选区时 onSelectionEvicted 折叠本组件选区。
     //    密码模式不参与选区）──
@@ -148,6 +154,7 @@ protected:
 
 private:
     InputProps input_;
+    InputProps lastParsedInput_;    ///< 上轮 reconcile 解析原件（零动作/主题重放基准）
     std::string text_;    // 实际文本缓冲区 (与 input_.value 初始同步)
     bool focused_ = false;
     std::size_t cursorPos_ = 0;    // 光标在 text_ 中的字节偏移 (UTF-8)
@@ -166,6 +173,7 @@ private:
     std::vector<std::size_t> undoCursor_, redoCursor_;
     long long lastTypeMs_ = 0;
 
+    bool chromeSuppressed_ = false;    // 宿主（SpinBox）托管背景/边框/聚焦框
     std::shared_ptr<TextLayoutResult> textResult_;           // 文字排版结果
     std::shared_ptr<TextLayoutResult> placeholderResult_;    // 占位符排版结果
     /** @brief 密码掩码排版缓存（onDraw 光标与 publishedTraits 光标矩形共用） */

@@ -92,6 +92,7 @@ protected:
 
 private:
     DropdownProps dp_;
+    DropdownProps lastParsedProps_;    // 上轮解析原件（零动作/主题重放基准）
     // 上一轮解析的 value/selectedIndex（applyDropdownProps 选中态门控基准；
     // 运行选中与解析值共储 dp_，须另记比对基准——同 Slider.lastParsedValue_）
     std::string lastParsedValue_;

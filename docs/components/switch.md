@@ -14,9 +14,9 @@ State；轨道/滑块配色支持 `@token` 主题引用。
 ```json
 {
     "checked": "boolean | ref(state, key)",       // 选中状态 / 双向绑定 (点击即写回)
-    "checkedColor": "#rrggbb | @token",           // 选中轨道色 (默认 "#1976D2")
-    "uncheckedColor": "#rrggbb | @token",         // 未选中轨道色 (默认 "#E0E0E0")
-    "thumbColor": "#rrggbb | @token",             // 滑块颜色 (默认 "#FFFFFF")
+    "checkedColor": "#rrggbb | @token",           // 选中轨道色 (默认透明 → primary 回填)
+    "uncheckedColor": "#rrggbb | @token",         // 未选中轨道色 (默认透明 → surfaceVariant 回填)
+    "thumbColor": "#rrggbb | @token",             // 滑块颜色 (默认透明 → onSurface 回填)
     "trackHeight": "number",                      // 轨道高度 px (默认 24, 自然宽 48)
     "thumbSize": "number",                        // 滑块直径 px (默认 20)
     "onChange": "(e) => {}"                       // 状态变更回调 e={checked: bool}

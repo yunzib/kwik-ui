@@ -37,7 +37,8 @@ import std;
 export class TextArea : public View, public Selectable {
 public:
     TextArea() = default;
-    explicit TextArea(ViewProps vp, TextAreaProps tp) : View(std::move(vp)), props_(std::move(tp)) {
+    explicit TextArea(ViewProps vp, TextAreaProps tp) : View(std::move(vp)), props_(std::move(tp)),
+                                                       lastParsedProps_(props_) {
         text_ = props_.value;
     }
     ~TextArea() override;    // 析构清理光标闪烁定时器（实现见 textarea.cpp）
@@ -109,6 +110,8 @@ public:
     bool setPropertyTyped(const char* name, const TypedProp& value) override;
 
     void applyTextAreaProps(const TextAreaProps &p);
+    /** @brief 主题 token 解析 + 颜色透明哨兵语义回填 */
+    void resolveThemeDefaults() override;
 
     // ── Selectable 接口（选区状态自持于 selectionStart_/cursorBytePos_；
     //    经服务只做全局互斥登记——他处开选区时 onSelectionEvicted 折叠）──
@@ -129,6 +132,7 @@ protected:
 
 private:
     TextAreaProps props_;
+    TextAreaProps lastParsedProps_;    // 上轮 reconcile 解析原件（零动作基准）
     // ── 编辑状态 ────────────────────────────────────
     std::string text_;    // 含 \n 的完整文本
     bool focused_ = false;

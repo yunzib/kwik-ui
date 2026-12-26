@@ -275,7 +275,7 @@ export struct TextContent {
     std::string fontFamily;
     FontWeight fontWeight = FontWeight::Normal;
     FontStyle fontStyle = FontStyle::Normal;
-    Color textColor{0, 0, 0, 255};
+    Color textColor{0, 0, 0, 0};               // 透明哨兵：主题 onSurface 回填
     TextAlign textAlign = TextAlign::Left;
     bool wordWrap = false;                  ///< 自动换行（false=单行横向溢出）
     int maxLines = 0;                       ///< 最大行数（0=不限）
@@ -296,10 +296,10 @@ export struct TextContent {
  * 旧键值经 Button::interactionStyleFor 并入通用样式解析。
  */
 export struct ButtonStateProps {
-    Color hoverBackground{0, 0, 0, 0};
-    Color pressedBackground{0, 0, 0, 0};
+    Color hoverBackground{0, 0, 0, 0};    // 透明哨兵 = 无显式覆盖（可 @token/字面；未给出时由 background 派生）
+    Color pressedBackground{0, 0, 0, 0};  // 同上
     float pressedScale = 0.95f;
-    Color hoverBorderColor{0, 0, 0, 0};
+    Color hoverBorderColor{0, 0, 0, 0};    // 透明哨兵 = 无显式边框色（可 @token/字面）
     Color pressedBorderColor{0, 0, 0, 0};
     std::optional<Shadow> hoverShadow;
     std::optional<Shadow> pressedShadow;
@@ -392,7 +392,7 @@ export struct ContainerProps {
     ScrollDirection scrollDir = ScrollDirection::Vertical;
 
     // ── 列表专属 ──
-    Color dividerColor{0, 0, 0, 0};    // 分割线颜色（空=不绘制）
+    Color dividerColor{0, 0, 0, 0};    // 分割线颜色（透明哨兵 → 主题 divider；仅 dividerHeight>0 绘制）
     float dividerHeight = 0;           // 分割线高度
 };
 
@@ -480,10 +480,10 @@ export struct InputProps {
     std::string value;                              // 当前文本内容
     std::string placeholder;                        // 占位符文本 (value 为空时显示)
     float fontSize = 16.0f;                         // 文本字号
-    Color textColor{0, 0, 0, 255};                  // 文本颜色
-    Color placeholderColor{153, 153, 153, 255};     // 占位符颜色
-    Color cursorColor{66, 133, 244, 255};           // 光标颜色
-    Color focusedBorderColor{66, 133, 244, 255};    // 聚焦时边框色
+    Color textColor{0, 0, 0, 0};                    // 文本颜色（透明哨兵 = 主题 onSurface）
+    Color placeholderColor{0, 0, 0, 0};             // 占位符颜色（透明哨兵 = onSurfaceVariant）
+    Color cursorColor{0, 0, 0, 0};                  // 光标颜色（透明哨兵 = primary）
+    Color focusedBorderColor{0, 0, 0, 0};           // 聚焦时边框色（透明哨兵 = primary）
     int maxLength = 0;                              // 最大字符数 (0 = 不限)
     bool readOnly = false;                          // 只读模式
     bool isPassword = false;                        // 密码模式 — 显示 ● 替代原文
@@ -500,9 +500,9 @@ export struct RadioButtonProps {
     bool checked = false;                        // 选中状态
     std::string group;                           // 互斥组名 (同组仅一个可选)
     std::string value;                           // 选中时对应的值 (配合 RadioGroup 使用)
-    Color checkedColor{25, 118, 210, 255};       // 选中时外圈颜色 (Material Blue 700)
-    Color uncheckedColor{158, 158, 158, 255};    // 未选中时外圈颜色 (Material Grey 500)
-    Color dotColor{25, 118, 210, 255};           // 选中时内圆点颜色
+    Color checkedColor{0, 0, 0, 0};              // 选中时外圈颜色（透明哨兵 = primary）
+    Color uncheckedColor{0, 0, 0, 0};            // 未选中时外圈颜色（透明哨兵 = outline）
+    Color dotColor{0, 0, 0, 0};                  // 选中时内圆点颜色（透明哨兵 = primary）
     float radioSize = 20.0f;                     // 外圈直径 (像素)
     float dotSize = 12.0f;                       // 内圆点直径 (像素)
     float ringWidth = 2.0f;                      // 外圈线宽 (像素)
@@ -522,10 +522,10 @@ export struct RadioGroupProps {
 // ════════════════════════════════════════════════════════
 export struct CheckboxProps {
     bool checked = false;                         // 选中状态
-    Color checkedColor{25, 118, 210, 255};        // 选中时边框颜色 (Material Blue 700)
-    Color uncheckedColor{158, 158, 158, 255};     // 未选中时边框颜色 (Material Grey 500)
-    Color checkedFillColor{25, 118, 210, 255};    // 选中时填充色
-    Color checkMarkColor{255, 255, 255, 255};     // ✓ 号颜色
+    Color checkedColor{0, 0, 0, 0};               // 选中时边框颜色（透明哨兵 = primary）
+    Color uncheckedColor{0, 0, 0, 0};             // 未选中时边框颜色（透明哨兵 = outline）
+    Color checkedFillColor{0, 0, 0, 0};           // 选中时填充色（透明哨兵 = primary）
+    Color checkMarkColor{0, 0, 0, 0};             // ✓ 号颜色（透明哨兵 = onPrimary）
     float boxSize = 20.0f;                        // 方框边长 (像素)
     float borderRadius = 4.0f;                    // 方框圆角半径
     float ringWidth = 2.0f;                       // 边框线宽 (像素)
@@ -540,10 +540,10 @@ export struct TextAreaProps {
     std::string placeholder;                        // 占位符文本 (value 为空时显示)
     float fontSize = 16.0f;                         // 字号
     int rows = 4;                                   // 可见行数
-    Color textColor{0, 0, 0, 255};                  // 文字颜色
-    Color placeholderColor{153, 153, 153, 255};     // 占位符颜色
-    Color cursorColor{66, 133, 244, 255};           // 光标颜色
-    Color focusedBorderColor{66, 133, 244, 255};    // 聚焦时边框色
+    Color textColor{0, 0, 0, 0};                    // 文字颜色（透明哨兵 = onSurface）
+    Color placeholderColor{0, 0, 0, 0};             // 占位符颜色（透明哨兵 = onSurfaceVariant）
+    Color cursorColor{0, 0, 0, 0};                  // 光标颜色（透明哨兵 = primary）
+    Color focusedBorderColor{0, 0, 0, 0};           // 聚焦时边框色（透明哨兵 = primary）
     int maxLength = 0;                              // 最大字符数 (0 = 不限)
     bool readOnly = false;                          // 只读模式
 };
@@ -579,13 +579,13 @@ export struct SliderProps {
     float min = 0;                           // 最小值
     float max = 100;                         // 最大值
     float step = 1;                          // 步长 (<=0 为连续)
-    Color color{25, 118, 210, 255};          // 滑块 + 激活轨道色 (Material Blue 700)
-    Color trackColor{224, 224, 224, 255};    // 未激活轨道色 (Grey 300)
+    Color color{0, 0, 0, 0};                 // 滑块 + 激活轨道色（透明哨兵 = primary）
+    Color trackColor{0, 0, 0, 0};            // 未激活轨道色（透明哨兵 = surfaceVariant）
     float thumbSize = 20.0f;                 // 滑块圆形直径 (像素)
     float trackHeight = 6.0f;                // 轨道高度/宽度 (像素, 竖直时作宽度)
     bool vertical = false;                   // true=竖直方向, false=水平方向
-    Color thumbColor{255, 255, 255, 255};    // 滑块填充色 (白色)
-    Color thumbBorderColor{0, 0, 0, 0};      // 滑块描边色 (a==0 时跟随 color)
+    Color thumbColor{0, 0, 0, 0};            // 滑块填充色（透明哨兵 = onSurface）
+    Color thumbBorderColor{0, 0, 0, 0};      // 滑块描边色（透明哨兵 = primary）
     bool showThumb = true;                   // 是否显示滑块 (false=仅轨道激活段)
 };
 
@@ -602,8 +602,8 @@ export struct ProgressBarProps {
     float value = 0;                         // 当前值
     float min = 0;                           // 最小值
     float max = 100;                         // 最大值
-    Color color{25, 118, 210, 255};          // 填充段颜色 (Material Blue 700)
-    Color trackColor{224, 224, 224, 255};    // 轨道背景色 (Grey 300)
+    Color color{0, 0, 0, 0};                 // 填充段颜色（透明哨兵 = primary）
+    Color trackColor{0, 0, 0, 0};            // 轨道背景色（透明哨兵 = surfaceVariant）
     float trackHeight = 6.0f;                // 轨道高度 (像素)
 };
 
@@ -618,9 +618,9 @@ export struct ProgressBarProps {
  */
 export struct SwitchProps {
     bool checked = false;                        // 选中状态
-    Color checkedColor{25, 118, 210, 255};       // 选中时轨道色 (Material Blue 700)
-    Color uncheckedColor{224, 224, 224, 255};    // 未选中时轨道色 (Grey 300)
-    Color thumbColor{255, 255, 255, 255};        // 滑块颜色 (白色)
+    Color checkedColor{0, 0, 0, 0};              // 选中时轨道色（透明哨兵 = primary）
+    Color uncheckedColor{0, 0, 0, 0};            // 未选中时轨道色（透明哨兵 = surfaceVariant）
+    Color thumbColor{0, 0, 0, 0};                // 滑块颜色（透明哨兵 = onSurface）
     float trackHeight = 24.0f;                   // 轨道高度 (像素)
     float thumbSize = 20.0f;                     // 滑块直径 (像素)
 };
@@ -653,8 +653,8 @@ export struct LineProps {
  * 12 个点发光模拟弧段（因 Graphics API 无 drawArc）。
  */
 export struct SpinnerProps {
-    Color color{25, 118, 210, 255};          // 弧段颜色 (Material Blue 700)
-    Color trackColor{224, 224, 224, 255};    // 背景环色 (Grey 300, 30% opacity)
+    Color color{0, 0, 0, 0};                 // 弧段颜色（透明哨兵 = primary）
+    Color trackColor{0, 0, 0, 0};            // 背景环色（透明哨兵 = surfaceVariant）
     float size = 32.0f;                      // 整体直径 (像素)
     float strokeWidth = 6.0f;                // 环粗细 / 点直径 (像素)
     float arcLength = 200.0f;                // 弧段角度 (0-360, 默认 200°)
@@ -723,7 +723,7 @@ export struct TextStyle {
     float fontSize = 16.0f;                        ///< 字号（像素）
     FontWeight fontWeight = FontWeight::Normal;    ///< 字重（Thin…Black 9 档，真实选面渲染）
     FontStyle fontStyle = FontStyle::Normal;       ///< 字形（Normal / Italic / Oblique；有斜体字面选面，否则伪斜体）
-    Color textColor{0, 0, 0, 255};                 ///< 文字颜色
+    Color textColor{0, 0, 0, 0};                   ///< 文字颜色（透明哨兵 = 主题 onSurface）
     bool underline = false;                        ///< 下划线
     bool strikethrough = false;                    ///< 删除线
 };
@@ -749,17 +749,17 @@ export struct TextViewProps {
     std::string value;                              // （plainText 绑定目标）
     std::string placeholder;                        ///< 占位符（content 为空时显示）
     float placeholderFontSize = 16.0f;              ///< 占位符字号
-    Color placeholderColor{153, 153, 153, 255};     ///< 占位符颜色
-    Color cursorColor{66, 133, 244, 255};           ///< 光标颜色（Material Blue 500）
-    Color selectionColor{173, 216, 230, 120};       ///< 选区高亮（浅蓝半透明）
+    Color placeholderColor{0, 0, 0, 0};             ///< 占位符颜色（透明哨兵 = onSurfaceVariant）
+    Color cursorColor{0, 0, 0, 0};                  ///< 光标颜色（透明哨兵 = primary）
+    Color selectionColor{0, 0, 0, 0};               ///< 选区高亮（透明哨兵 = primary 半透明）
     float selectionPadY = 0.0f;                     ///< 选区高亮上下扩展像素（0=贴字形墨迹带；扩展钳制在行带内不越行，调大趋近整行带）
-    Color focusedBorderColor{66, 133, 244, 255};    ///< 聚焦边框色
+    Color focusedBorderColor{0, 0, 0, 0};           ///< 聚焦边框色（透明哨兵 = primary）
     int maxLength = 0;                              ///< 最大字符数（0 = 不限）
     bool readOnly = false;                          ///< 只读
     float lineHeight = 1.0f;                        ///< 行高倍率（×行内最大字号；1.0 = 默认 1.4 倍自动行高）
     int textAlign = 0;                              ///< 段落对齐：0=左 1=居中 2=右
-    Color linkColor{25, 118, 210, 255};             ///< 链接 run 文字色（强制下划线；Material Blue）
-    Color highlightColor{255, 193, 7, 90};          ///< 查找高亮（第三态：琥珀半透明，垫底于选区与文字）
+    Color linkColor{0, 0, 0, 0};                    ///< 链接 run 文字色（透明哨兵 = primary；强制下划线）
+    Color highlightColor{0, 0, 0, 0};               ///< 查找高亮（透明哨兵 = 琥珀半透明，垫底于选区与文字）
 };
 
 // ════════════════════════════════════════════════════════
@@ -784,11 +784,11 @@ export struct TabsProps {
     float fontSize = 14.0f;                     ///< 标签字号
     float indicatorHeight = 2.0f;               ///< 底部指示线高度 (px)
     float tabSpacing = 0.0f;                    ///< 标签间距 (0 = 等宽平分)
-    Color tabColor{102, 102, 102, 255};         ///< 未选中文字色 (#666)
-    Color activeColor{25, 118, 210, 255};       ///< 选中文字色 / 指示线色 (#1976D2)
-    Color tabBackground{0, 0, 0, 0};            ///< 每个 Tab 的背景色 (默认透明)
-    Color activeTabBackground{0, 0, 0, 0};      ///< 选中 tab 的背景色 (默认透明)
-    Color indicatorColor{25, 118, 210, 255};    ///< 指示线颜色 (默认同 activeColor)
+    Color tabColor{0, 0, 0, 0};                 ///< 未选中文字色（透明哨兵 = onSurfaceVariant）
+    Color activeColor{0, 0, 0, 0};              ///< 选中文字色 / 指示线色（透明哨兵 = primary）
+    Color tabBackground{0, 0, 0, 0};            ///< 每个 Tab 的背景色（默认透明，可 @token/字面覆盖）
+    Color activeTabBackground{0, 0, 0, 0};      ///< 选中 tab 的背景色（默认透明，可 @token/字面覆盖）
+    Color indicatorColor{0, 0, 0, 0};           ///< 指示线颜色（透明哨兵 = primary）
 };
 
 // ════════════════════════════════════════════════════════
@@ -854,7 +854,7 @@ export struct LayerProps {
     bool active = false;    // 激活→注册为图层
     // ── 遮罩 ──
     bool modal = false;               // true=遮罩+阻断; false=穿透
-    Color maskColor{0, 0, 0, 102};    // 遮罩色 rgba(0,0,0,0.4)
+    Color maskColor{0, 0, 0, 0};      // 遮罩色（透明哨兵 = 黑 40%）
     bool maskClosable = true;         // 点遮罩关闭（modal=true 时生效）
     bool transparent = false;         // true=无遮罩无容器（纯浮层 tooltip/toast）
     // ── 定位 ──
@@ -866,7 +866,7 @@ export struct LayerProps {
     // ── 内容容器（容器模式用）──
     float width = 0;                         // 0=自适应（容器模式）
     float height = 0;                        // 0=自适应
-    Color background{255, 255, 255, 255};    // 容器背景
+    Color background{0, 0, 0, 0};           // 容器背景（透明哨兵 = surface）
     float borderRadius = 8;                  // 圆角 px
     EdgeInsets padding{24, 24, 24, 24};      // 容器内边距（替代 Dialog 固定 kPad=24）
 };
@@ -883,7 +883,7 @@ export struct ScrollViewProps {
     ScrollDirection direction = ScrollDirection::Vertical;    // 滚动方向（Vertical/Horizontal/Both）
     bool showScrollbar = true;                                // 是否显示滚动条
     float scrollbarThickness = 8.0f;                          // 滚动条粗细 (px)
-    Color scrollbarColor{180, 180, 180, 190};                 // 滑块颜色 (半透明灰)
+    Color scrollbarColor{0, 0, 0, 0};                         // 滑块颜色（透明哨兵 = onSurfaceVariant 半透明）
     Color scrollbarTrackColor{0, 0, 0, 0};                    // 轨道颜色（透明=不画轨道）
     float scrollStep = 30.0f;                                 // 滚轮每格滚动像素（对齐 ListLayout kFactor=30 手感）
     float reachEndThreshold = 32.0f;                          // onReachEnd 触发阈值 (px，距末尾)
@@ -948,7 +948,7 @@ export struct LazyListProps {
     float estimatedItemSize = 40.0f;    // 可变模式未实测行的估计长度（首帧/未建行用）
     int overscan = 2;                   // 视口外预构建行数（缓解快速滚动闪烁）
     float dividerHeight = 0;            // 行分割线厚度（0=不画）
-    Color dividerColor{0, 0, 0, 0};     // 分割线颜色（透明=不画）
+    Color dividerColor{0, 0, 0, 0};     // 分割线颜色（透明哨兵 → 主题 divider；仅 dividerHeight>0 绘制）
 };
 
 /**
@@ -982,10 +982,10 @@ export struct KeyboardProps {
     bool visible = false;                                    // 显隐（JS 手动 toggle，v1 无 autoShow）
     KeyboardLayout layout = KeyboardLayout::Text;            // 键面布局
     float keyHeight = 48.0f;                                 // 单键高度 px
-    Color background{255, 255, 255, 255};                    // 面板背景
-    Color keyBackground{245, 245, 245, 255};                 // 常规键背景
-    Color keyActiveBackground{225, 225, 225, 255};          // shift/功能键高亮背景
-    Color keyTextColor{31, 41, 55, 255};                     // 键面文字色
+    Color background{0, 0, 0, 0};                           // 面板背景（透明哨兵 = surface）
+    Color keyBackground{0, 0, 0, 0};                        // 常规键背景（透明哨兵 = surfaceVariant）
+    Color keyActiveBackground{0, 0, 0, 0};                  // shift/功能键高亮背景（透明哨兵 = outline）
+    Color keyTextColor{0, 0, 0, 0};                         // 键面文字色（透明哨兵 = onSurface）
     float keyFontSize = 18.0f;                                // 键面文字字号
     float keyGap = 6.0f;                                      // 键间距 px
     float keyRadius = 6.0f;                                   // 键圆角 px
@@ -1028,22 +1028,22 @@ export struct DateTimePickerProps {
     int   wheelVisibleRows = 5;                     // 滚轮可见行数（奇数，中心行为选中）
 
     // ── 触发区配色 ──
-    Color textColor{0, 0, 0, 255};
-    Color placeholderColor{153, 153, 153, 255};
-    Color arrowColor{153, 153, 153, 255};
+    Color textColor{0, 0, 0, 0};                      // 文字（透明哨兵 = onSurface）
+    Color placeholderColor{0, 0, 0, 0};              // 占位符（透明哨兵 = onSurfaceVariant）
+    Color arrowColor{0, 0, 0, 0};                    // ▼ 箭头（透明哨兵 = onSurfaceVariant）
 
     // ── 浮层面板配色 ──
-    Color panelBackground{255, 255, 255, 255};
-    Color headerColor{0, 0, 0, 255};                // "8月 2026" 标题
-    Color weekdayColor{120, 120, 120, 255};         // 一二三四五六日
-    Color todayColor{25, 118, 210, 255};             // 今日数字描边
-    Color selectedBackground{25, 118, 210, 255};
-    Color selectedTextColor{255, 255, 255, 255};
-    Color hoverBackground{227, 242, 253, 255};
-    Color outOfMonthColor{200, 200, 200, 255};       // 前导/尾随的非当月日期
-    Color navArrowColor{120, 120, 120, 255};         // ‹ › 翻页箭头
-    Color wheelDimColor{180, 180, 180, 255};         // 滚轮上下非中心行
-    Color separatorColor{220, 220, 220, 255};        // 时:分分隔 / 日历与滚轮分隔线
+    Color panelBackground{0, 0, 0, 0};               // 面板背景（透明哨兵 = surface）
+    Color headerColor{0, 0, 0, 0};                   // "8月 2026" 标题（透明哨兵 = onSurface）
+    Color weekdayColor{0, 0, 0, 0};                  // 一二三四五六日（透明哨兵 = onSurfaceVariant）
+    Color todayColor{0, 0, 0, 0};                    // 今日数字描边（透明哨兵 = primary）
+    Color selectedBackground{0, 0, 0, 0};            // 选中背景（透明哨兵 = primary）
+    Color selectedTextColor{0, 0, 0, 0};             // 选中文字（透明哨兵 = onPrimary）
+    Color hoverBackground{0, 0, 0, 0};               // 悬停背景（透明哨兵 = surfaceVariant）
+    Color outOfMonthColor{0, 0, 0, 0};               // 非当月日期（透明哨兵 = disabledText）
+    Color navArrowColor{0, 0, 0, 0};                 // ‹ › 翻页箭头（透明哨兵 = onSurfaceVariant）
+    Color wheelDimColor{0, 0, 0, 0};                 // 滚轮非中心行（透明哨兵 = disabledText）
+    Color separatorColor{0, 0, 0, 0};                // 时:分分隔 / 日历与滚轮分隔线（透明哨兵 = divider）
 };
 
 // ════════════════════════════════════════════════════════════
@@ -1085,13 +1085,13 @@ export struct SpinBoxProps {
     std::optional<float> max;                        // 最大值 (未设置不限制)
     std::optional<float> step;                       // 步进 (未设置或 <=0 时箭头按 1)
     float arrowsWidth = 24.0f;                       // 右侧箭头区宽度 (像素)
-    Color arrowColor{153, 153, 153, 255};            // 箭头颜色
-    Color arrowHoverColor{51, 51, 51, 255};          // 箭头 hover 颜色
+    Color arrowColor{0, 0, 0, 0};                    // 箭头颜色（透明哨兵 = onSurfaceVariant）
+    Color arrowHoverColor{0, 0, 0, 0};               // 箭头 hover 颜色（透明哨兵 = onSurface）
     std::string placeholder;                         // 占位符
     float fontSize = 16.0f;                          // 字段字号
-    Color textColor{0, 0, 0, 255};                   // 字段文字颜色
-    Color placeholderColor{153, 153, 153, 255};      // 占位符颜色
-    Color cursorColor{66, 133, 244, 255};            // 光标颜色
-    Color focusedBorderColor{66, 133, 244, 255};     // 聚焦时边框色
+    Color textColor{0, 0, 0, 0};                     // 字段文字颜色（透明哨兵 = onSurface）
+    Color placeholderColor{0, 0, 0, 0};              // 占位符颜色（透明哨兵 = onSurfaceVariant）
+    Color cursorColor{0, 0, 0, 0};                   // 光标颜色（透明哨兵 = primary）
+    Color focusedBorderColor{0, 0, 0, 0};            // 聚焦时边框色（透明哨兵 = primary）
     bool readOnly = false;                           // 只读 (禁编辑 + 禁箭头)
 };

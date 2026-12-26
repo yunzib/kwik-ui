@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 STRUCT_IMPL = {
     "ViewProps": "packages/bridge/src/element_parser.cpp",
     "ButtonStateProps": "packages/element/src/button.cpp",
-    "ContainerProps": "packages/layout/src/flex_layout.cpp",
+    "ContainerProps": "packages/element/src/layout/list_layout.cpp",
     "InputProps": "packages/element/src/input.cpp",
     "RadioButtonProps": "packages/element/src/radiobutton.cpp",
     "CheckboxProps": "packages/element/src/checkbox.cpp",
@@ -58,9 +58,13 @@ STRUCT_IMPL = {
 
 # 已完整接入主题的组件：其全部 Color 字段均须在 resolveThemeDefaults 覆盖
 THEME_COVERED = {
+    "ViewProps",
+    "ButtonStateProps",
+    "ContainerProps",
     "InputProps",
     "RadioButtonProps",
     "CheckboxProps",
+    "TextAreaProps",
     "DropdownProps",
     "SliderProps",
     "ProgressBarProps",
@@ -68,25 +72,25 @@ THEME_COVERED = {
     "LineProps",
     "SpinnerProps",
     "TableProps",
-    "TreeMenuProps",
-    "ProgressRingProps",
-}
-
-# 存量组件尚未逐字段接主题（D02 后续可逐步迁入；新组件不得加入本表逃避门禁）
-PENDING_THEME = {
-    "ButtonStateProps",
-    "ContainerProps",
-    "TextAreaProps",
     "TextViewProps",
     "TabsProps",
     "LayerProps",
     "ScrollViewProps",
+    "TreeMenuProps",
     "LazyListProps",
     "KeyboardProps",
     "DateTimePickerProps",
+    "ProgressRingProps",
     "SpinBoxProps",
-    "ViewProps",    # 通用 background/borderColor 由 bridge 的 resolveViewPropTokens 统一处理
 }
+
+# 通用 ViewProps 的 background/borderColor 由 bridge 的 resolveViewPropTokens 统一解析
+STRUCT_RESOLVER_FN = {
+    "ViewProps": "resolveViewPropTokens",
+}
+
+# 存量组件尚未逐字段接主题（147 已完成全部迁入；新组件不得加入本表逃避门禁）
+PENDING_THEME = set()
 
 
 def fail(msg: str) -> None:
@@ -153,13 +157,13 @@ def parse_color_structs() -> dict[str, list[str]]:
     return result
 
 
-def resolve_body(rel_path: str) -> str | None:
-    """取实现文件中 `::resolveThemeDefaults()` 函数体（去注释）。"""
+def resolve_body(rel_path: str, fn_name: str = "resolveThemeDefaults") -> str | None:
+    """取实现文件中解析入口函数体（去注释）。"""
     path = ROOT / rel_path
     if not path.is_file():
         return None
     text = strip_comments(path.read_text(encoding="utf-8"))
-    m = re.search(r"::resolveThemeDefaults\s*\([^)]*\)\s*\{", text)
+    m = re.search(re.escape(fn_name) + r"\s*\([^)]*\)\s*\{", text)
     if not m:
         return None
     i = m.end()
@@ -188,7 +192,7 @@ def main() -> int:
             if not rel:
                 errors.append(f"{name}: 未在 STRUCT_IMPL 登记组件实现文件")
                 continue
-            body = resolve_body(rel)
+            body = resolve_body(rel, STRUCT_RESOLVER_FN.get(name, "resolveThemeDefaults"))
             if body is None:
                 errors.append(f"{name}: {rel} 缺少 resolveThemeDefaults() 实现")
                 continue
@@ -197,7 +201,7 @@ def main() -> int:
                 errors.append(f"{name}: resolveThemeDefaults 未覆盖颜色字段 {', '.join(missing)}")
             if "resolveToken" not in body:
                 errors.append(f"{name}: resolveThemeDefaults 未解析 @token（缺少 resolveToken）")
-            if "isTransparent" not in body:
+            if name != "ViewProps" and "isTransparent" not in body:
                 errors.append(f"{name}: resolveThemeDefaults 缺少透明哨兵默认回填（缺少 isTransparent）")
             covered_checked += 1
             covered_fields += len(fields)

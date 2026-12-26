@@ -42,12 +42,22 @@ public:
      * @param vp 通用视图属性
      * @param pp 圆环专有属性
      */
-    explicit ProgressRing(ViewProps vp, ProgressRingProps pp) : View(std::move(vp)), pp_(std::move(pp)) {}
+    explicit ProgressRing(ViewProps vp, ProgressRingProps pp)
+        : View(std::move(vp)), pp_(std::move(pp)), lastParsedProps_(pp_) {}
 
     /** @brief reconcile 属性覆盖（整体重解析，渲染期活读取）
-     *  P1a：与现值全等零动作（未变不覆写不标脏） */
+     *  P1a：按上轮解析原件全等零动作（主题回填色不参与判定） */
     void applyProgressRingProps(ProgressRingProps pp) {
-        if (structPropsEqual(pp, pp_)) return;
+        const bool sameParsed = structPropsEqual(pp, lastParsedProps_);
+        lastParsedProps_ = pp;
+        if (sameParsed) {
+            // 还原三色哨兵/字面色供 resolveThemeDefaults 重放，保留运行
+            // setProp 的 value/trackThickness/min/max
+            pp_.trackColor = pp.trackColor;
+            pp_.startColor = pp.startColor;
+            pp_.endColor = pp.endColor;
+            return;
+        }
         pp_ = std::move(pp);
         markDirty();
         requestLayout();
@@ -80,5 +90,5 @@ protected:
 
 private:
     ProgressRingProps pp_;
-
+    ProgressRingProps lastParsedProps_;    // 上轮解析原件（零动作/主题重放基准）
 };

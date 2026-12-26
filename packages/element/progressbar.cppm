@@ -42,7 +42,7 @@ public:
      * @param pp 进度条专有属性
      */
     explicit ProgressBar(ViewProps vp, ProgressBarProps pp)
-        : View(std::move(vp)), pp_(std::move(pp)), lastParsedValue_(pp_.value) {}
+        : View(std::move(vp)), pp_(std::move(pp)), lastParsedValue_(pp_.value), lastParsedProps_(pp_) {}
 
     /**
      * @brief reconcile 属性覆盖（value 受控回写门，其余字段整体重解析）
@@ -87,4 +87,5 @@ private:
     // 上一轮 reconcile 解析的声明式 value 字面量，显式构造时取构造值初始化。
     // rebuild 未声明新 value（无关 State 写/首帧字面量重放）→ 保留命令式运行值
     float lastParsedValue_ = 0;
+    ProgressBarProps lastParsedProps_;    // 上轮解析原件（零动作/主题重放基准）
 };

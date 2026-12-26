@@ -28,22 +28,22 @@ docsite: datetimepicker（五节：三形态与 pending 模型 / 日历导航 / 
     "wheelVisibleRows": "number",                   // 滚轮可见行数, 奇数 (默认 5)
 
     // ── 触发区配色 ──
-    "textColor": "#rrggbb",                         // 文字 (默认 onSurface)
-    "placeholderColor": "#rrggbb",                  // 占位符 (默认 onSurfaceVariant)
-    "arrowColor": "#rrggbb",                        // ▼ 箭头 (默认 onSurfaceVariant)
+    "textColor": "#rrggbb | @token",                // 文字 (默认透明 → onSurface 回填)
+    "placeholderColor": "#rrggbb | @token",         // 占位符 (默认透明 → onSurfaceVariant 回填)
+    "arrowColor": "#rrggbb | @token",               // ▼ 箭头 (默认透明 → onSurfaceVariant 回填)
 
     // ── 浮层面板配色 ──
-    "panelBackground": "#rrggbb",                   // 面板背景 (默认 surface)
-    "headerColor": "#rrggbb",                       // "8月 2026" 标题 (默认 #000000)
-    "weekdayColor": "#rrggbb",                      // 一二三四五六日 (默认 #787878)
-    "todayColor": "#rrggbb",                        // 今日小圆点 + 时间选中行 (默认 #1976D2)
-    "selectedBackground": "#rrggbb",                // 选中格背景 + 确认按钮 (默认 primary)
-    "selectedTextColor": "#rrggbb",                 // 选中格文字 (默认 #FFFFFF)
-    "hoverBackground": "#rrggbb",                  // 悬停格背景 (默认 surfaceVariant)
-    "outOfMonthColor": "#rrggbb",                  // 非当月日期 (默认 #C8C8C8)
-    "navArrowColor": "#rrggbb",                     // ‹ › 翻页箭头 (默认 #787878)
-    "wheelDimColor": "#rrggbb",                     // 滚轮非中心行 (默认 #B4B4B4)
-    "separatorColor": "#rrggbb",                   // 时间滚轮上下横线 (默认 #DCDCDC)
+    "panelBackground": "#rrggbb | @token",          // 面板背景 (默认透明 → surface 回填)
+    "headerColor": "#rrggbb | @token",              // "8月 2026" 标题 (默认透明 → onSurface 回填)
+    "weekdayColor": "#rrggbb | @token",             // 一二三四五六日 (默认透明 → onSurfaceVariant 回填)
+    "todayColor": "#rrggbb | @token",               // 今日小圆点 + 时间选中行 (默认透明 → primary 回填)
+    "selectedBackground": "#rrggbb | @token",       // 选中格背景 + 确认按钮 (默认透明 → primary 回填)
+    "selectedTextColor": "#rrggbb | @token",        // 选中格文字 (默认透明 → onPrimary 回填)
+    "hoverBackground": "#rrggbb | @token",          // 悬停格背景 (默认透明 → surfaceVariant 回填)
+    "outOfMonthColor": "#rrggbb | @token",          // 非当月日期 (默认透明 → disabledText 回填)
+    "navArrowColor": "#rrggbb | @token",            // ‹ › 翻页箭头 (默认透明 → onSurfaceVariant 回填)
+    "wheelDimColor": "#rrggbb | @token",            // 滚轮非中心行 (默认透明 → disabledText 回填)
+    "separatorColor": "#rrggbb | @token",           // 时间滚轮上下横线 (默认透明 → divider 回填)
 
     "onChange": "(e) => {}"                         // 提交回调 e={ value: string }
 }
@@ -90,9 +90,10 @@ docsite: datetimepicker（五节：三形态与 pending 模型 / 日历导航 / 
 - **value 门控**（reconcile）：解析值与上轮相同时保留已提交选中与视图月份
   ——未声明 value 的选择器确认后不会被 onChange 写 State 触发的 rebuild 清回未选
 - onChange 事件形状 `{ value: string }`（独立 case，不带 index）
-- **主题 token**：配色属性可用 `@primary` / `@surface` / `@surfaceVariant` /
-  `@onSurface` / `@onSurfaceVariant` / `@outline` 引用（需 ThemeProvider 祖先，
-  默认值即 token 化，见 [主题系统](../6.%20主题系统.md)）
+- **主题 token**：全部 14 个配色属性均支持 `@token`（`@primary` / `@surface` /
+  `@surfaceVariant` / `@onSurface` / `@onSurfaceVariant` / `@outline` / `@onPrimary` /
+  `@disabledText` / `@divider` 等），默认值全部为透明哨兵按语义 token 回填（需 ThemeProvider 祖先，
+  见 [主题系统](../6.%20主题系统.md)）
 
 ## 实现说明
 

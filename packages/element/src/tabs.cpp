@@ -9,6 +9,7 @@ import kwik.render.text.pipeline;
 import kwik.event;
 import kwik.core.keys;
 import kwik.core.types;
+import kwik.core.props_compare;    // structPropsEqual — reconcile 解析原件基准
 import kwik.core.constraints;
 import kwik.core.log;
 
@@ -476,10 +477,23 @@ void Tabs::setSelectedIndex(int index) {
 // 切到 2 → onChange 写 State → rebuild 立刻弹回 0，命令式通路形同虚设
 // （docsite pages/tabs.js 与 test/ui/tabs.js 演示均此症状）
 void Tabs::applyTabsProps(TabsProps tp) {
+    // P1a：按上轮解析原件比对——主题回填色不参与零动作判定
+    const bool sameParsed = structPropsEqual(tp, lastParsedProps_);
+    lastParsedProps_ = tp;
     const int count = static_cast<int>(tp.items.size());
     const int parsedIndex = clampIndex(count, tp.selectedIndex);
     bool indexFresh = (parsedIndex != lastParsedIndex_);
     lastParsedIndex_ = parsedIndex;
+    if (sameParsed) {
+        // 解析原件未变：还原主题四色/指示线槽位供 resolveThemeDefaults 重放，
+        // 保留运行 selectedIndex
+        tp_.tabColor = tp.tabColor;
+        tp_.activeColor = tp.activeColor;
+        tp_.tabBackground = tp.tabBackground;
+        tp_.activeTabBackground = tp.activeTabBackground;
+        tp_.indicatorColor = tp.indicatorColor;
+        return;
+    }
     int runtime = clampIndex(count, tp_.selectedIndex);    // 命令式运行值（夹紧到新标签数）
     bool indexTookOver = false;
     if (indexFresh && parsedIndex != runtime) {
@@ -552,4 +566,7 @@ void Tabs::resolveThemeDefaults() {
     if (!c("indicatorColor", tp_.indicatorColor))
         if (tp_.indicatorColor.isTransparent())
             tp_.indicatorColor = t.colors.primary;
+    // tab 背景默认透明（不绘制）；仅显式 @token/字面色覆盖，故无默认回填
+    c("tabBackground", tp_.tabBackground);
+    c("activeTabBackground", tp_.activeTabBackground);
 }

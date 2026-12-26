@@ -20,8 +20,8 @@ ScrollView = 不干预布局 + 裁剪视口 + 滚动 + 比例滚动条。
     "direction": "\"vertical\" | \"horizontal\" | \"both\"",  // 滚动方向 (默认 "vertical")
     "showScrollbar": "boolean",          // 是否显示滚动条 (默认 true)
     "scrollbarThickness": "number",      // 滚动条粗细 px (默认 8)
-    "scrollbarColor": "#rrggbb",         // 滑块颜色 (默认 半透明灰 #B4B4B4BE)
-    "scrollbarTrackColor": "#rrggbb",    // 轨道颜色 (默认 透明=不画轨道)
+    "scrollbarColor": "#rrggbb | @token", // 滑块颜色 (默认透明哨兵 → onSurfaceVariant 半透明 190 alpha)
+    "scrollbarTrackColor": "#rrggbb | @token", // 轨道颜色 (默认透明=不画轨道；可 @token/字面覆盖)
     "scrollStep": "number",              // 滚轮每格滚动像素 (默认 30)
     "reachEndThreshold": "number"        // onReachEnd 触发阈值 px (默认 32)
 }

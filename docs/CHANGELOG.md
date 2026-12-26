@@ -1,5 +1,17 @@
 # 更新日志
 
+# 0.6.45 — 2026-12-26
+
+### 新增（存量组件主题收口）
+- **全部含 Color 的 `*Props` 接入主题覆盖**：`ButtonStateProps` / `ContainerProps` / `DateTimePickerProps` / `KeyboardProps` / `LayerProps` / `LazyListProps` / `ScrollViewProps` / `SpinBoxProps` / `TabsProps` / `TextAreaProps` / `TextViewProps` / `ViewProps` 及既有组件（Input / Checkbox / RadioButton / Slider / ProgressBar / Switch / Spinner / TextContent / TextStyle 等）的默认颜色统一改为透明哨兵，由 `resolveThemeDefaults` 按语义 token 回填（亮/暗主题与运行时换肤自动跟随）；显式字面色保留，`@token` 全字段可用。`check_theme_coverage.py` 门禁清零存量待迁（24 组件 / 94 字段全覆盖）。
+- **无默认色阻塞的组件解析器**：新增 TextArea / Layer / ScrollView / LazyList / Keyboard 的 `resolveThemeDefaults`，补全 Tabs / DateTimePicker / TextView / SpinBox / Button / Text / Checkbox / RadioButton / ListLayout 的缺失色槽与 token 解析；`ScrollView` / `LazyList` / `ListLayout` / `Tabs` / `Dropdown` / `DateTimePicker` / `Layer` / `Keyboard` 等接入解析原件基线，同值 reconcile 不再被主题回填色误判为变化触发无谓标脏（LazyList 颜色变化只重绘不重建行窗）。
+- **硬编码配色主题化**：统一焦点环（View/Dropdown/DateTimePicker/TreeMenu）取主题 `primary`；Checkbox / RadioButton 未选中填充取 `surface`、TreeMenu 勾选标记取 `onPrimary`；Input/TextArea/Text 选区取 `primary` 30%、TextView 选区取 `primary` 半透明；Table/Dropdown 滚动条取 `onSurfaceVariant` 半透明；Dropdown/DateTimePicker 面板描边取 `outline`；SpinBox 箭头区分隔线取 `divider`。
+
+### 修复
+- **SpinBox 主题解析破坏内部 Input 无边框**：内部 Input 启用宿主托管外观（`setChromeSuppressed` + `setFieldColors`），主题解析后仍保持 0 描边/透明底/透明聚焦框，字段文字/占位/光标色同步 SpinBox 解析结果，不再出现双框或字段色与宿主不一致。
+- **组件默认色不再拦截暗色主题**：Input / TextArea / TextView / SpinBox 构造器与解析器移除白底灰边等硬编码兜底，改由主题 `surface` / `outline` / `onSurface` / `onSurfaceVariant` / `primary` 回填。
+- **行为锁**：js_tests 新增 `test_theme_stock_coverage`，覆盖 24 组件默认语义映射、全字段 `@primary`、字面色保留、A→B 运行时换肤、SpinBox 内部 Input 托管外观及同值 reconcile 零动作；golden 默认场景保持通过。
+
 # 0.6.44 — 2026-12-26
 
 ### 新增（动画控制面 JS 导出）

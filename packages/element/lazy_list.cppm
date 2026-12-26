@@ -22,6 +22,7 @@ export module kwik.element.lazy_list;
 import kwik.core.types;
 import kwik.core.constraints;
 import kwik.core.props;
+import kwik.core.props_compare;    // structPropsEqual — reconcile 解析原件基准
 import kwik.render.graphics;
 import kwik.element.view;
 import kwik.element.lazy_list_source;
@@ -97,6 +98,10 @@ public:
     void applyScrollProps(const ScrollViewProps &sp);
     /// 增量更新列表专有属性（行高/估计/overscan/分割线 → 全量重出窗）
     void applyLazyListProps(const LazyListProps &lp);
+    /** @brief 主题 token 解析 + 分割线/滚动条颜色哨兵回填 */
+    void resolveThemeDefaults() override;
+    const ScrollViewProps &lazyScrollProps() const { return sp_; }
+    const LazyListProps &lazyListProps() const { return lp_; }
 
     // ── EventTarget 接口 ──
     bool scrollable() const override { return true; }
@@ -126,6 +131,8 @@ protected:
 private:
     ScrollViewProps sp_;
     LazyListProps lp_;
+    ScrollViewProps lastParsedSp_;
+    LazyListProps lastParsedLp_;
     std::shared_ptr<const LazyListSource> source_;    // 数据源（JS 数组/Native/自定义，只读共享）
     std::unique_ptr<View> header_;              // 固定首节点（不在 children，滚动区外）
     std::unique_ptr<View> footer_;              // 固定尾节点

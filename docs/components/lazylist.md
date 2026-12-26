@@ -24,13 +24,13 @@ C++ View（ref/[State](../2.%20State.md)/事件全部可用）。
     "estimatedItemSize": "number",                 // 可变模式未实测行估计长度 px (默认 40)
     "overscan": "number",                          // 视口外预构建行数 (默认 2)
     "dividerHeight": "number",                     // 行分割线厚度 px (默认 0=不画)
-    "dividerColor": "#rrggbb",                     // 分割线颜色 (默认 透明)
+    "dividerColor": "#rrggbb | @token",            // 分割线颜色 (默认透明哨兵 → 主题 divider；仅 dividerHeight>0 绘制)
     "header": "View",                              // 固定首栏（垂直在顶部 / 水平在左侧，不随滚动）
     "footer": "View",                              // 固定尾栏（垂直在底部 / 水平在右侧，不随滚动）
     "showScrollbar": "boolean",                    // 是否显示比例滚动条 (默认 true)
     "scrollbarThickness": "number",                // 滚动条粗细 px (默认 8)
-    "scrollbarColor": "#rrggbb",                   // 滑块颜色 (默认 半透明灰)
-    "scrollbarTrackColor": "#rrggbb",              // 轨道颜色 (默认 透明=不画轨道)
+    "scrollbarColor": "#rrggbb | @token",          // 滑块颜色 (默认透明哨兵 → onSurfaceVariant 半透明)
+    "scrollbarTrackColor": "#rrggbb | @token",     // 轨道颜色 (默认透明=不画轨道；可 @token/字面覆盖)
     "reachEndThreshold": "number"                  // onReachEnd 触发阈值 px (默认 32)
 }
 ```

@@ -41,7 +41,8 @@ public:
      * @param vp 通用 View 属性
      * @param sp 滚动视口专有属性
      */
-    explicit ScrollView(ViewProps vp, ScrollViewProps sp = {}) : View(std::move(vp)), sp_(std::move(sp)) {
+    explicit ScrollView(ViewProps vp, ScrollViewProps sp = {}) : View(std::move(vp)), sp_(std::move(sp)),
+                                                               lastParsedSp_(sp_) {
         if (props.background.r == 0 && props.background.g == 0 && props.background.b == 0) {
             props.background = Color::transparent();    // 默认透明背景（镜像 ListLayout）
         }
@@ -59,12 +60,21 @@ public:
     /// P1a：与现值逐字段相等则零动作（滚动容器数量多且属性低频变，此前
     /// 无条件 markAllDirty+markAllMeasureDirty 把精准标脏打回全量）
     void applyScrollProps(const ScrollViewProps &sp) {
-        if (structPropsEqual(sp, sp_)) return;
+        // 按解析原件比对（sp_ 含主题回填色）：同值仅还原解析哨兵供随后
+        // resolveThemeDefaults 重放主题色，不触发无谓的全树脏/重排
+        if (structPropsEqual(sp, lastParsedSp_)) {
+            sp_ = lastParsedSp_;
+            return;
+        }
+        lastParsedSp_ = sp;
         sp_ = sp;
         markAllDirty();
         markAllMeasureDirty();
         requestLayout();
     }
+
+    /** @brief 主题 token 解析 + 滚动条颜色哨兵回填 */
+    void resolveThemeDefaults() override;
 
     // ── EventTarget 接口 ──
     bool scrollable() const override { return true; }
@@ -132,6 +142,7 @@ protected:
 
 private:
     ScrollViewProps sp_;
+    ScrollViewProps lastParsedSp_;    // 上轮 reconcile 解析原件（零动作/主题重放基准）
     Point scrollOffset_;      // 当前滚动偏移（未滚动坐标系中视口相对内容的位移）
     Size contentSize_;        // 内容总尺寸（全部子节点包围盒并集）
     Rect vThumb_, hThumb_;    // 滚动条滑块矩形（全局坐标，onDraw 时 updateThumbs 缓存）

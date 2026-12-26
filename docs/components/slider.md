@@ -18,13 +18,13 @@ State 且不打断手势；`step` 步长取整（<=0 连续）；`showThumb=fals
     "min": "number",                       // 最小值 (默认 0)
     "max": "number",                       // 最大值 (默认 100)
     "step": "number",                      // 步长 (<=0 连续, 默认 1; 键盘步进也用它)
-    "color": "#rrggbb | @token",           // 滑块描边 + 激活轨道色 (默认 "#1976D2")
-    "trackColor": "#rrggbb | @token",      // 未激活轨道色 (默认 "#E0E0E0")
+    "color": "#rrggbb | @token",           // 滑块描边 + 激活轨道色 (默认透明 → primary 回填)
+    "trackColor": "#rrggbb | @token",      // 未激活轨道色 (默认透明 → surfaceVariant 回填)
     "thumbSize": "number",                 // 滑块直径 px (默认 20)
     "trackHeight": "number",               // 轨道厚度 px (默认 6, 竖直时作宽度)
     "vertical": "boolean",                 // 竖直方向 (默认 false, 底部=min 顶部=max)
-    "thumbColor": "#rrggbb | @token",      // 滑块填充色 (默认 "#FFFFFF")
-    "thumbBorderColor": "#rrggbb | @token", // 滑块描边色 (默认跟随 color)
+    "thumbColor": "#rrggbb | @token",      // 滑块填充色 (默认透明 → onSurface 回填)
+    "thumbBorderColor": "#rrggbb | @token", // 滑块描边色 (默认透明 → primary 回填)
     "showThumb": "boolean",                // 显示滑块 (默认 true, false=平板风格)
     "onChange": "(e) => {}"                // 拖拽中持续回调 e={value: number}
 }

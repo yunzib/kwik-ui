@@ -1582,17 +1582,10 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     switch (oldView->type()) {
     case ElementType::Text: static_cast<Text *>(oldView.get())->applyTextContent(parseTextContent(ex)); break;
     case ElementType::Button: {
-        // P1a：文字/交互状态与现值逐字段比较——全等零动作（按钮数量多且
-        // 低频变，此前每轮 reconcile 无条件覆写 + 全树 markAllDirty 兜底）
+        // P1a：按解析原件比较——主题回填色（text_.textColor / button_ 派生色）
+        // 不参与零动作判定，避免默认主题字段每轮触发无谓标脏/重排
         auto *btn = static_cast<Button *>(oldView.get());
-        auto tc = parseTextContent(ex);
-        auto bs = parseButtonState(ex);
-        if (!structPropsEqual(tc, btn->text_) || !structPropsEqual(bs, btn->button_)) {
-            btn->text_ = std::move(tc);
-            btn->button_ = std::move(bs);
-            btn->markDirty();
-            btn->requestLayout();
-        }
+        btn->applyButtonProps(parseTextContent(ex), parseButtonState(ex));
         break;
     }
     case ElementType::LayerView: static_cast<LayerView *>(oldView.get())->applyLayerProps(parseLayerProps(ex)); break;

@@ -18,7 +18,7 @@ docsite: 无（待同步）
 
     // ── 占位符 ──
     "placeholder": "string",                 // 空内容时占位文本 (默认 "")
-    "placeholderColor": "#rrggbb",           // 占位符颜色 (默认 "#999999")
+    "placeholderColor": "#rrggbb | @token",           // 占位符颜色 (默认透明 → onSurfaceVariant 回填)
     "placeholderFontSize": "number",         // 占位符字号 (默认 16；参与自动测量与绘制)
 
     // ── 编辑控制 ──
@@ -31,13 +31,13 @@ docsite: 无（待同步）
                                              // 偏移烘焙进行内坐标，绘制/命中/选区全链路一致)
 
     // ── 外观 ──
-    "cursorColor": "#rrggbb",               // 光标颜色 (默认 "#4285F4")
-    "selectionColor": "#rrggbb",            // 选中背景色 (默认 "#90CAF9"；支持 #RRGGBBAA 半透明)
+    "cursorColor": "#rrggbb | @token",               // 光标颜色 (默认透明 → primary 回填)
+    "selectionColor": "#rrggbb | @token",            // 选中背景色 (默认透明 → primary 120alpha 半透明)
     "selectionPadY": "number",              // 选区高亮上下扩展像素 (默认 0=贴字形墨迹带；
                                              // 钳制在行带内不越行，调大趋近整行带)
-    "focusedBorderColor": "#rrggbb",        // 聚焦边框色 (默认 "#4285F4")
-    "linkColor": "#rrggbb",                 // 链接文字色 (默认 "#1976D2"，强制下划线)
-    "highlightColor": "#rrggbb",            // 查找高亮色 (默认琥珀半透明 #FFC107/90)
+    "focusedBorderColor": "#rrggbb | @token",        // 聚焦边框色 (默认透明 → primary 回填)
+    "linkColor": "#rrggbb | @token",                 // 链接文字色 (默认透明 → primary 回填，强制下划线)
+    "highlightColor": "#rrggbb | @token",            // 查找高亮色 (默认透明 → 琥珀半透明 #FFC107/90 回填)
 
     // ── 事件 ──
     "onchange": "(content) => {}",          // 内容变更回调，返回完整 TextRun[]
@@ -53,7 +53,7 @@ TextRun 格式：
     "fontSize": "number",                     // 字号 px (默认 16)
     "fontWeight": "\"thin\" … \"black\" | 100–900",  // 9 档真实字重 (默认 "normal")
     "fontStyle": "\"normal\" | \"italic\" | \"oblique\"",   // 斜体 (默认 "normal"；真实斜体面优先，缺失回落剪切伪斜体)
-    "textColor": "#rrggbb",                   // 文字颜色 (默认 "#000000")
+    "textColor": "#rrggbb | @token",                   // 文字颜色 (默认透明 → 主题 onSurface 回填)
     "underline": "boolean",                   // 下划线 (默认 false)
     "strikethrough": "boolean",               // 删除线 (默认 false)
     "link": "string"                          // 行内链接 URL (M1；空 = 普通文本)
@@ -97,7 +97,7 @@ TextRun 格式：
   ASCII 以空白/标点为界，中文等非 ASCII 连续段整体
 - **全局互斥**：与 Text `selectable` 选区共用全树唯一选区——他处开新
   选区时本组件选区自动折叠
-- 选区高亮贴合字形墨迹带（逐 run 按字节区间精确点亮，非整行近似）
+- 选区高亮贴合字形墨迹带（逐 run 按字节区间精确点亮，非整行近似；`selectionColor` 默认主题 primary 半透明）
 
 ## 双向绑定
 

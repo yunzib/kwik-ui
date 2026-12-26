@@ -214,8 +214,9 @@ void Table::onDraw(Graphics &graphics) {
         float trackX = x0 + availableW - kBarThickness;
         vThumb_ = Rect{trackX, bodyTop() + ratio * maxTravel, kBarThickness, thumbH};
         // 滚动条拖拽为特殊子区域 pressed 态：拖拽中滑块压暗（不走组件级单态）
-        Color thumbColor = draggingBar_ ? interactionTone(Color{180, 180, 180, 190}, 0.78f)
-                                        : Color{180, 180, 180, 190};
+        Color barColor = theme().colors.onSurfaceVariant;
+        barColor.a = 190;    // 半透明滑块色，随主题（暗色主题自动跟随）
+        Color thumbColor = draggingBar_ ? interactionTone(barColor, 0.78f) : barColor;
         graphics.drawRoundedRect(vThumb_, kBarThickness * 0.5f, thumbColor);
     } else {
         vThumb_ = {};

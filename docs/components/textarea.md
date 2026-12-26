@@ -19,10 +19,10 @@ docsite: textarea（五节：非受控读写 / ref 绑定与 onChange / 外观�
     "rows": "number",                  // 可见行数 (默认 4)
     "readOnly": "boolean",             // 只读模式 (默认 false)
     "maxLength": "number",             // 最大字符数 (0=不限)
-    "textColor": "#rrggbb",            // 文字颜色 (默认 "#000000")
-    "placeholderColor": "#rrggbb",     // 占位符颜色 (默认 "#999999")
-    "cursorColor": "#rrggbb",          // 光标颜色 (默认 "#4285F4")
-    "focusedBorderColor": "#rrggbb",   // 聚焦边框色 (默认 "#4285F4")
+    "textColor": "#rrggbb | @token",            // 文字颜色 (默认透明 → onSurface 回填)
+    "placeholderColor": "#rrggbb | @token",     // 占位符颜色 (默认透明 → onSurfaceVariant 回填)
+    "cursorColor": "#rrggbb | @token",          // 光标颜色 (默认透明 → primary 回填)
+    "focusedBorderColor": "#rrggbb | @token",   // 聚焦边框色 (默认透明 → primary 回填)
     "onChange": "(value) => {}",       // 文本变更回调（逐次编辑）
     "onEnter": "(e) => {}"             // Enter 提交（e={value} 换行插入后全文；多行不失焦无 onBlur）
 }
@@ -45,7 +45,7 @@ docsite: textarea（五节：非受控读写 / ref 绑定与 onChange / 外观�
 ## 选区与鼠标交互
 
 - **点击定位**：单击按行/列就近落在字形边界
-- **拖选**：按住左键拖动出选区高亮（跨行逐行分段、行尾不满段截断），
+- **拖选**：按住左键拖动出选区高亮（主题 primary 30% 半透明；跨行逐行分段、行尾不满段截断），
   拖动被消费（祖先滚动容器不滚）；双向拖动均正确
 - **双击选词**：连续两次点击（间隔 <400ms 且位移 <6px）选中一个词
 - **Ctrl+A** 全选 / **Ctrl+X** 剪选区（无选区/只读不操作；onChange 触发）

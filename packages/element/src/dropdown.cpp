@@ -238,15 +238,17 @@ protected:
         }
         graphics.resetClip();
 
-        // 描边
-        graphics.drawRoundedRectStroke(menuFull, 6.0f, {203, 213, 225, 255}, 1.0f);
+        // 描边（主题 outline）
+        graphics.drawRoundedRectStroke(menuFull, 6.0f, owner_.theme().colors.outline, 1.0f);
 
         // 滚动条
         if ((int)dp.items.size() > maxN) {
             float barH = totalH * totalH / ((float)dp.items.size() * dp.itemHeight);
             float barY = menu.y + scrollOffset_ * totalH / ((float)dp.items.size() * dp.itemHeight);
             Rect barRect{menu.x + menu.width - 4.0f, barY, 3.0f, std::max(barH, 8.0f)};
-            graphics.drawRoundedRect(barRect, 1.5f, {180, 180, 180, 180});
+            Color bar = owner_.theme().colors.onSurfaceVariant;
+            bar.a = 180;
+            graphics.drawRoundedRect(barRect, 1.5f, bar);
         }
     }
 
@@ -280,7 +282,8 @@ private:
 // ════════════════════════════════════════════════════════
 // 构造 / reconcile 属性覆盖（声明在 dropdown.cppm，实现集中本 TU）
 // ════════════════════════════════════════════════════════
-Dropdown::Dropdown(ViewProps vp, DropdownProps dp) : View(std::move(vp)), dp_(std::move(dp)) {
+Dropdown::Dropdown(ViewProps vp, DropdownProps dp)
+    : View(std::move(vp)), dp_(dp), lastParsedProps_(std::move(dp)) {
     // value 声明了初始值且未显式给 selectedIndex → 按 items 匹配选中
     deriveSelectionFromValue();
     lastParsedValue_ = dp_.value;
@@ -309,19 +312,26 @@ void Dropdown::releaseFocusFrame() {
 void Dropdown::applyDropdownProps(DropdownProps dp) {
     if (dp.selectedIndex >= static_cast<int>(dp.items.size()))
         dp.selectedIndex = dp.items.empty() ? -1 : static_cast<int>(dp.items.size()) - 1;
-    // P1a：与现值全等零动作（门控基准同步更新后直接返回——下拉框属低频
-    // 变更组件，静态下拉不再随每轮 reconcile 覆写 + markDirty）
-    if (structPropsEqual(dp, dp_)) {
-        lastParsedValue_ = dp.value;
-        lastParsedIndex_ = dp.selectedIndex;
-        return;
-    }
+    // P1a：按上轮解析原件比对——主题回填色不参与零动作判定
+    const bool sameParsed = structPropsEqual(dp, lastParsedProps_);
+    lastParsedProps_ = dp;
     // 选中态门控：value 与 selectedIndex 均与上轮解析值相同 = rebuild 未声明
     // 新选中（onChange 写 State 触发的常见路径），保留运行选中
     bool valueFresh = (dp.value != lastParsedValue_);
     bool indexFresh = (dp.selectedIndex != lastParsedIndex_);
     lastParsedValue_ = dp.value;
     lastParsedIndex_ = dp.selectedIndex;
+    if (sameParsed) {
+        // 解析原件未变：还原主题六色槽位供 resolveThemeDefaults 重放，
+        // 保留运行选中索引
+        dp_.textColor = dp.textColor;
+        dp_.placeholderColor = dp.placeholderColor;
+        dp_.arrowColor = dp.arrowColor;
+        dp_.menuBackground = dp.menuBackground;
+        dp_.hoverBackground = dp.hoverBackground;
+        dp_.selectedBackground = dp.selectedBackground;
+        return;
+    }
     int runtimeIdx = dp_.selectedIndex;
     dp_ = std::move(dp);
     if (!valueFresh && !indexFresh) {
@@ -491,8 +501,8 @@ void Dropdown::onDraw(Graphics &graphics) {
     float fontSize = dp_.fontSize;
     Rect inner = frame.inset(props.padding.left, props.padding.top, props.padding.right, props.padding.bottom);
 
-    // ── 展开时蓝色聚焦边框 ──
-    if (open_) { graphics.drawRoundedRectStroke(frame, props.borderRadius, {66, 133, 244, 255}, 2.0f); }
+    // ── 展开时主题主色聚焦边框 ──
+    if (open_) { graphics.drawRoundedRectStroke(frame, props.borderRadius, theme().colors.primary, 2.0f); }
 
     // ── ① 触发区内容 (限定在 inner 内；文本右侧为箭头让位) ──
     graphics.clipRoundedRect(inner, props.borderRadius);

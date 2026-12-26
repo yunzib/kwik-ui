@@ -65,6 +65,7 @@ protected:
 private:
     SpinBoxProps sp_;
     float lastParsedValue_ = 0;    // 上一轮解析的 value（applySpinBoxProps 门控基准）
+    SpinBoxProps lastParsedProps_; // 上轮解析原件（零动作/主题重放基准）
     Input *field_ = nullptr;      // 内部数字输入子节点 (裸指针, 所有权在 children_)
     int arrowHovered_ = 0;        // 0=无 1=上 2=下 (hover 高亮)
     int arrowPressed_ = 0;        // 0=无 1=上 2=下 (子区域 pressed 态)
@@ -78,6 +79,8 @@ private:
     void onFieldChange();
     /** 用当前 value 回写内部字段文本 */
     void syncFieldText();
+    /** 同步内部 Input 的托管外观（禁用其自绘边框/聚焦框并下发文字三色） */
+    void syncFieldStyle();
     // ── 渲染 ──
     /** 绘制单个箭头 (region 为箭头所在半区) */
     void drawArrow(Graphics &g, bool up, const Rect &region);

@@ -37,12 +37,24 @@ public:
 
     /// 构造函数: View 基础属性 + 文字内容 + Radio 专属属性
     explicit RadioButton(ViewProps vp, TextContent tc, RadioButtonProps rp)
-        : View(std::move(vp)), text_(std::move(tc)), radio_(std::move(rp)) {}
+        : View(std::move(vp)), text_(std::move(tc)), radio_(std::move(rp)),
+          lastParsedText_(text_), lastParsedRadio_(radio_) {}
 
     /** @brief reconcile 属性覆盖（标签 + 专有属性整体重解析）
-     *  P1a：与现值全等零动作（未变不覆写不标脏） */
+     *  P1a：按解析原件全等零动作（主题回填色不计入变化，未变不覆写不标脏） */
     void applyRadioButtonProps(TextContent tc, RadioButtonProps rp) {
-        if (structPropsEqual(tc, text_) && structPropsEqual(rp, radio_)) return;
+        const bool sameParsed = structPropsEqual(tc, lastParsedText_) && structPropsEqual(rp, lastParsedRadio_);
+        lastParsedText_ = tc;
+        lastParsedRadio_ = rp;
+        if (sameParsed) {
+            // 解析原件未变：还原主题色槽位供 resolveThemeDefaults 重放，
+            // 保留运行 checked/字体
+            text_.textColor = tc.textColor;
+            radio_.checkedColor = rp.checkedColor;
+            radio_.uncheckedColor = rp.uncheckedColor;
+            radio_.dotColor = rp.dotColor;
+            return;
+        }
         text_ = std::move(tc);
         radio_ = std::move(rp);
         markDirty();
@@ -77,12 +89,17 @@ protected:
     /// 键盘激活（Enter/Space）：选中（radio 语义不可取消）+ onChange
     bool keyboardActivate() override;
     /// 默认 hover/pressed 状态层强调色（主题主色低透明态层）
-    Color defaultStateAccent() const override { return radio_.checkedColor; }
+    Color defaultStateAccent() const override {
+        // 默认透明哨兵 → 主题主色（未经过 resolveThemeDefaults 时同样有反馈）
+        return radio_.checkedColor.isTransparent() ? theme().colors.primary : radio_.checkedColor;
+    }
     float stateLayerRadius() const override { return std::max(4.0f, props.borderRadius); }
 
 private:
     bool select();    ///< 选中（Tap 与键盘激活共用；已选中保持）
     TextContent text_;                          // 文字内容
     RadioButtonProps radio_;                    // Radio 专有属性
+    TextContent lastParsedText_;                // 上轮解析原件（零动作基准）
+    RadioButtonProps lastParsedRadio_;          // 上轮解析原件（零动作基准）
     std::shared_ptr<TextLayoutResult> layoutResult_;  // 排版结果（元素自己持有）
 };

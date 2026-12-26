@@ -6,7 +6,7 @@ docsite: pages/button.js
 # Button — 按钮
 
 交互式按钮组件。支持 hover/press 视觉状态反馈、按压缩放动画、
-自动颜色推导。不设背景色时默认 Material Blue 主题。
+自动颜色推导。不设背景色时默认主题 primary 填充。
 
 ## 专有属性
 
@@ -14,16 +14,16 @@ docsite: pages/button.js
 {
     "text": "string",                  // 按钮文字 (默认 "")
     "fontSize": "number",              // 文字字号 (默认 16)
-    "color": "#rrggbb",                // 文字颜色 (默认 "#ffffff")
+    "color": "#rrggbb | @token",        // 文字颜色 (默认透明 → 主题 onPrimary 回填)
     "fontWeight": "\"thin\" … \"black\" | 100–900",  // 9 档真实字重（运行期 setProp 可改）
     "fontFamily": "string",            // 字体文件名或系统字族名（运行期 setProp 可改）
 
     // 交互状态
-    "hoverBackground": "#rrggbb",      // 悬停背景色 (自动推导)
-    "pressedBackground": "#rrggbb",    // 按下背景色 (自动推导)
+    "hoverBackground": "#rrggbb | @token",      // 悬停背景色 (默认透明哨兵；未显式给出时从 background 派生)
+    "pressedBackground": "#rrggbb | @token",    // 按下背景色 (同上)
     "pressedScale": "number",          // 按下缩放 (默认 0.95)
-    "hoverBorderColor": "#rrggbb",     // 悬停边框色
-    "pressedBorderColor": "#rrggbb",   // 按下边框色
+    "hoverBorderColor": "#rrggbb | @token",     // 悬停边框色 (默认透明 = 无覆盖)
+    "pressedBorderColor": "#rrggbb | @token",   // 按下边框色 (默认透明 = 无覆盖)
     "hoverShadow": "string | null",    // 悬停阴影
     "pressedShadow": "string | null"   // 按下阴影
 }
@@ -48,7 +48,7 @@ Button 为自绘背景组件：`gradient` 背景渐变**不适用**（仅基础 
 详见 [view.md](view.md)）。
 
 **无底色款（幽灵 / 描边）**：`background` 必须显式声明 `'transparent'`——
-不写 `background` 键的按钮启用「主题蓝兜底」（Material 语义：无背景 =
+不写 `background` 键的按钮启用「主题 primary 兜底」（Material 语义：无背景 =
 primary 填充），透明外观会被该兜底盖住。显式声明 `'transparent'` 后
 `hoverBackground` / `pressedBackground` 不再从背景色自动推导，需按需
 显式给出（见 docsite Button 页 s1 变体与 s2 提示）。

@@ -22,11 +22,16 @@ export class ListLayout : public View {
 public:
     ListLayout() = default;
 
-    explicit ListLayout(ViewProps p, ContainerProps cp = {}) : View(std::move(p)), container_(std::move(cp)) {
+    explicit ListLayout(ViewProps p, ContainerProps cp = {}) : View(std::move(p)), container_(std::move(cp)),
+                                                               lastParsedContainer_(container_) {
         if (props.background.r == 0 && props.background.g == 0 && props.background.b == 0) {
             props.background = Color::transparent();
         }
     }
+
+    /** @brief 主题 token 解析 + 分割线颜色透明哨兵回填 */
+    void resolveThemeDefaults() override;
+    const ContainerProps &containerProps() const { return container_; }
 
     ElementType type() const override { return ElementType::ListLayout; }
 
@@ -73,8 +78,12 @@ public:
      * @param cp 重新解析的容器属性（direction/gap/flexWrap/justifyContent/...）
      */
     void applyContainerProps(const ContainerProps &cp) {
-        // P1a：与现值全等零动作（容器属性低频变，此前无条件覆写靠全树标脏兜底）
-        if (structPropsEqual(cp, container_)) return;
+        // P1a：按解析原件比对（container_.dividerColor 含主题回填色）
+        if (structPropsEqual(cp, lastParsedContainer_)) {
+            container_ = lastParsedContainer_;
+            return;
+        }
+        lastParsedContainer_ = cp;
         container_ = cp;
         markDirty();
         requestLayout();
@@ -88,6 +97,7 @@ protected:
 
 private:
     ContainerProps container_;
+    ContainerProps lastParsedContainer_;    // 上轮 reconcile 解析原件（主题重放基准）
     Size headerMeasured_;
     Size footerMeasured_;
 

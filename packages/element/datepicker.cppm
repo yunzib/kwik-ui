@@ -37,7 +37,7 @@ public:
 
     /** @brief 构造并按 mode 解析 dp.value 到选中状态与视图月份 */
     explicit DateTimePicker(ViewProps vp, DateTimePickerProps dp)
-        : View(std::move(vp)), dp_(std::move(dp)), lastParsedValue_(dp_.value) {
+        : View(std::move(vp)), dp_(dp), lastParsedProps_(std::move(dp)), lastParsedValue_(dp_.value) {
         parseValue();
     }
     ~DateTimePicker() override;
@@ -127,6 +127,7 @@ protected:
 
 private:
     DateTimePickerProps dp_;
+    DateTimePickerProps lastParsedProps_;    // 上轮解析原件（零动作/主题重放基准）
     std::string lastParsedValue_;    // 上一轮解析的 value（applyDateTimePickerProps 门控基准）
     bool open_ = false;
 

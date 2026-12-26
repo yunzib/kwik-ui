@@ -47,10 +47,17 @@ static ClipboardService *clipOf(const View &v) {
 // 卡实锚。10-18 修复。
 // ═══════════════════════════════════════════════════════════════════════════
 void Text::applyTextContent(const TextContent &tc) {
-    // P1a：全字段 diff（此前仅 text 变更触发重排，样式变（颜色/字号/对齐）
-    // 静默不重绘，靠 rebuildTree 全树 markAllDirty 兜底）；全等零动作保留
-    // 运行期 setProp 值
-    if (structPropsEqual(tc, text_)) return;
+    // P1a：按解析原件比对（text_ 含 resolveThemeDefaults 回填色，不能直接作
+    // 基准——否则默认颜色每轮都被视作变化而白白标脏/重排）；同值仍把解析
+    // 原件写回 text_，随后 resolveThemeDefaults 统一重填主题默认/token 色。
+    const bool sameParsed = structPropsEqual(tc, lastParsedContent_);
+    lastParsedContent_ = tc;
+    if (sameParsed) {
+        // 解析原件未变：仅还原主题色槽位供 resolveThemeDefaults 重放，
+        // 保留运行期 setProp 的 text/fontSize/fontWeight/fontStyle
+        text_.textColor = tc.textColor;
+        return;
+    }
     if (tc.text != text_.text) {
         clearSelectionIfHosted();    // 选区偏移随旧文本失效，文本变更先行清空
         layoutResult_.reset();    // 排版缓存废止，下次 ensureLayout 惰性重建
@@ -171,8 +178,10 @@ void Text::onDraw(Graphics &graphics) {
     if (auto *svc = selectionOf(*this)) {
         if (const SelectionModel *sel = svc->modelFor(this)) {
             auto [selS, selE] = sel->range();
+            Color selColor = theme().colors.primary;
+            selColor.a = 77;    // 主色 30% 选区底色（暗色主题自动跟随）
             for (const auto &r : selectionRects(selS, selE)) {
-                graphics.drawRect(r, Color{0x25, 0x63, 0xEB, 77});    // #2563EB 30%
+                graphics.drawRect(r, selColor);
             }
         }
     }
@@ -382,10 +391,16 @@ std::string Text::getProperty(const char *name) const {
 // theme() 可正确上溯到最近 ThemeProvider。
 // ════════════════════════════════════════════════════════════════════════
 void Text::resolveThemeDefaults() {
+    const auto &t = theme();
     auto it = props.themeTokens.find("color");
+    if (it == props.themeTokens.end()) it = props.themeTokens.find("textColor");
     if (it != props.themeTokens.end()) {
-        if (auto v = theme().resolveToken(it->second)) { text_.textColor = *v; }
+        if (auto v = t.resolveToken(it->second)) {
+            text_.textColor = *v;
+            return;
+        }
     }
+    if (text_.textColor.isTransparent()) text_.textColor = t.colors.onSurface;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

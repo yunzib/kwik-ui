@@ -171,9 +171,9 @@ protected:
             if (node_->indeterminate) {
                 // 半选态：实心填充 + 短横线（不依赖字形，规避字体覆盖问题）
                 g.drawRoundedRect(br, 4.0f, tp.checkboxColor);
-                g.drawRect({bx + 4.0f, by + (kBox - 2.0f) * 0.5f, kBox - 8.0f, 2.0f}, Color::white());
+                g.drawRect({bx + 4.0f, by + (kBox - 2.0f) * 0.5f, kBox - 8.0f, 2.0f}, theme().colors.onPrimary);
             } else {
-                g.drawRoundedRect(br, 4.0f, node_->checked ? tp.checkboxColor : Color::white());
+                g.drawRoundedRect(br, 4.0f, node_->checked ? tp.checkboxColor : theme().colors.surface);
                 g.drawRoundedRectStroke(br, 4.0f, tp.checkboxColor, 1.5f);
                 if (node_->checked) {
                     TextLayoutConfig cfg;
@@ -183,7 +183,7 @@ protected:
                     if (mk && !mk->glyphs.empty()) {
                         g.save();
                         g.translate(bx + (kBox - mk->totalWidth) * 0.5f, by + kBox * 0.5f - mk->totalHeight * 0.5f);
-                        g.drawTextCached(mk->glyphs, Color::white());
+                        g.drawTextCached(mk->glyphs, theme().colors.onPrimary);
                         g.restore();
                     }
                 }
@@ -218,10 +218,10 @@ protected:
             g.restore();
         }
 
-        // ⑥ 焦点行 2px #4285F4 描边（与统一焦点环同色；由 TreeMenu 自绘，基类不叠外框）
+        // ⑥ 焦点行 2px 主题主色描边（与统一焦点环同色；由 TreeMenu 自绘，基类不叠外框）
         if (focusedRow) {
             Rect ring{frame.x + 1.0f, frame.y + 1.0f, frame.width - 2.0f, frame.height - 2.0f};
-            g.drawRoundedRectStroke(ring, 3.0f, Color{66, 133, 244, 255}, 2.0f);
+            g.drawRoundedRectStroke(ring, 3.0f, theme().colors.primary, 2.0f);
         }
 
         g.restore();
@@ -342,6 +342,7 @@ void TreeMenu::applyTreeMenuProps(const TreeMenuProps &tp) {
 //   reconcile 每轮 applyTreeMenuProps 重置哨兵后重放，主题切换即跟随。
 // ════════════════════════════════════════════════════════
 void TreeMenu::resolveThemeDefaults() {
+    ScrollView::resolveThemeDefaults();    // 滚动条颜色随主题（sp_ 同款解析）
     auto &t = theme();
     auto &tokens = props.themeTokens;
     auto c = [&](const char *p, Color &v) {

@@ -15,7 +15,7 @@ docsite: 无（待同步）
 {
     "text": "string",                    // 文本内容 (默认 "")
     "fontSize": "number",                // 字号 px (默认 16)
-    "color": "#rrggbb",                  // 文字颜色 (默认 "#000000")
+    "color": "#rrggbb | @token",         // 文字颜色 (默认透明 → 主题 onSurface 回填)
     "fontWeight": "\"thin\" | \"extralight\" | \"light\" | \"normal\" | \"medium\" | \"semibold\" | \"bold\" | \"extrabold\" | \"black\" | 100–900",  // 字重（9 档真实字重渲染）
     "fontStyle": "\"normal\" | \"italic\" | \"oblique\"",  // 字体样式 (真实斜体面优先，缺失回落伪斜体)
     "fontFamily": "string",              // 字体文件名或系统字族名（如 "Arial" / "Microsoft YaHei" / "Noto Sans SC"；留空用系统默认）
@@ -83,7 +83,7 @@ Button/Checkbox/Radio 等自绘居中组件不读本字段。
   不会切出非法串）；跨整树重建（State 驱动 reconcile）时选区随复用
   节点自然存活
 
-选区限定在单段内（跨段连续选区暂不支持）。富文本编辑选区
+选区高亮默认取主题 primary 30% 半透明；选区限定在单段内（跨段连续选区暂不支持）。富文本编辑选区
 （textview.md / input.md）为各组件独立的键盘选区模型，后续经
 Selectable 接口并入统一选区体系。
 

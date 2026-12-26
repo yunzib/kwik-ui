@@ -18,11 +18,11 @@ children 按索引对应 items，仅选中面板参与布局和绘制。
     "fontSize": "number",                   // 标签字号 px (默认 14)
     "indicatorHeight": "number",            // 底部指示线高度 px (默认 2)
     "tabSpacing": "number",                 // 标签间距 px (0=等宽平分)
-    "tabColor": "#rrggbb",                  // 未选中文字色 (默认 "#666666")
-    "activeColor": "#rrggbb",               // 选中文字色 (默认 "#1976D2")
-    "tabBackground": "#rrggbb",             // 未选中标签背景 (默认透明)
-    "activeTabBackground": "#rrggbb",       // 选中标签背景 (默认透明)
-    "indicatorColor": "#rrggbb",            // 指示线颜色 (默认 "#1976D2")
+    "tabColor": "#rrggbb | @token",         // 未选中文字色 (默认透明 → onSurfaceVariant 回填)
+    "activeColor": "#rrggbb | @token",      // 选中文字色 (默认透明 → primary 回填)
+    "tabBackground": "#rrggbb | @token",    // 未选中标签背景 (默认透明，不绘制；可 @token/字面覆盖)
+    "activeTabBackground": "#rrggbb | @token", // 选中标签背景 (默认透明，不绘制；可 @token/字面覆盖)
+    "indicatorColor": "#rrggbb | @token",   // 指示线颜色 (默认透明 → primary 回填)
     "onChange": "(e) => {}"                 // 切换回调 e={value: string, index: number}
 }
 ```

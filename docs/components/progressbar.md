@@ -20,8 +20,8 @@ ref 绑定按钮组 / getProp·setProp 直写组件属性（自含青条演示�
     "value": "number | ref(state, key)",  // 当前值 / 双向绑定 (默认 0)
     "min": "number",                      // 最小值 (默认 0)
     "max": "number",                      // 最大值 (默认 100)
-    "color": "#rrggbb",                   // 填充段颜色 (默认 "#1976D2")
-    "trackColor": "#rrggbb",              // 轨道背景色 (默认 "#E0E0E0")
+    "color": "#rrggbb | @token",          // 填充段颜色 (默认透明 → primary 回填)
+    "trackColor": "#rrggbb | @token",     // 轨道背景色 (默认透明 → surfaceVariant 回填)
     "trackHeight": "number"               // 轨道高度 px (默认 6；端帽圆角恒为其一半)
 }
 ```

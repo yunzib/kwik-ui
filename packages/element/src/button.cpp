@@ -297,10 +297,14 @@ void Button::resolveThemeDefaults() {
     if (!resolveColor("background", props.background))
         if (props.background.isTransparent() && !button_.hasBackground)
             props.background = t.colors.primary;
-    // ── textColor ──
-    if (!resolveColor("color", text_.textColor))
-        if (text_.textColor == Color{0, 0, 0, 255})
-            text_.textColor = t.colors.onPrimary;
+    // ── textColor（@token 优先；默认透明哨兵 → 主题 onPrimary）──
+    if (!resolveColor("color", text_.textColor) && !resolveColor("textColor", text_.textColor))
+        if (text_.textColor.isTransparent()) text_.textColor = t.colors.onPrimary;
+    // ── 旧 7 键交互态显式 token 解析（字面色/透明哨兵不受影响）──
+    resolveColor("hoverBackground", button_.hoverBackground);
+    resolveColor("pressedBackground", button_.pressedBackground);
+    resolveColor("hoverBorderColor", button_.hoverBorderColor);
+    resolveColor("pressedBorderColor", button_.pressedBorderColor);
     // ── borderRadius（float：仅 token，构造函数已设默认 6）──
     resolveFloat_("borderRadius", props.borderRadius);
     // 非 token 兜底：构造函数的默认 6 只在创建时生效，reconcile 重置 props

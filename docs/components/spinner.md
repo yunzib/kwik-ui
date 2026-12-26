@@ -14,7 +14,7 @@ docsite: spinner（四节：默认 32px / 四色并排 / 四档尺寸 / setProp 
 
 ```json
 {
-    "color": "#rrggbb",      // 圆点主色 (默认 "#1976D2")——弧段高亮 + 尾迹低透明同源
+    "color": "#rrggbb | @token", // 圆点主色 (默认透明 → primary 回填)——弧段高亮 + 尾迹低透明同源
     "size": "number",        // 整体尺寸 px (默认 32)
     "strokeWidth": "number", // 圆点直径 px (默认 6)
     "arcLength": "number"    // 弧段角度 0-360 (默认 200)
@@ -22,7 +22,7 @@ docsite: spinner（四节：默认 32px / 四色并排 / 四档尺寸 / setProp 
 ```
 
 - 轨道半径 = `(size - strokeWidth) / 2`，圆点贴环不越界。
-- `trackColor` 仅解析（props_parser 读入），绘制未消费——尾迹低透明度
+- `trackColor` 仅解析并随主题回填（默认透明 → surfaceVariant），绘制未消费——尾迹低透明度
   由主色生成；待 C++ 决断（消费或删）。
 - `visible` 为通用属性：隐藏后不参与测量与布局（不占位）。
 

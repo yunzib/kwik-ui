@@ -33,12 +33,19 @@ public:
      * @param sp 加载指示器专有属性
      */
     explicit Spinner(ViewProps vp, SpinnerProps sp)
-        : View(std::move(vp)), sp_(std::move(sp)) {}
+        : View(std::move(vp)), sp_(std::move(sp)), lastParsedProps_(sp_) {}
 
-    /** @brief reconcile 属性覆盖（整体重解析，渲染期活读取） */
-    /** @brief reconcile 属性覆盖（P1a：与现值全等零动作） */
+    /** @brief reconcile 属性覆盖（整体重解析，渲染期活读取）
+     *  P1a：按上轮解析原件全等零动作（主题回填色不参与判定） */
     void applySpinnerProps(SpinnerProps sp) {
-        if (structPropsEqual(sp, sp_)) return;
+        const bool sameParsed = structPropsEqual(sp, lastParsedProps_);
+        lastParsedProps_ = sp;
+        if (sameParsed) {
+            // 还原两色哨兵/字面色供 resolveThemeDefaults 重放
+            sp_.color = sp.color;
+            sp_.trackColor = sp.trackColor;
+            return;
+        }
         sp_ = std::move(sp);
         markDirty();
         requestLayout();
@@ -56,5 +63,6 @@ protected:
 
 private:
     SpinnerProps sp_;
+    SpinnerProps lastParsedProps_;    ///< 上轮解析原件（零动作/主题重放基准）
     double startTime_ = -1.0;    /**< 首帧 steady_clock 秒（时间相位基准，转速与 FPS 解耦） */
 };

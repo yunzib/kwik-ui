@@ -41,7 +41,7 @@ public:
      * @param sp 滑动条专有属性
      */
     explicit Slider(ViewProps vp, SliderProps sp)
-        : View(std::move(vp)), sp_(std::move(sp)), lastParsedValue_(sp_.value) {}
+        : View(std::move(vp)), sp_(std::move(sp)), lastParsedValue_(sp_.value), lastParsedProps_(sp_) {}
 
     /**
      * @brief reconcile 属性覆盖（min/max/step 等整体重解析）
@@ -54,18 +54,25 @@ public:
      * @param sp 本次解析的专有属性
      */
     void applySliderProps(SliderProps sp) {
-        // P1a：运行值快照——覆盖后与快照全等则零动作（含 value 门控语义：
-        // 门关路径回写运行值后结果不变，不触发重绘）
-        SliderProps before = sp_;
+        // P1a：按上轮解析原件比对——主题回填色不参与零动作判定
+        const bool sameParsed = structPropsEqual(sp, lastParsedProps_);
+        lastParsedProps_ = sp;
         bool valueFresh = (sp.value != lastParsedValue_);
         lastParsedValue_ = sp.value;
         float runtime = sp_.value;
+        if (sameParsed) {
+            // 解析原件未变：还原四色哨兵/字面色供 resolveThemeDefaults 重放，
+            // 保留运行值（拖拽/setProp）
+            sp_.color = sp.color;
+            sp_.trackColor = sp.trackColor;
+            sp_.thumbColor = sp.thumbColor;
+            sp_.thumbBorderColor = sp.thumbBorderColor;
+            return;
+        }
         sp_ = std::move(sp);
         if (!valueFresh) sp_.value = runtime;
-        if (!structPropsEqual(sp_, before)) {
-            markDirty();
-            requestLayout();
-        }
+        markDirty();
+        requestLayout();
     }
 
     // ─── 属性读写 ─────────────────────────────────────
@@ -88,6 +95,7 @@ protected:
 private:
     SliderProps sp_;
     float lastParsedValue_ = 0;    // 上一轮解析的 value（applySliderProps 门控基准）
+    SliderProps lastParsedProps_;  // 上轮解析原件（零动作/主题重放基准）
 
     // ─── 拖拽状态 ─────────────────────────────────────
     bool isDragging_ = false;    // Pointer 拖拽中

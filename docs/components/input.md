@@ -8,7 +8,7 @@ docsite: input（五节：基础绑定 / 外观定制 / 输入约束 / onChange 
 
 单行文本输入框。支持中文 IME 输入、密码遮罩模式 (●)、只读模式、
 光标闪烁、键盘导航（Backspace / Delete / 方向键 / Home / End）、
-聚焦蓝色边框反馈。
+聚焦边框反馈（主题 primary）。
 
 ## 专有属性
 
@@ -20,10 +20,10 @@ docsite: input（五节：基础绑定 / 外观定制 / 输入约束 / onChange 
     "type": "\"text\" | \"password\" | \"number\"", // 输入类型 (默认 "text")
     "readOnly": "boolean",             // 只读模式 (默认 false)
     "maxLength": "number",             // 最大字符数 (0=不限)
-    "textColor": "#rrggbb",            // 文字颜色 (默认 "#000000")
-    "placeholderColor": "#rrggbb",     // 占位符颜色 (默认 "#999999")
-    "cursorColor": "#rrggbb",          // 光标颜色 (默认 "#4285F4")
-    "focusedBorderColor": "#rrggbb",   // 聚焦边框色 (默认 "#4285F4")
+    "textColor": "#rrggbb | @token",            // 文字颜色 (默认透明 → 主题 onSurface 回填)
+    "placeholderColor": "#rrggbb | @token",     // 占位符颜色 (默认透明 → onSurfaceVariant 回填)
+    "cursorColor": "#rrggbb | @token",          // 光标颜色 (默认透明 → primary 回填)
+    "focusedBorderColor": "#rrggbb | @token",   // 聚焦边框色 (默认透明 → primary 回填)
     "onChange": "(value) => {}",       // 文本变更回调
     "onFocus": "(e) => {}",            // 获得焦点（载荷 e={mode: "text"|"number"}；点选/Tab/focus(id) 同源）
     "onBlur": "(e) => {}",             // 失去焦点（同上；Enter 提交的统一失焦同源触发）
@@ -63,7 +63,7 @@ Input({ type:"number", min:0, max:100, step:5,
 ## 选区与鼠标交互
 
 - **点击定位**：单击按字形边界放置光标
-- **拖选**：按住左键拖动出选区高亮，拖动被消费（祖先滚动容器不滚）；
+- **拖选**：按住左键拖动出选区高亮（主题 primary 30% 半透明），拖动被消费（祖先滚动容器不滚）；
   双向拖动均正确
 - **双击选词**：连续两次点击（间隔 <400ms 且位移 <6px）选中一个词
 - **Ctrl+A** 全选 / **Ctrl+X** 剪选区（无选区不操作；onChange 触发）

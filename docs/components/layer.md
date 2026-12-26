@@ -17,7 +17,7 @@ docsite: layer（四节：模态浮层 / 锚定 tooltip / 视口通知 / 自由�
 {
     "active": "boolean",                       // 是否显示（别名 "open"，默认 false）
     "modal": "boolean",                        // true=遮罩+阻断，false=穿透（默认 false）
-    "maskColor": "\"rgba(0,0,0,0.4)\"",        // 遮罩颜色（默认 "rgba(0,0,0,0.4)"）
+    "maskColor": "\"rgba(0,0,0,0.4)\" | @token", // 遮罩颜色（默认透明哨兵 → 黑 40% 回填）
     "maskClosable": "boolean",                 // 点遮罩关闭（默认 true，modal=true 时生效）
     "transparent": "boolean",                  // true=无遮罩无容器，全穿透（tooltip/toast）
     "anchor": "string",                        // 目标元素 id（空=视口模式，非空=锚定模式）
@@ -26,7 +26,7 @@ docsite: layer（四节：模态浮层 / 锚定 tooltip / 视口通知 / 自由�
     "offsetY": "number",                       // position 基础 Y 偏移（默认 0）
     "width": "number",                         // 容器宽 px（0=自适应，默认 0）
     "height": "number",                        // 容器高 px（0=自适应，默认 0）
-    "background": "#rrggbb",                   // 容器背景色（默认 "#ffffff"）
+    "background": "#rrggbb | @token",          // 容器背景色（默认透明哨兵 → 主题 surface 回填）
     "borderRadius": "number",                  // 容器圆角 px（默认 8）
     "padding": "number | [h,v] | {top,right,bottom,left} | 百分比",  // 容器内边距（默认 24；百分比基准 = base 视口宽）
     "onClose": "() => {}"                      // 关闭回调（maskClosable / ESC / active=false 触发）

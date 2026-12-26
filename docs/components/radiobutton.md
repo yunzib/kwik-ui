@@ -13,7 +13,7 @@ docsite: radiobutton（合并页五节：RadioGroup 容器管理 / 独立互斥�
   `checked` 由 State 表达式驱动
 
 单选语义：点击已选中项保持选中（不可取消）。支持自定义颜色主题
-（含 `@token`）、尺寸调节、文字标签。
+（含 `@token`）、尺寸调节、文字标签；外圈填充默认取主题 `surface`。
 
 ## 专有属性
 
@@ -21,15 +21,15 @@ docsite: radiobutton（合并页五节：RadioGroup 容器管理 / 独立互斥�
 {
     "text": "string",                  // 标签文字 (默认 "")
     "fontSize": "number",              // 标签字号 (默认 16)
-    "color": "#rrggbb",                // 标签颜色 (默认 "#000000")
+    "color": "#rrggbb | @token",       // 标签颜色 (默认透明 → onSurface 回填)
     "fontWeight": "\"thin\" … \"black\" | 100–900",  // 9 档真实字重
     "fontFamily": "string",            // 字体文件名或系统字族名
     "value": "string",                 // 选中对应的值 (配合 RadioGroup.selected)
     "group": "string",                 // 互斥组名 (同父同级、同名才互斥)
     "checked": "boolean",              // 选中状态 (默认 false, 独立组用法可由 State 表达式驱动)
-    "checkedColor": "#rrggbb | @token",     // 选中外圈色 (默认 "#1976D2")
-    "uncheckedColor": "#rrggbb | @token",   // 未选中外圈色 (默认 "#9E9E9E")
-    "dotColor": "#rrggbb | @token",         // 内圆点色 (默认 "#1976D2")
+    "checkedColor": "#rrggbb | @token",     // 选中外圈色 (默认透明 → primary 回填)
+    "uncheckedColor": "#rrggbb | @token",   // 未选中外圈色 (默认透明 → outline 回填)
+    "dotColor": "#rrggbb | @token",         // 内圆点色 (默认透明 → primary 回填)
     "radioSize": "number",             // 外圈直径 px (默认 20)
     "dotSize": "number",               // 内圆点直径 px (默认 12)
     "ringWidth": "number",             // 外圈线宽 px (默认 2)

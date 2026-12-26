@@ -1,7 +1,7 @@
 // ============================================================================
 // checkbox.cpp — Checkbox 控件实现
 //
-// 视觉: 圆角方框 + 选中时填充蓝色 + 白色 ✓ 号 + 右侧文字标签
+// 视觉: 圆角方框 + 选中时填充主题色 + onPrimary ✓ 号 + 右侧文字标签
 // 交互: Tap 切换 checked → 触发绑定回调 → 触发 onChange 回调
 // 文字: 通过 TextRenderPipeline 排版渲染
 // 事件: 通过 DispatchEvent 统一事件系统
@@ -126,8 +126,8 @@ void Checkbox::onDraw(Graphics &graphics) {
     float boxY = frame.y + props.padding.top + (contentH - check_.boxSize) * 0.5f;
     Rect boxRect{boxX, boxY, check_.boxSize, check_.boxSize};
 
-    // 方框填充
-    Color fillColor = check_.checked ? check_.checkedFillColor : Color::white();
+    // 方框填充（未选中取主题表面色，选中取 checkedFillColor）
+    Color fillColor = check_.checked ? check_.checkedFillColor : theme().colors.surface;
     graphics.drawRoundedRect(boxRect, check_.borderRadius, fillColor);
 
     // 方框边框
@@ -247,6 +247,9 @@ void Checkbox::resolveThemeDefaults() {
     if (!c("checkMarkColor", check_.checkMarkColor))
         if (check_.checkMarkColor.isTransparent())
             check_.checkMarkColor = t.colors.onPrimary;
+    if (!c("color", text_.textColor) && !c("textColor", text_.textColor))
+        if (text_.textColor.isTransparent())
+            text_.textColor = t.colors.onSurface;
     auto f = [&](const std::string& p, float& v) {
         auto it = tokens.find(p);
         if (it != tokens.end() && t.resolveFloat(it->second)) { v = *t.resolveFloat(it->second); return true; }

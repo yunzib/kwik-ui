@@ -88,13 +88,13 @@ static std::string buildMaskedText(const std::string &src) {
 // 构造
 // ============================================================================
 Input::Input() {
-    props.background = Color{255, 255, 255, 255};
-    props.borderColor = Color{200, 200, 200, 255};
+    // 颜色默认留透明哨兵，由 resolveThemeDefaults 按主题 surface/outline 回填
     props.borderWidth = 1.0f;
     props.borderRadius = 4.0f;
     props.padding = EdgeInsets{8, 12, 8, 12};
 }
-Input::Input(ViewProps vp, InputProps ip) : View(std::move(vp)), input_(std::move(ip)) {
+Input::Input(ViewProps vp, InputProps ip)
+    : View(std::move(vp)), input_(ip), lastParsedInput_(std::move(ip)) {
     text_ = input_.value;
 
     if (props.borderWidth == 0) props.borderWidth = 1.0f;
@@ -105,8 +105,18 @@ Input::Input(ViewProps vp, InputProps ip) : View(std::move(vp)), input_(std::mov
 // （用户正在输入时外部 value 未变则不打扰光标/组合状态）
 // ============================================================================
 void Input::applyInputProps(InputProps ip) {
-    // P1a：与现值全等零动作（静态输入框不再随每轮 reconcile 覆写）
-    if (structPropsEqual(ip, input_)) return;
+    const bool sameParsed = structPropsEqual(ip, lastParsedInput_);
+    lastParsedInput_ = ip;
+    if (sameParsed) {
+        // 解析原件未变：仅还原主题回填的四色（哨兵/字面色），供随后
+        // resolveThemeDefaults 按当前主题重放；运行期 setProp 的
+        // placeholder/fontSize/readOnly 与正在输入的 text_ 均保留
+        input_.focusedBorderColor = ip.focusedBorderColor;
+        input_.textColor = ip.textColor;
+        input_.placeholderColor = ip.placeholderColor;
+        input_.cursorColor = ip.cursorColor;
+        return;
+    }
     bool valueChanged = ip.value != input_.value;
     input_ = std::move(ip);
     if (valueChanged) {
@@ -239,9 +249,11 @@ void Input::onDraw(Graphics &graphics) {
         } else {
             // ── 选区高亮（贴字形墨迹带；密码模式无选区；几何复用 Text 纯函数）──
             if (selectionStart_ != cursorPos_ && !textResult_->lines.empty()) {
+                Color selColor = theme().colors.primary;
+                selColor.a = 77;    // 主色 30% 选区底色（绑定主题，暗色自动跟随）
                 for (const auto &r : selectionRects(std::min(selectionStart_, cursorPos_),
                                                      std::max(selectionStart_, cursorPos_))) {
-                    graphics.drawRect(r, Color{0x25, 0x63, 0xEB, 77});    // #2563EB 30%（同 Text）
+                    graphics.drawRect(r, selColor);
                 }
             }
             graphics.save();
@@ -979,6 +991,28 @@ bool Input::setPropertyTyped(const char *name, const TypedProp &value) {
     return View::setPropertyTyped(name, value);
 }
 
+void Input::setChromeSuppressed(bool suppressed) {
+    if (chromeSuppressed_ == suppressed) return;    // 幂等：重复下发不触发无效标脏
+    chromeSuppressed_ = suppressed;
+    if (suppressed) {
+        props.background = Color::transparent();
+        props.borderColor = Color::transparent();
+        props.borderWidth = 0.0f;
+        input_.focusedBorderColor = Color::transparent();
+    }
+    markDirty();
+}
+
+void Input::setFieldColors(const Color &textColor, const Color &placeholderColor, const Color &cursorColor) {
+    if (input_.textColor == textColor && input_.placeholderColor == placeholderColor
+        && input_.cursorColor == cursorColor)
+        return;
+    input_.textColor = textColor;
+    input_.placeholderColor = placeholderColor;
+    input_.cursorColor = cursorColor;
+    markDirty();
+}
+
 void Input::resolveThemeDefaults() {
     auto &t = theme();
     auto &tokens = props.themeTokens;
@@ -990,6 +1024,21 @@ void Input::resolveThemeDefaults() {
         }
         return false;
     };
+    if (chromeSuppressed_) {
+        // 宿主托管外观（SpinBox）：背景/边框/聚焦框保持透明无边框，仅内部
+        // 仍按主题兜底文字三色（宿主 resolve 随后会用自身配色覆盖）
+        props.background = Color::transparent();
+        props.borderColor = Color::transparent();
+        props.borderWidth = 0.0f;
+        input_.focusedBorderColor = Color::transparent();
+        if (!c("textColor", input_.textColor))
+            if (input_.textColor.isTransparent()) input_.textColor = t.colors.onSurface;
+        if (!c("placeholderColor", input_.placeholderColor))
+            if (input_.placeholderColor.isTransparent()) input_.placeholderColor = t.colors.onSurfaceVariant;
+        if (!c("cursorColor", input_.cursorColor))
+            if (input_.cursorColor.isTransparent()) input_.cursorColor = t.colors.primary;
+        return;
+    }
     // ── background ──
     if (!c("background", props.background))
         if (props.background.isTransparent()) props.background = t.colors.surface;

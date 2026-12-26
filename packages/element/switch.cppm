@@ -43,7 +43,8 @@ public:
      * @param sp 开关专有属性
      */
     explicit Switch(ViewProps vp, SwitchProps sp)
-        : View(std::move(vp)), sp_(std::move(sp)), lastParsedChecked_(sp_.checked) {}
+        : View(std::move(vp)), sp_(std::move(sp)), lastParsedChecked_(sp_.checked),
+          lastParsedProps_(sp_) {}
 
     /**
      * @brief reconcile 属性覆盖（checked 受控回写门，其余字段整体重解析）
@@ -88,6 +89,7 @@ private:
     // 惯例）：上一轮 reconcile 解析的声明式 checked 字面量，显式构造时取构造
     // 值初始化。rebuild 未声明新 checked → 保留命令式运行值
     bool lastParsedChecked_ = false;
+    SwitchProps lastParsedProps_;    // 上轮解析原件（零动作/主题重放基准）
 
     /**
      * @brief 计算滑块中心 x 坐标（相对 frame.x）
