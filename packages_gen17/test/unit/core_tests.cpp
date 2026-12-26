@@ -68,6 +68,7 @@
 #include "kwik/element/spinbox.h"
 #include "kwik/element/datepicker.h"
 #include "kwik/element/expansion.h"
+#include "kwik/element/g2d.h"
 #include "kwik/element/tree_menu.h"
 #include "kwik/element/layer_view.h"
 #include "kwik/element/layer_stack.h"
@@ -262,6 +263,168 @@ static void test_display_list() {
 
     list.clear();    // 全清（容量复用）
     CHECK(list.cmdCount() == 0 && list.bounds().isEmpty());
+}
+
+// ── 行为锁: G2D clip 收口 + 录制命令上界与缓冲复用 ──
+// ① 矩形单轮廓路径 clip → 录制 ClipRect 命令，重放生成 PushClip/PopClip 平衡；
+//    非矩形路径忽略并显式告警（无额外 PushClip）；save/restore 正确恢复裁剪栈。
+// ② 录制命令数在 pushCmd 处即时封顶（非重放后），溢出告警一次且重放后清空
+//    命令但保留 vector 容量；reset() 清空命令保留容量复用；溢出截断落在
+//    Save 之后不破坏 Graphics 状态栈平衡（onDraw 补齐 restore）。
+static void test_g2d_clip_and_command_bounds() {
+    ViewProps vp;
+    vp.width = 200;
+    vp.height = 100;
+    auto drawTo = [](G2D &g2d) {
+        auto dl = std::make_shared<DisplayList>();
+        Graphics g;
+        g.beginFrame();
+        g.pushSink(dl.get());
+        g2d.markAllDirty();
+        g2d.draw(g);
+        g.popSink();
+        g.endFrame();
+        return dl;
+    };
+    auto walk = [](const DisplayList &l, const std::function<void(const DrawCommand &)> &fn) {
+        std::function<void(const DisplayList &)> visit = [&](const DisplayList &cur) {
+            for (const auto &cmd : cur.commands()) fn(cmd);
+            for (const auto &[pos, child] : cur.subtrees()) {
+                (void)pos;
+                if (child) visit(*child);
+            }
+        };
+        visit(l);
+    };
+
+    // ① 矩形路径 clip + 嵌套 save/clip/restore
+    {
+        G2D g2d(vp);
+        g2d.layout(Rect{0, 0, 200, 100});
+        g2d.beginPath();
+        g2d.moveTo(20, 20);
+        g2d.lineTo(120, 20);
+        g2d.lineTo(120, 80);
+        g2d.lineTo(20, 80);
+        g2d.closePath();
+        g2d.clip();
+        g2d.fillRect(0, 0, 200, 100);    // clip 后填充矩形
+        g2d.save();
+        g2d.beginPath();
+        g2d.moveTo(40, 40);
+        g2d.lineTo(90, 40);
+        g2d.lineTo(90, 70);
+        g2d.lineTo(40, 70);
+        g2d.closePath();
+        g2d.clip();
+        g2d.fillRect(0, 0, 10, 10);
+        g2d.restore();
+        g2d.fillRect(1, 1, 2, 2);
+
+        auto dl = drawTo(g2d);
+        int pushes = 0, pops = 0;
+        bool foundClipRect = false;
+        walk(*dl, [&](const DrawCommand &cmd) {
+            if (auto *pc = std::get_if<PushClipCmd>(&cmd)) {
+                ++pushes;
+                if (std::abs(pc->rect.x - 20.0f) < 1e-3f && std::abs(pc->rect.y - 20.0f) < 1e-3f
+                    && std::abs(pc->rect.width - 100.0f) < 1e-3f && std::abs(pc->rect.height - 60.0f) < 1e-3f
+                    && pc->radius == 0.0f)
+                    foundClipRect = true;
+            } else if (std::get_if<PopClipCmd>(&cmd)) {
+                ++pops;
+            }
+        });
+        CHECK(foundClipRect);
+        CHECK(pushes == 3);    // canvas 帧裁 + 外层矩形 clip + save 内嵌套矩形 clip
+        CHECK(pops == 3);      // restore + onDraw 收尾平衡
+    }
+
+    // ② 非矩形路径 clip：显式告警并忽略（仅保留画布帧 clip）
+    {
+        G2D g2d(vp);
+        g2d.layout(Rect{0, 0, 200, 100});
+        g2d.beginPath();
+        g2d.moveTo(10, 10);
+        g2d.lineTo(100, 10);
+        g2d.lineTo(50, 80);
+        g2d.closePath();
+        g2d.clip();    // 三角形路径 → 不支持，告警一次
+        g2d.fillRect(0, 0, 20, 20);
+        auto dl = drawTo(g2d);
+        int pushes = 0;
+        walk(*dl, [&](const DrawCommand &cmd) {
+            if (std::get_if<PushClipCmd>(&cmd)) ++pushes;
+        });
+        CHECK(pushes == 1);    // 仅画布外框裁剪
+        // clip 不消费当前路径：随后 fill 仍可用同一路径
+        g2d.fill();
+        auto dl2 = drawTo(g2d);
+        bool hasFillPath = false;
+        walk(*dl2, [&](const DrawCommand &cmd) {
+            if (std::get_if<FillTrianglesCmd>(&cmd)) hasFillPath = true;
+        });
+        CHECK(hasFillPath);
+    }
+
+    // ③ 空路径 clip：无操作
+    {
+        G2D g2d(vp);
+        g2d.layout(Rect{0, 0, 200, 100});
+        g2d.clip();
+        g2d.fillRect(0, 0, 5, 5);
+        auto dl = drawTo(g2d);
+        int pushes = 0;
+        walk(*dl, [&](const DrawCommand &cmd) {
+            if (std::get_if<PushClipCmd>(&cmd)) ++pushes;
+        });
+        CHECK(pushes == 1);
+    }
+
+    // ④ 命令上界：录制期即封顶；reset 保留容量复用；溢出重放后清空保留容量
+    {
+        G2D g2d(vp);
+        g2d.layout(Rect{0, 0, 200, 100});
+        for (int i = 0; i < 64; ++i) g2d.fillRect(0, 0, 1, 1);
+        CHECK(g2d.commandCount() == 64);
+        const std::size_t cap = g2d.commandCapacity();
+        CHECK(cap >= 64);
+        g2d.reset();
+        CHECK(g2d.commandCount() == 0 && g2d.commandCapacity() == cap);    // 缓冲容量复用
+        for (int i = 0; i < 64; ++i) g2d.fillRect(0, 0, 1, 1);
+        CHECK(g2d.commandCount() == 64 && g2d.commandCapacity() == cap);
+
+        g2d.reset();
+        for (std::size_t i = 0; i < G2D::kMaxCommands; ++i) g2d.fillRect(0, 0, 1, 1);
+        CHECK(g2d.commandCount() == G2D::kMaxCommands);
+        const std::size_t fullCap = g2d.commandCapacity();
+        CHECK(fullCap >= G2D::kMaxCommands);
+        g2d.fillRect(0, 0, 2, 2);    // 超限命令录制期丢弃
+        CHECK(g2d.commandCount() == G2D::kMaxCommands);
+        auto dl = drawTo(g2d);
+        std::size_t leafCmds = 0;
+        walk(*dl, [&](const DrawCommand &) { ++leafCmds; });
+        CHECK(leafCmds >= G2D::kMaxCommands);
+        CHECK(g2d.commandCount() == 0);                           // 溢出后清空但保留容量
+        CHECK(g2d.commandCapacity() == fullCap);
+    }
+
+    // ⑤ 上界截断落在 Save 之后：重放不破坏 Graphics 状态栈平衡
+    {
+        G2D g2d(vp);
+        g2d.layout(Rect{0, 0, 200, 100});
+        for (std::size_t i = 1; i < G2D::kMaxCommands; ++i) g2d.fillRect(0, 0, 1, 1);
+        g2d.save();                           // 恰占最后槽位
+        g2d.fillRect(0, 0, 2, 2);            // 超限丢弃
+        g2d.restore();                        // RestoreC 亦丢弃（状态已弹）
+        CHECK(g2d.commandCount() == G2D::kMaxCommands);
+        auto dl = drawTo(g2d);
+        std::size_t leafCmds = 0;
+        walk(*dl, [&](const DrawCommand &) { ++leafCmds; });
+        CHECK(leafCmds >= G2D::kMaxCommands);
+        CHECK(g2d.commandCount() == 0);
+        CHECK(g2d.commandCapacity() >= G2D::kMaxCommands);
+    }
 }
 
 // ── 行为锁: View 移动构造补齐漏搬成员 ──
@@ -1218,6 +1381,127 @@ static void test_shared_font_manager_concurrent_shape_raster() {
     }
     worker.join();
     CHECK(shapedOk.load() > 0);
+}
+
+// ── 行为锁: 真实字重/样式选面 + fontFamily/fontWeight 运行时映射 ──
+static void test_text_real_weight_and_family_mapping() {
+    // ① 字重/字形解析辅助：9 档名称 + CSS 数值 + 别名同源
+    FontWeight w = FontWeight::Normal;
+    CHECK(parseFontWeight("700", w) && w == FontWeight::Bold);
+    CHECK(parseFontWeight("extra-light", w) && w == FontWeight::ExtraLight);
+    CHECK(parseFontWeight("Black", w) && w == FontWeight::Black);
+    CHECK(!parseFontWeight("bogus", w));
+    FontStyle fs = FontStyle::Normal;
+    CHECK(parseFontStyle("oblique", fs) && fs == FontStyle::Oblique);
+    CHECK(parseFontStyle("normal", fs) && fs == FontStyle::Normal);
+    CHECK(fontWeightToNumber(FontWeight::Black) == 900);
+    CHECK(std::string(fontWeightName(FontWeight::SemiBold)) == "semibold");
+
+    // 定位仓库自带 VF 字体（相对 ctest/仓库根的候选目录）
+    std::string fontDir;
+    for (const char *d : {"../../resources/fonts", "../resources/fonts", "resources/fonts",
+                          "../../../resources/fonts"}) {
+        std::ifstream probe(std::string(d) + "/NotoSansSC-Regular.ttf", std::ios::binary);
+        if (probe.good()) {
+            fontDir = d;
+            break;
+        }
+    }
+    if (!fontDir.empty()) {
+        TextRenderPipeline pipe;
+        pipe.addFontDir(fontDir);
+        FontId base = pipe.loadFont("NotoSansSC-Regular");
+        CHECK(base != kInvalidFontId);
+        if (base != kInvalidFontId) {
+            // ② fontFamily 字族名映射：Noto Sans SC 命中同一资源 VF 文件（同一 FontId）
+            CHECK(pipe.loadFont("Noto Sans SC") == base);
+
+            // ③ 可变字体按 9 档字重生成独立面（真实字重，不再共用 400 面）
+            FontId thin = pipe.resolveStyleFont(base, static_cast<int>(FontWeight::Thin));
+            FontId bold = pipe.resolveStyleFont(base, static_cast<int>(FontWeight::Bold));
+            FontId black = pipe.resolveStyleFont(base, static_cast<int>(FontWeight::Black));
+            CHECK(thin != base && bold != base && black != base);
+            CHECK(thin != bold && bold != black && thin != black);
+            CHECK(bold == pipe.resolveStyleFont(base, static_cast<int>(FontWeight::Bold)));    // 缓存命中
+
+            TextLayoutConfig cfg;
+            cfg.maxWidth = 1e9f;
+            cfg.fontWeight = static_cast<int>(FontWeight::Thin);
+            auto rThin = pipe.layoutText("Wave 你好", base, 32.0f, cfg);
+            auto cfgThin = cfg;
+            cfg.fontWeight = static_cast<int>(FontWeight::Black);
+            auto rBlack = pipe.layoutText("Wave 你好", base, 32.0f, cfg);
+            CHECK(rThin && rBlack && !rThin->glyphs.empty() && !rBlack->glyphs.empty());
+            if (rThin && rBlack && !rThin->glyphs.empty() && !rBlack->glyphs.empty()) {
+                CHECK(rThin->glyphs[0].fontId == thin);
+                CHECK(rBlack->glyphs[0].fontId == black);
+                CHECK(rThin->fontId == base);    // 基字体 ID 保持 matchesKey 口径
+                CHECK(std::abs(rThin->totalWidth - rBlack->totalWidth) > 0.01f ||
+                      std::abs(rThin->glyphs[0].width - rBlack->glyphs[0].width) > 0.01f);
+                CHECK(rThin->matchesKey("Wave 你好", base, 32.0f, cfgThin));
+                CHECK(!rThin->matchesKey("Wave 你好", base, 32.0f, cfg));
+            }
+
+            // ④ 默认 Normal 命中基字面；VF 无斜体轴 → 回落伪斜体剪切标记
+            TextLayoutConfig cfgNormal;
+            cfgNormal.maxWidth = 1e9f;
+            auto rNormal = pipe.layoutText("Hi", base, 20.0f, cfgNormal);
+            CHECK(rNormal && !rNormal->glyphs.empty() && rNormal->glyphs[0].fontId == base);
+            auto cfgItalic = cfgNormal;
+            cfgItalic.fontStyle = static_cast<int>(FontStyle::Italic);
+            auto rItalic = pipe.layoutText("Hi", base, 20.0f, cfgItalic);
+            CHECK(rItalic && !rItalic->glyphs.empty() && rItalic->glyphs[0].italic);
+        }
+    }
+
+    // ⑤ 静态字族选面（Win32 系统 Arial：Bold 挑 arialbd、Italic 挑 ariali 且不叠加伪斜体）
+    if (std::filesystem::exists("C:/Windows/Fonts/arial.ttf")) {
+        TextRenderPipeline pipe;
+        FontId arial = pipe.loadFont("Arial");
+        CHECK(arial != kInvalidFontId);
+        if (arial != kInvalidFontId) {
+            FontId arialBold = pipe.resolveStyleFont(arial, static_cast<int>(FontWeight::Bold));
+            FontId arialItalic = pipe.resolveStyleFont(arial, static_cast<int>(FontWeight::Normal),
+                                                       static_cast<int>(FontStyle::Italic));
+            CHECK(arialBold != arial);
+            CHECK(arialItalic != arial);
+            CHECK(pipe.isItalicFace(arialItalic));
+            CHECK(!pipe.isItalicFace(arial));
+            TextLayoutConfig cfg;
+            cfg.maxWidth = 1e9f;
+            cfg.fontStyle = static_cast<int>(FontStyle::Italic);
+            auto r = pipe.layoutText("Hi", arial, 20.0f, cfg);
+            CHECK(r && !r->glyphs.empty() && r->glyphs[0].fontId == arialItalic);
+            CHECK(!r->glyphs[0].italic);    // 真实斜体 face 不叠加伪斜体剪切
+            TextLayoutConfig cfgBold;
+            cfgBold.maxWidth = 1e9f;
+            cfgBold.fontWeight = static_cast<int>(FontWeight::Bold);
+            auto rb = pipe.layoutText("Hi", arial, 20.0f, cfgBold);
+            CHECK(rb && !rb->glyphs.empty() && rb->glyphs[0].fontId == arialBold);
+        }
+    }
+
+    // ⑥ 组件运行时映射（Text/Button）：fontWeight/fontFamily 读写与排版缓存失效
+    {
+        Text txt;
+        CHECK(txt.setProperty("fontWeight", "700"));
+        CHECK(txt.getProperty("fontWeight") == "bold");
+        CHECK(txt.setProperty("fontWeight", "900"));
+        CHECK(txt.getProperty("fontWeight") == "black");
+        CHECK(txt.setProperty("fontStyle", "oblique"));
+        CHECK(txt.getProperty("fontStyle") == "oblique");
+        CHECK(txt.setProperty("fontFamily", "Arial"));
+        CHECK(txt.getProperty("fontFamily") == "Arial");
+        CHECK(!txt.setProperty("fontWeight", "not-a-weight"));
+
+        Button btn;
+        btn.setProperty("fontWeight", "medium");
+        CHECK(btn.textContent().fontWeight == FontWeight::Medium);
+        CHECK(btn.getProperty("fontWeight") == "medium");
+        btn.setProperty("fontFamily", "Noto Sans SC");
+        CHECK(btn.textContent().fontFamily == "Noto Sans SC");
+        CHECK(btn.getProperty("fontFamily") == "Noto Sans SC");
+    }
 }
 
 // ── 行为锁: 动画帧路由与 shadow 总线写入 ──
@@ -9658,6 +9942,7 @@ int main() {
     test_frameless_hit_test();
     test_prop_meta_consistency();
     test_display_list();
+    test_g2d_clip_and_command_bounds();
     test_view_move_constructor();
     test_graphics_move_constructor();
     test_command_queue_wake_protocol();    // 渲染队列提交/停止唤醒协议（阻塞回归锁）
@@ -9672,6 +9957,7 @@ int main() {
     test_text_cache_unfittable_entries_bounded();
     test_text_pipeline_domain_contexts();
     test_shared_font_manager_concurrent_shape_raster();
+    test_text_real_weight_and_family_mapping();
     test_animation_frame_and_shadow_write();
     test_b2_width_pct_and_aliases();
     test_b2b_numeric_entries();

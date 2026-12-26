@@ -38,7 +38,11 @@
         // 字体注册与查询
         // ═══════════════════════════════════════════════════════════
 
-        FontId loadFont(const std::string& path, int faceIndex = 0);
+        /** @brief 加载字体（路径/文件名/系统字族名均可，后者按平台目录映射）
+         *  @param weight CSS 数值字重 100..900（可变字体按此设 wght；静态字族
+         *                由 resolveStyleFont 按字重选同族变体文件）
+         */
+        FontId loadFont(const std::string& path, int faceIndex = 0, int weight = 400);
         /** @brief 加载平台系统默认字体（Win=微软雅黑 / macOS=苹方 /
          *         Linux=Noto CJK）。混合字体策略（Flutter 式）：主字体优先
          *         系统默认——观感与系统一致且零捆绑驻留
@@ -47,6 +51,20 @@
         FontId loadSystemDefaultFont();
         FontId findFont(const std::string& familyName) const;
         TextFace* getFace(FontId fid) const;
+
+        // ═══════════════════════════════════════════════════════════
+        // 字重/字形样式选面（真实字重渲染）
+        // ═══════════════════════════════════════════════════════════
+
+        /** @brief 按字重/字形样式解析同族字面（FontWeight 枚举 0..8 / FontStyle 0..2）
+         *
+         * 可变字体：按目标 CSS 数值字重设置 wght 轴并缓存独立 FontId；
+         * 静态字族：在配置 fontDirs/系统字体目录中按字重/斜体选最接近变体文件；
+         * 无匹配变体时回落 base（斜体由渲染管线按伪斜体剪切兜底）。
+         */
+        FontId resolveStyleFont(FontId base, int fontWeight, int fontStyle = 0);
+        /** @brief 该 FontId 是否真实斜体字面（真实斜体不再叠加伪斜体剪切） */
+        bool isItalicFace(FontId fid) const;
 
         /** @brief 当前主字体（线程安全；多窗口共享同一 FontManager） */
         FontId activeFont() const;
@@ -76,12 +94,29 @@
         FontMetrics getMetrics(FontId font, float fontSize);
 
     private:
+        /** @brief 每个 FontId 对应的选面/样式元数据（与 faces_ 同序） */
+        struct FaceRecord {
+            std::string path;
+            int faceIndex = 0;
+            int numericWeight = 400;
+            bool variableWeight = false;
+            bool italicFace = false;
+            std::string familyNorm;
+        };
+
+        /** @brief 创建或复用 (path, faceIndex, numericWeight) 字面（调用方持锁） */
+        FontId createOrGetFaceLocked(const std::string& resolved, int faceIndex, int numericWeight);
+
         FT_Library ftLib_ = nullptr;
 
         std::vector<std::unique_ptr<FreeTypeTextFace>> faces_;
+        std::vector<FaceRecord> faceRecords_;
         std::unordered_map<std::string, FontId> nameToId_;      // 名字→id 记忆化（命中免磁盘探测）
         std::unordered_map<std::string, FontId> pathToId_;
         std::unordered_map<FontId, FontId> fallbackChain_;
+        std::unordered_map<std::string, bool> pathVariable_;    // path#faceIndex → 是否含 wght 轴
+        std::unordered_map<std::uint64_t, FontId> styleCache_;  // base+字重+样式 → 样式 FontId
+        mutable std::unordered_map<std::string, std::vector<std::string>> dirFontFiles_;    // 目录字体清单缓存
         FontId nextId_ = 1;
         FontId activeFont_ = kInvalidFontId;
         std::vector<std::string> fontDirs_;

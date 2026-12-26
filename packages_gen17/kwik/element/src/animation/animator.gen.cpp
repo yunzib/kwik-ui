@@ -77,6 +77,11 @@ TypedProp lerpProp(const TypedProp &from, const TypedProp &to, float t) {
 // ═══════════════════════════════════════════════════════════════════════════
 namespace {
 
+/// 单调时钟当前秒数（与 AnimationEngine / 主循环 realtimeSec 同源）
+double steadyNowSec() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 /// 应用插值结果到目标 View（通过 anim.target_ 直接写入）
 void applyToTarget(const ActiveAnimation& anim, const TypedProp& val) {
     auto* target = static_cast<View*>(anim.target_);
@@ -150,8 +155,8 @@ bool ActiveAnimation::tick(double now) {
         // ——— Altrenate 模式：切换方向 ———
         if (direction == AnimDirection::Alternate) { isReversing = !isReversing; }
 
-        // ——— 重置时间进入下一轮循环 ———
-        startTime = now;
+        // ——— 重置时间进入下一轮循环（delay 仅首轮等待，循环轮不再重复延迟）——
+        startTime = now - delay;
         pauseOffset = 0.0;
         return true;
     }
@@ -164,22 +169,26 @@ bool ActiveAnimation::tick(double now) {
 }
 
 void ActiveAnimation::pause() {
-    if (state == Running) {
-        // 记录当前已流逝的时间，下次 resume 时恢复
-        // pauseOffset 保持启用，使 elapsed 计算不前进
+    if (state == Pending || state == Running) {
+        // 记录暂停时刻：elapsed 以 pauseStartTime 冻结，resume 时把实际
+        // 暂停时长折算进 pauseOffset，保持暂停前的进度继续播放
+        pauseStartTime = steadyNowSec();
         state = Paused;
     }
 }
 
 void ActiveAnimation::resume() {
-    if (state == Paused) {
-        // startTime 已在 AnimationEngine::resume() 中调整，
-        // 直接切回 Running 即可，tick 会继续正常计算
-        state = Running;
-    }
+    if (state != Paused) return;
+    const double now = steadyNowSec();
+    const double pausedFor = now - pauseStartTime;
+    if (pausedFor > 0.0) pauseOffset += pausedFor;
+    // 延迟期暂停：恢复后仍是 Pending（由 update Phase 1 到期切 Running）
+    const double elapsed = now - startTime - pauseOffset;
+    state = (elapsed >= delay) ? Running : Pending;
 }
 
 void ActiveAnimation::seek(float progress) {
+    if (state == Finished) return;
     progress = std::clamp(progress, 0.0f, 1.0f);
 
     // 计算目标 progress 对应的值
@@ -206,8 +215,12 @@ void ActiveAnimation::seek(float progress) {
     // 通过 target_ 直接写入
     if (target_) static_cast<View*>(target_)->applyAnimationFrame(prop, targetValue);
 
-    // 调整时间偏移，使后续 tick 从 seek 位置继续
-    pauseOffset = startTime + delay + duration * progress;
+    // 重设时间轴锚点，使 anchor 时刻 elapsed = delay + duration * progress，
+    // 后续 tick 从该位置继续（暂停态以冻结时刻 pauseStartTime 为锚点）
+    const double anchor = (state == Paused) ? pauseStartTime : steadyNowSec();
+    const double span = duration > 0.0 ? duration * static_cast<double>(progress) : 0.0;
+    pauseOffset = 0.0;
+    startTime = anchor - delay - span;
 }
 
 void ActiveAnimation::setDirection(AnimDirection dir) {
@@ -216,13 +229,12 @@ void ActiveAnimation::setDirection(AnimDirection dir) {
 }
 
 float ActiveAnimation::progress() const {
-    // 粗略估算（不精确，但足够用于 UI 查询）
     if (state == Finished) return 1.0f;
-    if (state == Pending) return 0.0f;
-    // Running / Paused: 从 startTime 计算
-    double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    double elapsed = now - startTime - pauseOffset;
+    // Paused 用暂停时刻冻结进度；Pending/Running 按当前时刻计算
+    const double now = (state == Paused) ? pauseStartTime : steadyNowSec();
+    const double elapsed = now - startTime - pauseOffset;
     if (elapsed < delay) return 0.0f;
-    double local = (elapsed - delay) / duration;
+    if (duration <= 0.0) return 1.0f;
+    const double local = (elapsed - delay) / duration;
     return static_cast<float>(std::clamp(local, 0.0, 1.0));
 }

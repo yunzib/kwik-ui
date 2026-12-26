@@ -269,10 +269,11 @@ void Table::drawHeader(Graphics &g, float x, float y, float w, float h, const st
     // 表头背景
     g.drawRect(Rect{x, y, w, h}, bg);
 
-    // 获取 TextRenderPipeline 实例，首次调用时初始化 fontId_
+    // 获取 TextRenderPipeline 实例，首次调用时按 fontFamily 解析字族基字面
     auto &pipe = TextRenderPipeline::instance();
     if (fontId_ == kInvalidFontId) {
-        fontId_ = pipe.activeFont();
+        FontId resolved = pipe.loadFont(tp_.fontFamily);
+        fontId_ = resolved != kInvalidFontId ? resolved : pipe.activeFont();
         if (fontId_ == kInvalidFontId) return;    // 无可用字体，跳过文字
     }
 
@@ -338,10 +339,11 @@ void Table::drawRow(Graphics &g, float x, float y, float h, const std::vector<fl
     // 行背景（斑马纹）
     if (isStriped) { g.drawRect(Rect{x, y, contentWidth_, h}, tp_.stripeColor); }
 
-    // 获取 TextRenderPipeline 实例
+    // 获取 TextRenderPipeline 实例（fontFamily 字族基字面懒加载）
     auto &pipe = TextRenderPipeline::instance();
     if (fontId_ == kInvalidFontId) {
-        fontId_ = pipe.activeFont();
+        FontId resolved = pipe.loadFont(tp_.fontFamily);
+        fontId_ = resolved != kInvalidFontId ? resolved : pipe.activeFont();
         if (fontId_ == kInvalidFontId) return;
     }
 
@@ -679,6 +681,8 @@ void Table::fireRowClick(int index) {
 std::string Table::getProperty(const char *name) const {
     if (strcmp(name, "rowCount") == 0) { return std::to_string(rowCount()); }
     if (strcmp(name, "scrollY") == 0) { return std::to_string(scrollY_); }
+    if (strcmp(name, "fontFamily") == 0) return tp_.fontFamily;
+    if (strcmp(name, "fontSize") == 0) return std::to_string(tp_.fontSize);
     return View::getProperty(name);
 }
 
@@ -690,6 +694,25 @@ bool Table::setPropertyTyped(const char *name, const TypedProp &value) {
         physY_.stop();
         dragging_ = false;
         setScrollY(*v);
+        return true;
+    }
+    // 字体运行时映射：fontFamily 重新解析字族，fontSize 触发重排重绘
+    if (strcmp(name, "fontFamily") == 0) {
+        if (auto *s = std::get_if<std::string>(&value)) {
+            tp_.fontFamily = *s;
+            fontId_ = kInvalidFontId;
+            markDirty();
+            requestLayout();
+            return true;
+        }
+        return false;
+    }
+    if (strcmp(name, "fontSize") == 0) {
+        auto v = typedToFloat(value);
+        if (!v || *v <= 0.0f || !std::isfinite(*v)) return false;
+        tp_.fontSize = *v;
+        markDirty();
+        requestLayout();
         return true;
     }
     return View::setPropertyTyped(name, value);

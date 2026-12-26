@@ -117,10 +117,12 @@ public:
 
     /** @brief 暂停整组（组内所有动画） */
     void pauseGroup(std::uint64_t groupId);
-    /** @brief 恢复整组 */
+    /** @brief 恢复整组（从各自暂停进度继续） */
     void resumeGroup(std::uint64_t groupId);
     /** @brief 整组跳转到指定进度 */
     void seekGroup(std::uint64_t groupId, float progress);
+    /** @brief 整组改变播放方向 */
+    void setDirectionGroup(std::uint64_t groupId, AnimDirection dir);
     /** @brief 组内是否有活跃动画 */
     bool groupRunning(std::uint64_t groupId) const;
     /** @brief 组进度（组内首动画，粗略估计） */

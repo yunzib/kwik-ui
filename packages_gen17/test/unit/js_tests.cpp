@@ -25,6 +25,7 @@
 #include "kwik/element/image.h"
 #include "kwik/element/layer_stack.h"
 #include "kwik/element/animation/animation_engine.h"
+#include "kwik/element/animation/animator.h"
 #include "kwik/element/dropdown.h"
 #include "kwik/element/text.h"
 #include "kwik/element/table.h"
@@ -2148,6 +2149,227 @@ static void test_textview_placeholder_linekeys_paste() {
     }
 }
 
+// ── 行为锁: 26 文本编辑一致性（跨 run 删除/选区样式 + Home/End 行级边界）──
+// 覆盖：光标在 run 边界 Delete 不得误删前一 run；多字节跨 run 删除；
+// 跨 run 选区删除保留末 run 后缀样式；TextView 空行/未布局视觉行 Home/End；
+// TextArea 未布局（frame 宽 0）与硬换行行级 Home/End。
+static void test_text_edit_consistency_26() {
+    auto &pipe_ = TextRenderPipeline::instance();
+    pipe_.addFontDir("resources/fonts");
+    FontId fid = pipe_.loadFont("NotoSansSC-Regular");
+    CHECK(fid != kInvalidFontId);
+
+    auto key = [](View &v, std::uint32_t vk, std::uint32_t mods = 0) {
+        DispatchEvent ev;
+        ev.type = DispatchEvent::Type::KeyAction;
+        ev.keyCode = vk;
+        ev.modifiers = mods;
+        v.onEvent(ev);
+    };
+    auto type = [](View &v, char ch) {
+        DispatchEvent ev;
+        ev.type = DispatchEvent::Type::CharInput;
+        ev.charCode = static_cast<std::uint32_t>(ch);
+        v.onEvent(ev);
+    };
+
+    // ① TextView 跨 run 光标边界 Delete：删 run1 首字符而非整个 run0
+    {
+        TextViewProps tp;
+        TextRun r0;
+        r0.text = "ab";
+        r0.style.fontWeight = FontWeight::Bold;
+        TextRun r1;
+        r1.text = "cd";
+        r1.style.fontWeight = FontWeight::Normal;
+        tp.content = {r0, r1};
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        vp.padding = EdgeInsets{4};
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 220, 80});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 36);    // Home：行首
+        key(vv, 39);    // →
+        key(vv, 39);    // →：run0/run1 边界（字节 2）
+        key(vv, 46);    // Delete：应删 'c'（run1）
+        CHECK(tv.value() == "abd");
+        const auto &runs = tv.runs();
+        CHECK(runs.size() == 2);
+        if (runs.size() == 2) {
+            CHECK(runs[0].text == "ab" && runs[0].style.fontWeight == FontWeight::Bold);
+            CHECK(runs[1].text == "d" && runs[1].style.fontWeight == FontWeight::Normal);
+        }
+    }
+
+    // ② 多字节字符跨 run Delete：按完整 UTF-8 码点从 run1 删除，不伤 run0
+    {
+        TextViewProps tp;
+        TextRun r0;
+        r0.text = "ab";
+        TextRun r1;
+        r1.text = "你好";
+        tp.content = {r0, r1};
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 220, 80});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 36);
+        key(vv, 39);
+        key(vv, 39);
+        key(vv, 46);    // 删“你”（3B）
+        CHECK(tv.value() == "ab好");
+        CHECK(tv.runs().size() == 2 && tv.runs()[0].text == "ab" && tv.runs()[1].text == "好");
+    }
+
+    // ③ 跨 run 选区删除：剩余后缀保持末 run 样式（不被并入首 run 样式）
+    {
+        TextViewProps tp;
+        TextRun r0;
+        r0.text = "ab";
+        r0.style.fontWeight = FontWeight::Bold;
+        TextRun r1;
+        r1.text = "cd";
+        r1.style.fontWeight = FontWeight::Normal;
+        tp.content = {r0, r1};
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 220, 80});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 36);                // Home
+        key(vv, 39, 0x02);          // Shift+→
+        key(vv, 39, 0x02);
+        key(vv, 39, 0x02);          // 选区 "abc"
+        key(vv, 46);                // Delete 选区
+        CHECK(tv.value() == "d");
+        CHECK(tv.runs().size() == 1);
+        if (!tv.runs().empty()) {
+            CHECK(tv.runs()[0].text == "d" && tv.runs()[0].style.fontWeight == FontWeight::Normal);
+        }
+    }
+
+    // ④ TextView 未布局（frame 宽 0）+ 空行：Home/End 仍按逻辑/视觉行定位
+    {
+        TextViewProps tp;
+        tp.value = "ab\ncd";
+        TextView tv(ViewProps{}, tp);    // 不 layout
+        tv.focus();
+        View &vv = tv;
+        key(vv, 35);    // End：首行尾（"ab" 后、\n 前）
+        key(vv, 40);    // ↓：第二行
+        key(vv, 36);    // Home：第二行首
+        type(vv, 'Z');
+        CHECK(tv.value() == "ab\nZcd");
+    }
+    {
+        TextViewProps tp;
+        tp.value = "ab\n\ncd";
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 100;
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 220, 100});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 35);    // End 首行
+        key(vv, 40);    // ↓ 进入空行
+        key(vv, 36);    // Home 空行行首（第二换行前）
+        type(vv, 'Z');
+        CHECK(tv.value() == "ab\nZ\ncd");    // 空行未被吞、Home/End 行级生效
+    }
+
+    // ⑤ TextArea 未布局（frame 宽 0）Home 仍按行级（第二行首），非文档头/字符级
+    {
+        TextAreaProps tp;
+        tp.value = "ab\ncd";
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        vp.padding = EdgeInsets{4};
+        TextArea ta(vp, tp);    // 不 layout
+        ta.focus();             // 光标置文末（第二行尾）
+        View &vv = ta;
+        key(vv, 36);    // Home：第二行首
+        type(vv, 'Z');
+        CHECK(ta.value() == "ab\nZcd");
+    }
+    {
+        TextAreaProps tp;
+        tp.value = "ab\n\ncd";
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        vp.padding = EdgeInsets{4};
+        TextArea ta(vp, tp);
+        ta.focus();
+        View &vv = ta;
+        key(vv, 36);    // Home：末行首
+        type(vv, 'Z');
+        CHECK(ta.value() == "ab\n\nZcd");
+    }
+
+    // ⑥ TextArea 行级 End：首行 End 停在行尾（\n 前），非文档尾
+    {
+        TextAreaProps tp;
+        tp.value = "ab\ncd";
+        ViewProps vp;
+        vp.width = 220;
+        vp.height = 80;
+        vp.padding = EdgeInsets{4};
+        TextArea ta(vp, tp);
+        ta.layout(Rect{0, 0, 220, 80});
+        ta.focus();     // 文末第二行
+        View &vv = ta;
+        key(vv, 36);    // Home：第二行首
+        key(vv, 38);    // ↑：第一行同列（行首）
+        key(vv, 35);    // End：第一行尾（"ab" 后、\n 前）
+        type(vv, 'X');
+        CHECK(ta.value() == "abX\ncd");
+    }
+
+    // ⑦ 软换行视觉行：TextView End/TextArea Home 不退回文档首尾
+    {
+        TextViewProps tp;
+        tp.value = "WWWWWWWWWW";
+        ViewProps vp;
+        vp.width = 60;
+        vp.height = 120;
+        vp.padding = EdgeInsets{0};
+        TextView tv(vp, tp);
+        tv.layout(Rect{0, 0, 60, 120});
+        tv.focus();
+        View &vv = tv;
+        key(vv, 35);    // End：首个视觉行尾（非文档尾 10）
+        type(vv, 'X');
+        std::size_t pos = tv.value().find('X');
+        CHECK(pos != std::string::npos && pos > 0 && pos < 10);
+    }
+    {
+        TextAreaProps tp;
+        tp.value = "abcdefghijkl";
+        ViewProps vp;
+        vp.width = 60;
+        vp.height = 120;
+        vp.padding = EdgeInsets{0};
+        TextArea ta(vp, tp);
+        ta.layout(Rect{0, 0, 60, 120});
+        ta.focus();     // 文末（末视觉行）
+        View &vv = ta;
+        key(vv, 36);    // Home：末视觉行行首（非文档头 0）
+        type(vv, 'Z');
+        std::size_t pos = ta.value().find('Z');
+        CHECK(pos != std::string::npos && pos > 0 && pos < 12);
+    }
+}
+
 // ── 行为锁: TextView 字形墨迹水平 bearing/x_offset（j 不再右偏压相邻字形）──
 // 回归：LineGlyph.x 是行内落笔位，而 ShapedGlyph.x 才是"落笔 + x_offset +
 // horiBearingX"的墨迹原点。onDraw 曾直接用落笔 x 覆盖 sg.x，丢掉负 bearing
@@ -2821,6 +3043,139 @@ static void test_view_dtor_stops_animations() {
 
     // 服务指针先行离场（与运行时 teardown 同合同：先 detach 再销毁树；
     // 缺失则 root 析构经 kSvcAnimEngine 直指已出栈 engine，越栈读）
+    root->setTreeService(View::kSvcAnimEngine, nullptr);
+    g_ctx->setUserPointer(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 动画控制面 JS 导出（pause / resume / seek / setDirection）──
+// animate() 返回的 Promise 上挂四个控制闭包（捕获组 ID，路由 engine *Group）：
+// ① pause 冻结时间/属性值；② resume 从暂停进度续播且不重置 startTime；
+// ③ seek 立即写该进度值并让后续 tick 从该位置继续（旧公式会把时间轴推成
+// 负 elapsed 冻结）；④ setDirection reverse/forward 翻转插值端点；
+// ⑤ 非法参数抛 TypeError；⑥ 控制方法不影响自然完成与 Promise resolve。
+static void test_animation_control_js_export() {
+    reset_callbacks();
+
+    auto root = std::make_unique<View>();
+    auto child = std::make_unique<View>();
+    View *target = child.get();
+    child->props.id = "anim-ctl";
+    child->props.opacity = 1.0f;
+    root->addChild(std::move(child));
+    g_ctx->setUserPointer(root.get());
+
+    AnimationEngine engine;
+    root->setTreeService(View::kSvcAnimEngine, &engine);
+    JSContext *c = g_ctx->getPtr();
+
+    auto nowSec = []() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+
+    CHECK(eval_module("anim_control_fixture.mjs", R"JS(
+import { animate } from 'kwikui';
+const anim = animate('anim-ctl', { opacity: 0.0 }, { duration: 1.0, easing: 'linear' });
+globalThis.__animCtl = {
+    pause: typeof anim.pause === 'function' ? 1 : 0,
+    resume: typeof anim.resume === 'function' ? 1 : 0,
+    seek: typeof anim.seek === 'function' ? 1 : 0,
+    dir: typeof anim.setDirection === 'function' ? 1 : 0,
+    then: typeof anim.then === 'function' ? 1 : 0,
+};
+globalThis.__animPause = () => anim.pause();
+globalThis.__animResume = () => anim.resume();
+globalThis.__animSeekHalf = () => anim.seek(0.5);
+globalThis.__animSeekQuarter = () => anim.seek(0.25);
+globalThis.__animSeekOne = () => anim.seek(1.0);
+globalThis.__animDirForward = () => anim.setDirection('forward');
+globalThis.__animDirReverse = () => anim.setDirection('reverse');
+globalThis.__animDirAlternate = () => anim.setDirection('alternate');
+globalThis.__animBadSeek = () => { try { anim.seek('0.5'); return 0; } catch (e) { return e instanceof TypeError ? 1 : 2; } };
+globalThis.__animBadSeekNaN = () => { try { anim.seek(NaN); return 0; } catch (e) { return e instanceof TypeError ? 1 : 2; } };
+globalThis.__animBadDir = () => { try { anim.setDirection('sideways'); return 0; } catch (e) { return e instanceof TypeError ? 1 : 2; } };
+globalThis.__animMissingSeek = () => { try { anim.seek(); return 0; } catch (e) { return e instanceof TypeError ? 1 : 2; } };
+globalThis.__animDetachedPause = () => { const p = anim.pause; p(); };
+globalThis.__animDone = -1;
+anim.then((r) => { globalThis.__animDone = r.completed ? 1 : 0; }, () => { globalThis.__animDone = 2; });
+    export default null;
+)JS"));
+
+    CHECK(globalIntField(c, "__animCtl", "pause") == 1);
+    CHECK(globalIntField(c, "__animCtl", "resume") == 1);
+    CHECK(globalIntField(c, "__animCtl", "seek") == 1);
+    CHECK(globalIntField(c, "__animCtl", "dir") == 1);
+    CHECK(globalIntField(c, "__animCtl", "then") == 1);    // 仍为 thenable Promise
+
+    auto animIt = engine.begin();
+    CHECK(animIt != engine.end());
+    ActiveAnimation *anim = animIt->get();
+    CHECK(anim->state == ActiveAnimation::Running);
+
+    // ① pause 冻结时间与属性值：即使 update 推进大时间戳也不改变
+    callGlobalVoid(c, "__animPause");
+    CHECK(anim->state == ActiveAnimation::Paused);
+    CHECK(anim->progress() < 0.01f);
+    engine.update(nowSec() + 5.0, root.get());
+    CHECK(std::abs(target->props.opacity - 1.0f) < 1e-4f);
+
+    // ② resume 从暂停进度续播：startTime 不被重置，0.4 进度续到下一帧
+    const double beforeResume = nowSec();
+    anim->startTime = beforeResume - 0.4;
+    anim->pauseStartTime = beforeResume;
+    anim->pauseOffset = 0.0;
+    callGlobalVoid(c, "__animResume");
+    CHECK(anim->state == ActiveAnimation::Running);
+    CHECK(std::abs(anim->startTime - (beforeResume - 0.4)) < 1e-9);
+    const double afterResume = nowSec();
+    CHECK(anim->pauseOffset >= 0.0 && anim->pauseOffset < 0.05);
+    engine.update(afterResume, root.get());
+    CHECK(std::abs(target->props.opacity - 0.6f) < 0.05f);
+
+    // ③ seek 立即写入 0.5 且后续 tick 从 0.5 前进到 0.75
+    callGlobalVoid(c, "__animSeekHalf");
+    CHECK(std::abs(target->props.opacity - 0.5f) < 1e-4f);
+    const double afterSeek = nowSec();
+    engine.update(afterSeek + 0.25, root.get());
+    CHECK(std::abs(target->props.opacity - 0.25f) < 0.05f);
+
+    // ④ setDirection：reverse 从 to→from 插值，forward 恢复 from→to
+    callGlobalVoid(c, "__animDirReverse");
+    CHECK(anim->direction == AnimDirection::Reverse && anim->isReversing);
+    callGlobalVoid(c, "__animSeekQuarter");
+    CHECK(std::abs(target->props.opacity - 0.25f) < 1e-4f);
+    callGlobalVoid(c, "__animDirForward");
+    CHECK(anim->direction == AnimDirection::Forward && !anim->isReversing);
+    callGlobalVoid(c, "__animSeekQuarter");
+    CHECK(std::abs(target->props.opacity - 0.75f) < 1e-4f);
+    callGlobalVoid(c, "__animDirAlternate");
+    CHECK(anim->direction == AnimDirection::Alternate && !anim->isReversing);
+
+    // ⑤ 参数校验：非数字/NaN/缺参 seek 与非法方向均抛 TypeError
+    CHECK(callGlobalInt(c, "__animBadSeek") == 1);
+    CHECK(callGlobalInt(c, "__animBadSeekNaN") == 1);
+    CHECK(callGlobalInt(c, "__animBadDir") == 1);
+    CHECK(callGlobalInt(c, "__animMissingSeek") == 1);
+
+    // 解构取出的闭包不依赖 this，仍作用于同一组
+    callGlobalVoid(c, "__animDetachedPause");
+    CHECK(anim->state == ActiveAnimation::Paused);
+    callGlobalVoid(c, "__animResume");
+    CHECK(anim->state == ActiveAnimation::Running);
+
+    // ⑥ 控制操作后仍可自然完成并 resolve Promise {completed:true}
+    callGlobalVoid(c, "__animSeekOne");
+    CHECK(std::abs(target->props.opacity - 0.0f) < 1e-4f);
+    engine.update(nowSec() + 0.01, root.get());
+    g_ctx->processMicrotasks();
+    CHECK(globalInt(c, "__animDone") == 1);
+    CHECK(!engine.hasActiveAnimation("anim-ctl"));
+
+    // 组完成后控制方法 no-op（不崩溃）
+    callGlobalVoid(c, "__animPause");
+    callGlobalVoid(c, "__animResume");
+    CHECK(true);
+
     root->setTreeService(View::kSvcAnimEngine, nullptr);
     g_ctx->setUserPointer(nullptr);
     teardown_callbacks();
@@ -5192,6 +5547,7 @@ int main() {
 #endif
     test_layer_view_dtor_unregisters();
     test_view_dtor_stops_animations();
+    test_animation_control_js_export();
     test_component_state_machine_guards();
     test_scrollview_ensure_visible();     // ScrollView ensureVisible 最小位移/边界收口（纯几何，无 VM）
     test_incremental_ref_raw_wire();
@@ -5207,6 +5563,7 @@ int main() {
     test_scroll_events_js_surface();
     test_textview_draw_ink_in_box();       // 置末段：真字体（加载后不再有文本度量类测试）
     test_textview_placeholder_linekeys_paste();    // 置末段：真字体（placeholder 绘制/Home-End/粘贴校验）
+    test_text_edit_consistency_26();       // 置末段：真字体（跨 run 删除/选区样式 + Home/End 行级）
     test_textview_glyph_ink_offset();      // 置末段：真字体（TextView j 字形负 bearing 水平定位）
     test_reveal_text_scroll_lock();        // 置末段：真字体 + JS revealText 端到端
     test_dropdown_menu_width_autofit();    // 置末段：真字体 + Dropdown 菜单宽度自适应

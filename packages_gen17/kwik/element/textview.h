@@ -293,6 +293,8 @@ private:
 
     void rebuild_();                         ///< content_ → plainText_ → runShapes_
     void rebuildLines_(float availWidth);    ///< runShapes_ → lines_
+    /** @brief 键盘 Home/End 前确保视觉行已建（未布局时用显式宽/大宽度兜底） */
+    void ensureLinesForNavigation_();
     void refreshHighlights_();               ///< highlightNeedle_ 在 plainText_ 上重扫 highlights_（编辑后偏移自愈）
 
     // 编辑操作（直接修改 content_）
@@ -301,6 +303,8 @@ private:
     void deleteBeforeCursor_();
     void deleteAfterCursor_();
     void deleteSelection_();
+    /** @brief 按纯文本字节区间 [s,e) 删除，跨 run 保留首尾未删片段的样式/链接身份 */
+    void erasePlainRange_(std::size_t s, std::size_t e);
 
     /** @brief 选区平文本（s..e 字节区间 substr；无选区返回全文 plainText_） */
     std::string selectionString_() const;

@@ -121,10 +121,8 @@ JSValue makeTextViewRunsEvent(JSContext *ctx, TextView &tv) {
         kwik_snprintf(buf, sizeof(buf), "%.1f", run.style.fontSize);
         JS_SetPropertyStr(ctx, obj, "fontSize", JS_NewString(ctx, buf));
 
-        JS_SetPropertyStr(ctx, obj, "fontWeight",
-                          JS_NewString(ctx, run.style.fontWeight == FontWeight::Bold ? "bold" : "normal"));
-        JS_SetPropertyStr(ctx, obj, "fontStyle",
-                          JS_NewString(ctx, run.style.fontStyle == FontStyle::Italic ? "italic" : "normal"));
+        JS_SetPropertyStr(ctx, obj, "fontWeight", JS_NewString(ctx, fontWeightName(run.style.fontWeight)));
+        JS_SetPropertyStr(ctx, obj, "fontStyle", JS_NewString(ctx, fontStyleName(run.style.fontStyle)));
         JS_SetPropertyStr(ctx, obj, "underline", JS_NewBool(ctx, run.style.underline ? 1 : 0));
         JS_SetPropertyStr(ctx, obj, "strikethrough", JS_NewBool(ctx, run.style.strikethrough ? 1 : 0));
 

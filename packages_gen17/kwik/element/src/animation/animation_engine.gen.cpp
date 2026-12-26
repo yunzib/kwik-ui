@@ -107,6 +107,11 @@ void AnimationEngine::seekGroup(std::uint64_t groupId, float p) {
     if (git == groups_.end()) return;
     for (auto id : git->second) seek(id, p);
 }
+void AnimationEngine::setDirectionGroup(std::uint64_t groupId, AnimDirection dir) {
+    auto git = groups_.find(groupId);
+    if (git == groups_.end()) return;
+    for (auto id : git->second) setDirection(id, dir);
+}
 bool AnimationEngine::groupRunning(std::uint64_t groupId) const {
     auto git = groups_.find(groupId);
     if (git == groups_.end()) return false;
@@ -219,13 +224,7 @@ void AnimationEngine::pause(std::uint64_t id) {
 
 void AnimationEngine::resume(std::uint64_t id) {
     auto it = findAnim(id);
-    if (it != animations_.end()) {
-        // 计算暂停期间跨越的时间，调整 startTime
-        auto &anim = *it;
-        double pauseDuration = nowSec() - (anim->startTime + anim->pauseOffset);
-        if (pauseDuration > 0) { anim->startTime += pauseDuration; }
-        anim->resume();
-    }
+    if (it != animations_.end()) { (*it)->resume(); }
 }
 
 void AnimationEngine::stop(std::uint64_t id, bool writeFinal) {
@@ -325,7 +324,7 @@ std::int64_t AnimationEngine::nextDelayMs(double realtimeSec) const {
     for (const auto &a : animations_) {
         if (a->state == ActiveAnimation::Running) return 0;    // 需要下一帧推进
         if (a->state != ActiveAnimation::Pending) continue;    // Paused/Finished 不唤醒
-        const double remain = a->startTime + a->delay - realtimeSec;
+        const double remain = a->startTime + a->pauseOffset + a->delay - realtimeSec;
         const std::int64_t ms =
             remain <= 0.0 ? 0 : static_cast<std::int64_t>(std::ceil(remain * 1000.0));
         if (best < 0 || ms < best) best = ms;
@@ -342,11 +341,10 @@ void AnimationEngine::update(double realtimeSec, void* root) {
     // ——— Phase 1: Pending → Running 切换 ———
     for (auto &a : animations_) {
         if (a->state == ActiveAnimation::Pending) {
-            double elapsed = realtimeSec - a->startTime;
-            if (elapsed >= a->delay) {
-                a->state = ActiveAnimation::Running;
-                a->startTime = realtimeSec;    // 重置计时起点
-            }
+            // 不重置 startTime：tick 仍从 startTime 计算 elapsed 并扣除 delay，
+            // 重置会把 delay 重复计算一次（延迟动画多等一个 delay）
+            const double elapsed = realtimeSec - a->startTime - a->pauseOffset;
+            if (elapsed >= a->delay) { a->state = ActiveAnimation::Running; }
         }
     }
 

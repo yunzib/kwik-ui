@@ -25,6 +25,8 @@ Size Button::onMeasure(Constraints constraints) {
     if (fid == kInvalidFontId) fid = pipe.activeFont();
     TextLayoutConfig cfg;
     cfg.maxWidth = constraints.maxWidth;
+    cfg.fontWeight = static_cast<int>(text_.fontWeight);    // 真实字重选面进入排版缓存键
+    cfg.fontStyle = static_cast<int>(text_.fontStyle);
 
     if (!textResult_ || !textResult_->matchesKey(text_.text, fid, text_.fontSize, cfg)) {
         textResult_ = pipe.layoutText(text_.text, fid, text_.fontSize, cfg);
@@ -154,6 +156,13 @@ void Button::onDraw(Graphics &graphics) {
     graphics.restore();
 }
 
+std::string Button::getProperty(const char *name) const {
+    if (strcmp(name, "fontFamily") == 0) return text_.fontFamily;
+    if (strcmp(name, "fontWeight") == 0) return fontWeightName(text_.fontWeight);
+    if (strcmp(name, "fontStyle") == 0) return fontStyleName(text_.fontStyle);
+    return View::getProperty(name);
+}
+
 bool Button::setPropertyTyped(const char *name, const TypedProp &value) {
     if (strcmp(name, "text") == 0) {
         if (auto *s = std::get_if<std::string>(&value)) {
@@ -161,6 +170,46 @@ bool Button::setPropertyTyped(const char *name, const TypedProp &value) {
             textResult_.reset();    // ← 排版缓存废止，下次 onMeasure/onDraw 惰性重建
             markDirty();
             requestLayout();    // 文案变更可能改变自适应尺寸——只 markDirty 会尺寸陈旧到下次全量重建
+            return true;
+        }
+        return false;
+    }
+    // 字体运行时映射：fontFamily / fontWeight 9 档 / fontStyle（排版缓存按 cfg 失效）
+    if (strcmp(name, "fontFamily") == 0) {
+        if (auto *s = std::get_if<std::string>(&value)) {
+            text_.fontFamily = *s;
+            textResult_.reset();
+            markDirty();
+            requestLayout();
+            return true;
+        }
+        return false;
+    }
+    if (strcmp(name, "fontWeight") == 0) {
+        FontWeight nw = FontWeight::Normal;
+        bool ok = false;
+        if (auto *s = std::get_if<std::string>(&value)) {
+            ok = parseFontWeight(*s, nw);
+        } else if (auto *d = std::get_if<double>(&value)) {
+            if (std::isfinite(*d)) ok = parseFontWeight(std::to_string(std::lround(*d)), nw);
+        } else if (auto *i = std::get_if<std::int64_t>(&value)) {
+            ok = parseFontWeight(std::to_string(*i), nw);
+        }
+        if (!ok) return false;
+        text_.fontWeight = nw;
+        textResult_.reset();
+        markDirty();
+        requestLayout();
+        return true;
+    }
+    if (strcmp(name, "fontStyle") == 0) {
+        if (auto *s = std::get_if<std::string>(&value)) {
+            FontStyle ns = FontStyle::Normal;
+            if (!parseFontStyle(*s, ns)) return false;
+            text_.fontStyle = ns;
+            textResult_.reset();
+            markDirty();
+            requestLayout();
             return true;
         }
         return false;

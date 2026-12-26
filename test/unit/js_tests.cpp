@@ -3098,7 +3098,7 @@ globalThis.__animMissingSeek = () => { try { anim.seek(); return 0; } catch (e) 
 globalThis.__animDetachedPause = () => { const p = anim.pause; p(); };
 globalThis.__animDone = -1;
 anim.then((r) => { globalThis.__animDone = r.completed ? 1 : 0; }, () => { globalThis.__animDone = 2; });
-export default null;
+    export default null;
 )JS"));
 
     CHECK(globalIntField(c, "__animCtl", "pause") == 1);

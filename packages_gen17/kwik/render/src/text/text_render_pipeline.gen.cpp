@@ -89,11 +89,21 @@ FontMetrics TextRenderPipeline::getFontMetrics(FontId font, float fontSize) {
 std::shared_ptr<TextLayoutResult> TextRenderPipeline::layoutText(const std::string &text, FontId fontId, float fontSize,
                                                                  const TextLayoutConfig &config) {
     auto result = std::make_shared<TextLayoutResult>();
-    auto glyphs = shaper_.shapeText(fontId, text.c_str(), fontSize, dpiScale_, config.fontStyle != 0);
-    if (!glyphs.empty()) { *result = TextLayout().layout(glyphs, config); }
+    // 真实字重/斜体选面：fontId 视为字族基字面，按 cfg 字重/字形解析实际样式 face；
+    // 仅当同族无真实斜体字面时回落伪斜体剪切（glyph.italic 标记合成斜体缓存槽）
+    FontId styleFont = fontManager_.resolveStyleFont(fontId, config.fontWeight, config.fontStyle);
+    if (styleFont == kInvalidFontId) styleFont = fontId;
+    const bool syntheticItalic = config.fontStyle != 0 && !fontManager_.isItalicFace(styleFont);
+    auto glyphs = shaper_.shapeText(styleFont, text.c_str(), fontSize, dpiScale_, syntheticItalic);
+    if (!glyphs.empty()) {
+        *result = TextLayout().layout(glyphs, config);
+        // TextLayout 按 cfg.fontStyle 回填 italic；此处改为仅合成斜体标记，
+        // 真实斜体字面已由 styleFont 区分缓存槽，不再叠加剪切变换
+        for (auto &sg : result->glyphs) sg.italic = syntheticItalic;
+    }
     // 回填缓存标识（空文本/空字形也必须完整回填，否则 matchesKey 恒 miss）
     result->textHash = std::hash<std::string>{}(text);
-    result->fontId = fontId;
+    result->fontId = fontId;    // 保持基字体 ID（matchesKey 调用方口径）；字形携带样式 face ID
     result->fontSize = fontSize;
     result->maxWidth = config.maxWidth;
     result->wrap = config.wrap;

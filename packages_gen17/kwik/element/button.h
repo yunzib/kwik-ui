@@ -39,6 +39,9 @@ public:
     const TextContent &textContent() const { return text_; }
     const ButtonStateProps &buttonState() const { return button_; }
 
+    /** @brief 属性读取（fontFamily/fontWeight/fontStyle 运行时映射回读） */
+    std::string getProperty(const char *name) const override;
+
     void resolveThemeDefaults() override;
 
 protected:

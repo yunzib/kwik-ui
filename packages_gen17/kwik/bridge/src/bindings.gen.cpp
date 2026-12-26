@@ -1215,6 +1215,116 @@ static JSValue js_textview(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return makeElement(ctx, "TextView", props, (argc >= 2) ? argv[1] : JS_UNDEFINED);
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// animate() Promise 控制面闭包：pause / resume / seek / setDirection
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// 控制方法经 ctx → 根 View 服务槽现取引擎（HMR/重根后不持悬垂引擎指针）
+static AnimationEngine *animationEngineForJs(JSContext *ctx) {
+    auto *qctx = static_cast<QuickJSContext *>(JS_GetContextOpaque(ctx));
+    if (!qctx) return nullptr;
+    View *root = static_cast<View *>(qctx->getUserPointer());
+    if (!root) return nullptr;
+    return static_cast<AnimationEngine *>(root->treeService(View::kSvcAnimEngine));
+}
+
+/// 从函数数据取 startMulti 组 ID（group.id；id 从 1 起，< 2^53 精确可表）
+static std::uint64_t animationGroupIdFromData(JSContext *ctx, JSValueConst *func_data) {
+    if (!func_data) return 0;
+    double raw = 0.0;
+    if (JS_ToFloat64(ctx, &raw, func_data[0]) < 0 || !std::isfinite(raw) || raw <= 0.0) return 0;
+    return static_cast<std::uint64_t>(raw);
+}
+
+static JSValue js_anim_pause(JSContext *ctx, JSValueConst, int, JSValueConst *, int, JSValueConst *func_data) {
+    if (auto *engine = animationEngineForJs(ctx)) {
+        if (auto gid = animationGroupIdFromData(ctx, func_data)) engine->pauseGroup(gid);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_anim_resume(JSContext *ctx, JSValueConst, int, JSValueConst *, int, JSValueConst *func_data) {
+    if (auto *engine = animationEngineForJs(ctx)) {
+        if (auto gid = animationGroupIdFromData(ctx, func_data)) engine->resumeGroup(gid);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_anim_seek(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int, JSValueConst *func_data) {
+    if (argc < 1 || !JS_IsNumber(argv[0])) {
+        return JS_ThrowTypeError(ctx, "animate().seek: progress 必须为有限数字");
+    }
+    double progress = 0.0;
+    if (JS_ToFloat64(ctx, &progress, argv[0]) < 0 || !std::isfinite(progress)) {
+        return JS_ThrowTypeError(ctx, "animate().seek: progress 必须为有限数字");
+    }
+    if (auto *engine = animationEngineForJs(ctx)) {
+        if (auto gid = animationGroupIdFromData(ctx, func_data)) {
+            engine->seekGroup(gid, static_cast<float>(progress));
+        }
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_anim_setDirection(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int,
+                                    JSValueConst *func_data) {
+    if (argc < 1 || !JS_IsString(argv[0])) {
+        return JS_ThrowTypeError(ctx, "animate().setDirection: direction 必须为 'forward' / 'reverse' / 'alternate'");
+    }
+    const char *s = JS_ToCString(ctx, argv[0]);
+    if (!s) {
+        return JS_ThrowTypeError(ctx, "animate().setDirection: direction 必须为 'forward' / 'reverse' / 'alternate'");
+    }
+    AnimDirection dir = AnimDirection::Forward;
+    bool valid = true;
+    if (strcmp(s, "forward") == 0) {
+        dir = AnimDirection::Forward;
+    } else if (strcmp(s, "reverse") == 0) {
+        dir = AnimDirection::Reverse;
+    } else if (strcmp(s, "alternate") == 0) {
+        dir = AnimDirection::Alternate;
+    } else {
+        valid = false;
+    }
+    JS_FreeCString(ctx, s);
+    if (!valid) {
+        return JS_ThrowTypeError(ctx, "animate().setDirection: direction 必须为 'forward' / 'reverse' / 'alternate'");
+    }
+    if (auto *engine = animationEngineForJs(ctx)) {
+        if (auto gid = animationGroupIdFromData(ctx, func_data)) engine->setDirectionGroup(gid, dir);
+    }
+    return JS_UNDEFINED;
+}
+
+/// 把组控制闭包挂到 animate() 返回的 Promise 上；组 ID 存入函数数据，
+/// 方法不依赖 this（解构/单独取出调用仍作用于同一次 animate）
+static bool attachAnimationPromiseControls(JSContext *ctx, JSValueConst promise, std::uint64_t groupId) {
+    JSValue gid = JS_NewInt64(ctx, static_cast<std::int64_t>(groupId));
+    if (JS_IsException(gid)) return false;
+    struct Method {
+        const char *name;
+        JSCFunctionData *fn;
+        int length;
+    };
+    static const Method methods[] = {
+        {"pause", js_anim_pause, 0},
+        {"resume", js_anim_resume, 0},
+        {"seek", js_anim_seek, 1},
+        {"setDirection", js_anim_setDirection, 1},
+    };
+    bool ok = true;
+    for (const auto &m : methods) {
+        JSValue fn = JS_NewCFunctionData(ctx, m.fn, m.length, 0, 1, &gid);
+        if (JS_IsException(fn)) {
+            ok = false;
+            break;
+        }
+        JS_SetPropertyStr(ctx, promise, m.name, fn);    // 消耗 fn
+    }
+    JS_FreeValue(ctx, gid);
+    return ok;
+}
+
 /**
  * @brief JS animate() 函数
  *
@@ -1241,9 +1351,15 @@ static JSValue js_textview(JSContext *ctx, JSValueConst this_val, int argc, JSVa
  *    animate('#id', { scale: 2 },
  *            { duration: 0.5, loop: 3, direction: 'alternate' });
  *
- *  返回 Promise<AnimationResult>（全部动画完成时 resolve {completed}）；
- *  控制面 pause/resume/seek/setDirection 引擎侧已实现、JS 暂未导出接线
- *  （用 stop() 可中途停止）。当前实现：立即启动动画，不等待延迟。
+ *    // 控制面（挂在返回的 Promise 上，仍可直接 await）
+ *    const anim = animate('#id', { scale: 2 }, { duration: 1 });
+ *    anim.pause(); anim.resume(); anim.seek(0.5);
+ *    anim.setDirection('reverse');
+ *
+ *  返回 Promise<AnimationResult>（全部动画完成时 resolve {completed}），
+ *  Promise 上附加 pause() / resume() / seek(progress) / setDirection(dir)
+ *  四个控制方法，作用于本次 animate() 启动的整组动画；组结束后的调用
+ *  no-op。中途停止仍用 stop()。
  */
 static JSValue js_animate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     Log::debug("[js_animate] ENTER argc={}", argc);
@@ -1576,14 +1692,19 @@ static JSValue js_animate(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         static_cast<void *>(root));
 
     // ════════════════════════════════════════════════════════
-    // 6. Promise 不附加控制方法：pause/resume/seek/setDirection
-    //    引擎已实现但 JS 未接线（导出后在此挂闭包）；中途停止用 stop()
+    // 6. Promise 附加控制面方法（闭包捕获组 ID，路由 engine *Group）
+    //    中途停止仍用 stop()；控制面作用于本次 animate 启动的整组动画
     // ════════════════════════════════════════════════════════
+    const bool controlsAttached = attachAnimationPromiseControls(ctx, promise, group.id);
 
     // 释放 resolve/reject 的临时引用（state 内已各持一份 Dup）
     JS_FreeValue(ctx, resolvingFuncs[0]);
     JS_FreeValue(ctx, resolvingFuncs[1]);
 
+    if (!controlsAttached) {
+        JS_FreeValue(ctx, promise);
+        return JS_EXCEPTION;
+    }
     return promise;
 }
 
