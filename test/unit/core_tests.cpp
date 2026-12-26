@@ -1220,6 +1220,127 @@ static void test_shared_font_manager_concurrent_shape_raster() {
     CHECK(shapedOk.load() > 0);
 }
 
+// ── 行为锁: 真实字重/样式选面 + fontFamily/fontWeight 运行时映射 ──
+static void test_text_real_weight_and_family_mapping() {
+    // ① 字重/字形解析辅助：9 档名称 + CSS 数值 + 别名同源
+    FontWeight w = FontWeight::Normal;
+    CHECK(parseFontWeight("700", w) && w == FontWeight::Bold);
+    CHECK(parseFontWeight("extra-light", w) && w == FontWeight::ExtraLight);
+    CHECK(parseFontWeight("Black", w) && w == FontWeight::Black);
+    CHECK(!parseFontWeight("bogus", w));
+    FontStyle fs = FontStyle::Normal;
+    CHECK(parseFontStyle("oblique", fs) && fs == FontStyle::Oblique);
+    CHECK(parseFontStyle("normal", fs) && fs == FontStyle::Normal);
+    CHECK(fontWeightToNumber(FontWeight::Black) == 900);
+    CHECK(std::string(fontWeightName(FontWeight::SemiBold)) == "semibold");
+
+    // 定位仓库自带 VF 字体（相对 ctest/仓库根的候选目录）
+    std::string fontDir;
+    for (const char *d : {"../../resources/fonts", "../resources/fonts", "resources/fonts",
+                          "../../../resources/fonts"}) {
+        std::ifstream probe(std::string(d) + "/NotoSansSC-Regular.ttf", std::ios::binary);
+        if (probe.good()) {
+            fontDir = d;
+            break;
+        }
+    }
+    if (!fontDir.empty()) {
+        TextRenderPipeline pipe;
+        pipe.addFontDir(fontDir);
+        FontId base = pipe.loadFont("NotoSansSC-Regular");
+        CHECK(base != kInvalidFontId);
+        if (base != kInvalidFontId) {
+            // ② fontFamily 字族名映射：Noto Sans SC 命中同一资源 VF 文件（同一 FontId）
+            CHECK(pipe.loadFont("Noto Sans SC") == base);
+
+            // ③ 可变字体按 9 档字重生成独立面（真实字重，不再共用 400 面）
+            FontId thin = pipe.resolveStyleFont(base, static_cast<int>(FontWeight::Thin));
+            FontId bold = pipe.resolveStyleFont(base, static_cast<int>(FontWeight::Bold));
+            FontId black = pipe.resolveStyleFont(base, static_cast<int>(FontWeight::Black));
+            CHECK(thin != base && bold != base && black != base);
+            CHECK(thin != bold && bold != black && thin != black);
+            CHECK(bold == pipe.resolveStyleFont(base, static_cast<int>(FontWeight::Bold)));    // 缓存命中
+
+            TextLayoutConfig cfg;
+            cfg.maxWidth = 1e9f;
+            cfg.fontWeight = static_cast<int>(FontWeight::Thin);
+            auto rThin = pipe.layoutText("Wave 你好", base, 32.0f, cfg);
+            auto cfgThin = cfg;
+            cfg.fontWeight = static_cast<int>(FontWeight::Black);
+            auto rBlack = pipe.layoutText("Wave 你好", base, 32.0f, cfg);
+            CHECK(rThin && rBlack && !rThin->glyphs.empty() && !rBlack->glyphs.empty());
+            if (rThin && rBlack && !rThin->glyphs.empty() && !rBlack->glyphs.empty()) {
+                CHECK(rThin->glyphs[0].fontId == thin);
+                CHECK(rBlack->glyphs[0].fontId == black);
+                CHECK(rThin->fontId == base);    // 基字体 ID 保持 matchesKey 口径
+                CHECK(std::abs(rThin->totalWidth - rBlack->totalWidth) > 0.01f ||
+                      std::abs(rThin->glyphs[0].width - rBlack->glyphs[0].width) > 0.01f);
+                CHECK(rThin->matchesKey("Wave 你好", base, 32.0f, cfgThin));
+                CHECK(!rThin->matchesKey("Wave 你好", base, 32.0f, cfg));
+            }
+
+            // ④ 默认 Normal 命中基字面；VF 无斜体轴 → 回落伪斜体剪切标记
+            TextLayoutConfig cfgNormal;
+            cfgNormal.maxWidth = 1e9f;
+            auto rNormal = pipe.layoutText("Hi", base, 20.0f, cfgNormal);
+            CHECK(rNormal && !rNormal->glyphs.empty() && rNormal->glyphs[0].fontId == base);
+            auto cfgItalic = cfgNormal;
+            cfgItalic.fontStyle = static_cast<int>(FontStyle::Italic);
+            auto rItalic = pipe.layoutText("Hi", base, 20.0f, cfgItalic);
+            CHECK(rItalic && !rItalic->glyphs.empty() && rItalic->glyphs[0].italic);
+        }
+    }
+
+    // ⑤ 静态字族选面（Win32 系统 Arial：Bold 挑 arialbd、Italic 挑 ariali 且不叠加伪斜体）
+    if (std::filesystem::exists("C:/Windows/Fonts/arial.ttf")) {
+        TextRenderPipeline pipe;
+        FontId arial = pipe.loadFont("Arial");
+        CHECK(arial != kInvalidFontId);
+        if (arial != kInvalidFontId) {
+            FontId arialBold = pipe.resolveStyleFont(arial, static_cast<int>(FontWeight::Bold));
+            FontId arialItalic = pipe.resolveStyleFont(arial, static_cast<int>(FontWeight::Normal),
+                                                       static_cast<int>(FontStyle::Italic));
+            CHECK(arialBold != arial);
+            CHECK(arialItalic != arial);
+            CHECK(pipe.isItalicFace(arialItalic));
+            CHECK(!pipe.isItalicFace(arial));
+            TextLayoutConfig cfg;
+            cfg.maxWidth = 1e9f;
+            cfg.fontStyle = static_cast<int>(FontStyle::Italic);
+            auto r = pipe.layoutText("Hi", arial, 20.0f, cfg);
+            CHECK(r && !r->glyphs.empty() && r->glyphs[0].fontId == arialItalic);
+            CHECK(!r->glyphs[0].italic);    // 真实斜体 face 不叠加伪斜体剪切
+            TextLayoutConfig cfgBold;
+            cfgBold.maxWidth = 1e9f;
+            cfgBold.fontWeight = static_cast<int>(FontWeight::Bold);
+            auto rb = pipe.layoutText("Hi", arial, 20.0f, cfgBold);
+            CHECK(rb && !rb->glyphs.empty() && rb->glyphs[0].fontId == arialBold);
+        }
+    }
+
+    // ⑥ 组件运行时映射（Text/Button）：fontWeight/fontFamily 读写与排版缓存失效
+    {
+        Text txt;
+        CHECK(txt.setProperty("fontWeight", "700"));
+        CHECK(txt.getProperty("fontWeight") == "bold");
+        CHECK(txt.setProperty("fontWeight", "900"));
+        CHECK(txt.getProperty("fontWeight") == "black");
+        CHECK(txt.setProperty("fontStyle", "oblique"));
+        CHECK(txt.getProperty("fontStyle") == "oblique");
+        CHECK(txt.setProperty("fontFamily", "Arial"));
+        CHECK(txt.getProperty("fontFamily") == "Arial");
+        CHECK(!txt.setProperty("fontWeight", "not-a-weight"));
+
+        Button btn;
+        btn.setProperty("fontWeight", "medium");
+        CHECK(btn.textContent().fontWeight == FontWeight::Medium);
+        CHECK(btn.getProperty("fontWeight") == "medium");
+        btn.setProperty("fontFamily", "Noto Sans SC");
+        CHECK(btn.textContent().fontFamily == "Noto Sans SC");
+        CHECK(btn.getProperty("fontFamily") == "Noto Sans SC");
+    }
+}
+
 // ── 行为锁: 动画帧路由与 shadow 总线写入 ──
 // ① textColor/fontSize 属 TextContent 不在 ViewProps，PropMeta writer 空
 //    桩 → 基类动画帧路径静默无效；Text::applyAnimationFrame 覆写后帧值
@@ -9672,6 +9793,7 @@ int main() {
     test_text_cache_unfittable_entries_bounded();
     test_text_pipeline_domain_contexts();
     test_shared_font_manager_concurrent_shape_raster();
+    test_text_real_weight_and_family_mapping();
     test_animation_frame_and_shadow_write();
     test_b2_width_pct_and_aliases();
     test_b2b_numeric_entries();

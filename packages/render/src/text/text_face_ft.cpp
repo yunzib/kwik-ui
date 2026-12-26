@@ -26,24 +26,41 @@ import std;
 // ============================================================================
 // FreeTypeTextFace — 构造 / 析构
 // ============================================================================
-FreeTypeTextFace::FreeTypeTextFace(FT_Library lib, const std::string& path, int faceIndex)
+FreeTypeTextFace::FreeTypeTextFace(FT_Library lib, const std::string& path, int faceIndex, int weight)
     : path_(path), faceIndex_(faceIndex) {
     if (FT_New_Face(lib, path.c_str(), faceIndex, &ftFace_) != 0) {
         ftFace_ = nullptr;
         return;
     }
-    // VF 归一化：可变字体一律固定 wght=400（Regular）。框架不映射 VF 字重，
-    // 沿用文件默认实例时，默认非 400 的 VF（如 GF 的 NotoSansSC[wght].ttf
-    // 默认 100 Thin）会让整屏文字变细。归一化须在 hb_ft 建立前完成，HarfBuzz
-    // 才能取到 400 字重的度量与轮廓；设值失败则保持文件默认（尽力而为）
+    // 真实斜体字面判定：FT 样式标志优先，名称兜底（Italic/Oblique）
+    if (ftFace_->style_flags & FT_STYLE_FLAG_ITALIC) italicFace_ = true;
+    if (!italicFace_ && ftFace_->style_name) {
+        std::string style(ftFace_->style_name);
+        for (char &c : style) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (style.find("italic") != std::string::npos || style.find("oblique") != std::string::npos)
+            italicFace_ = true;
+    }
+    // 可变字体字重轴：按请求的 CSS 数值字重设置 wght（9 档真实字重渲染）。
+    // 非 400 默认的 VF（如 NotoSansSC[wght].ttf 默认 100 Thin）也必须显式设值；
+    // 设值须在 hb_ft 建立前完成，HarfBuzz 才能取到对应字重的度量与轮廓。
+    const int wantWeight = std::clamp(weight, 100, 900);
     if (FT_HAS_MULTIPLE_MASTERS(ftFace_)) {
         FT_MM_Var *mm = nullptr;
         if (FT_Get_MM_Var(ftFace_, &mm) == 0 && mm) {
-            // 各轴取文件默认值，仅把 wght 轴改写为 400（Fixed 16.16 = 400<<16）
+            // 各轴取文件默认值，仅把 wght 轴改写为请求值（Fixed 16.16 = 数值<<16）
             std::vector<FT_Fixed> coords(mm->num_axis);
             for (unsigned i = 0; i < mm->num_axis; ++i) {
                 coords[i] = mm->axis[i].def;
-                if (mm->axis[i].tag == FT_MAKE_TAG('w', 'g', 'h', 't')) coords[i] = 400 << 16;
+                if (mm->axis[i].tag == FT_MAKE_TAG('w', 'g', 'h', 't')) {
+                    const int minW =
+                        static_cast<int>(std::lround(static_cast<double>(mm->axis[i].minimum) / 65536.0));
+                    const int maxW =
+                        static_cast<int>(std::lround(static_cast<double>(mm->axis[i].maximum) / 65536.0));
+                    const int clamped = std::clamp(wantWeight, minW, maxW);
+                    coords[i] = static_cast<FT_Fixed>(clamped) << 16;
+                    weightVariable_ = true;
+                    weight_ = clamped;
+                }
             }
             FT_Set_Var_Design_Coordinates(ftFace_, mm->num_axis, coords.data());
             FT_Done_MM_Var(lib, mm);

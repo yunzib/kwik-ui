@@ -74,7 +74,8 @@ export {
      */
     class FreeTypeTextFace final : public TextFace {
     public:
-        FreeTypeTextFace(FT_Library lib, const std::string &path, int faceIndex);
+        /** @param weight CSS 数值字重（100..900）；可变字体写入 wght 轴，静态字体忽略 */
+        FreeTypeTextFace(FT_Library lib, const std::string &path, int faceIndex, int weight = 400);
         ~FreeTypeTextFace() override;
         FreeTypeTextFace(const FreeTypeTextFace &) = delete;
         FreeTypeTextFace &operator=(const FreeTypeTextFace &) = delete;
@@ -94,6 +95,17 @@ export {
         /** @brief 获取原始 FT_Face (供 msdfgen 等需要直接访问的场景) */
         FT_Face ftFace() const { return ftFace_; }
 
+        /** @brief 源字体文件路径 / face 索引（样式解析按同族文件派生变体） */
+        const std::string &path() const { return path_; }
+        int faceIndex() const { return faceIndex_; }
+
+        /** @brief 本字面是否具有可调 wght 轴（可变字体按字重选面时复用同一文件） */
+        bool hasWeightAxis() const { return weightVariable_; }
+        /** @brief 本字面是否真实斜体/倾斜字面（真实斜体不再叠加伪斜体剪切） */
+        bool isItalicFace() const { return italicFace_; }
+        /** @brief 本字面加载时请求的 CSS 数值字重（静态字面记录默认 400） */
+        int requestedWeight() const { return weight_; }
+
         /** @brief 共享 face 调用互斥锁（可重入：外部持锁做 FT 调用时可再入内部方法）
          *
          * 同一 FT_Face / hb_font 会被 UI 线程塑形/度量与渲染线程栅格化并发访问，
@@ -106,6 +118,9 @@ export {
         hb_font_t *hbFont_ = nullptr;
         std::string path_;
         int faceIndex_ = 0;
+        int weight_ = 400;               ///< 请求的 CSS 数值字重（VF 归一/选面观测）
+        bool weightVariable_ = false;    ///< 存在 wght 可变轴（已按 weight_ 设值）
+        bool italicFace_ = false;        ///< 真实斜体字面（FT 样式标志/名称判定）
         mutable std::recursive_mutex mutex_;
     };
 

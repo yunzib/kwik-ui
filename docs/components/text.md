@@ -16,9 +16,9 @@ docsite: 无（待同步）
     "text": "string",                    // 文本内容 (默认 "")
     "fontSize": "number",                // 字号 px (默认 16)
     "color": "#rrggbb",                  // 文字颜色 (默认 "#000000")
-    "fontWeight": "\"normal\" | \"medium\" | \"bold\"",  // 字重
-    "fontStyle": "\"normal\" | \"italic\"",              // 字体样式 (默认 "normal")
-    "fontFamily": "string",              // 字体名 (留空用系统默认)
+    "fontWeight": "\"thin\" | \"extralight\" | \"light\" | \"normal\" | \"medium\" | \"semibold\" | \"bold\" | \"extrabold\" | \"black\" | 100–900",  // 字重（9 档真实字重渲染）
+    "fontStyle": "\"normal\" | \"italic\" | \"oblique\"",  // 字体样式 (真实斜体面优先，缺失回落伪斜体)
+    "fontFamily": "string",              // 字体文件名或系统字族名（如 "Arial" / "Microsoft YaHei" / "Noto Sans SC"；留空用系统默认）
     "textAlign": "\"left\" | \"center\" | \"right\" | \"justify\"",  // 对齐方式 (默认 "left")
     "wordWrap": "boolean",               // 自动换行 (默认 false=单行横向溢出)
     "maxLines": "number",                // 最大行数 (默认 0=不限; 超出截断)
@@ -28,6 +28,18 @@ docsite: 无（待同步）
     "selectable": "boolean"              // 文字可选中 (默认 false)
 }
 ```
+
+## 字重与字体选择
+
+- `fontWeight` 支持 9 档名称与 CSS 数值 `100`–`900`；排版按字重选实际 face：
+  可变字体（如 `NotoSansSC-Regular.ttf`，wght 轴 100–900）按数值设轴并缓存独立字面，
+  静态字族在配置 `fontDirs` 与系统字体目录中选最接近的字重变体文件（如
+  `msyh/msyhl/msyhbd`、`arial/arialbd`），不再仅做 Bold 伪粗体。
+- `fontStyle: "italic"` / `"oblique"` 优先选真实斜体字面（如 `ariali`），
+  无真实斜体文件时回落 FreeType 12° 剪切伪斜体。
+- `fontFamily` 支持字体文件名或系统字族名（大小写/空格/连字符归一，中文别名
+  如 `"微软雅黑"`/`"黑体"`/`"宋体"` 可映射），也可经 `setProp(id, "fontFamily"|"fontWeight"|"fontStyle", ...)`
+  运行期修改，`getProp` 回读规范值。
 
 ## 换行与截断（wordWrap / maxLines / ellipsis）
 

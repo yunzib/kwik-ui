@@ -51,8 +51,8 @@ TextRun 格式：
 {
     "text": "string",                         // 文本段内容
     "fontSize": "number",                     // 字号 px (默认 16)
-    "fontWeight": "\"normal\" | \"bold\"",    // 字重 (默认 "normal")
-    "fontStyle": "\"normal\" | \"italic\"",   // 斜体 (默认 "normal"；FreeType 剪切变换真斜体渲染)
+    "fontWeight": "\"thin\" … \"black\" | 100–900",  // 9 档真实字重 (默认 "normal")
+    "fontStyle": "\"normal\" | \"italic\" | \"oblique\"",   // 斜体 (默认 "normal"；真实斜体面优先，缺失回落剪切伪斜体)
     "textColor": "#rrggbb",                   // 文字颜色 (默认 "#000000")
     "underline": "boolean",                   // 下划线 (默认 false)
     "strikethrough": "boolean",               // 删除线 (默认 false)
@@ -109,16 +109,19 @@ TextRun 格式：
 
 | 快捷键  | 功能               | 实现方式                     |
 |---------|--------------------|------------------------------|
-| Ctrl+B  | 切换加粗           | 伪粗体: 字形水平偏移 x+1 绘制 |
-| Ctrl+I  | 切换斜体           | FreeType 剪切矩阵真斜体 (M1)  |
+| Ctrl+B  | 切换加粗           | Normal ↔ Bold 真实字重选面（不双画伪粗体） |
+| Ctrl+I  | 切换斜体           | 真实斜体字面优先，缺失回落 FreeType 剪切伪斜体 (M1)  |
 | Ctrl+U  | 切换下划线         | 行内下划线                   |
 | Ctrl+A  | 全选               | 选中全部内容                  |
 
-## 斜体渲染 (M1)
+## 斜体与字重渲染
 
-- `fontStyle: "italic"` 经 FreeType 剪切矩阵（12°，x' = x + tan·y）真斜体渲染
-- 塑形与栅格化两侧同款变换，bearing/ink 随剪切走——字形图集位图与 quad 定位一致
-- 斜体字形进独立缓存槽（GlyphKey 含 italic 位），与常规体互不污染
+- `fontWeight` 9 档进入排版/选面：可变字体按 wght 轴、静态字族按字重变体文件选真实 face，
+  各字重独立字形缓存槽；旧 Bold 绘制期双画伪粗体已移除
+- `fontStyle: "italic"` / `"oblique"` 优先选真实斜体文件（如 `ariali`）；无斜体字面时
+  回落 FreeType 剪切矩阵（12°，x' = x + tan·y）伪斜体
+- 塑形与栅格化两侧变换同源，bearing/ink 与剪切一致；伪斜体字形进独立缓存槽
+  （GlyphKey 含 italic 位），真实斜体字面按各样式 face 缓存，互不污染
 
 ## 行内链接 (M1)
 

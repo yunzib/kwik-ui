@@ -4,9 +4,9 @@
 // 实现要点:
 //   - content_ 为文档模型，直接在 run 上做增删改
 //   - rebuild_() 同步 plainText_ + runShapes_ + lines_
-//   - 伪粗体: drawTextCached 两次，第二次 x+1
+//   - 真实字重: run 的 fontWeight 9 档进入排版/选面（不再双画伪粗体）
 //   - 下划线/删除线: drawRect 线段
-//   - 斜体: 数据模型预留，渲染阶段暂不做
+//   - 斜体: 优先真实斜体字面，缺失回落 FreeType 伪斜体剪切
 // ============================================================================
 module;
 // memcpy/strcmp 族 std 模块不导出（using 声明不可导出），文本 string.h 提供全局名（无 C++ 包装，与 std 模块无冲突）
@@ -190,20 +190,23 @@ void TextView::rebuild_() {
     cfg.wrap = WrapMode::NoWrap;
     cfg.maxWidth = 1e10f;
 
-    // 旧结果索引：(textHash, fontSize, italic) → 候选形状列表。命中后经
-    // matchesKey 终判（textHash/fontId/fontSize/maxWidth/wrap/layoutEpoch
-    // 全一致才复用——字体或 DPI 变更使 epoch 递增，自动失效全量重排）
+    // 旧结果索引：(textHash, fontSize, fontWeight, fontStyle) → 候选形状列表。
+    // 命中后经 matchesKey 终判（textHash/fontId/fontSize/maxWidth/wrap/
+    // fontWeight/fontStyle/layoutEpoch/DPI 全一致才复用——样式/字体/DPI
+    // 变更自动失效全量重排）
     std::unordered_map<std::uint64_t, std::vector<const RunShape *>> oldByIdx;
-    auto idxKey = [](std::size_t textHash, float fs, int italic) {
+    auto idxKey = [](std::size_t textHash, float fs, int weight, int style) {
         std::uint64_t h = static_cast<std::uint64_t>(textHash) * 1315423911u;
         h += static_cast<std::uint64_t>(std::hash<float>{}(fs));
-        return h * 31u + static_cast<std::uint64_t>(italic);
+        h = h * 31u + static_cast<std::uint64_t>(weight);
+        return h * 31u + static_cast<std::uint64_t>(style);
     };
     for (auto &rs : runShapes_) {
         if (!rs.layoutResult) continue;
         float ofs = rs.style.fontSize > 0 ? rs.style.fontSize : 16.0f;
-        int oit = (rs.style.fontStyle == FontStyle::Normal) ? 0 : 1;
-        oldByIdx[idxKey(rs.layoutResult->textHash, ofs, oit)].push_back(&rs);
+        int ow = static_cast<int>(rs.style.fontWeight);
+        int ost = static_cast<int>(rs.style.fontStyle);
+        oldByIdx[idxKey(rs.layoutResult->textHash, ofs, ow, ost)].push_back(&rs);
     }
 
     std::vector<RunShape> next;
@@ -213,11 +216,11 @@ void TextView::rebuild_() {
         rs.style = run.style;
         float fs = rs.style.fontSize > 0 ? rs.style.fontSize : 16.0f;
         if (fontId_ != kInvalidFontId && !run.text.empty()) {
-            cfg.fontStyle = (rs.style.fontStyle == FontStyle::Normal) ? 0 : 1;    // 伪斜体进塑形+栅格化
-            // 复用：同文本同塑形参数（fontWeight 只影响绘制期伪粗体，不影响
-            // 塑形，不参与判定）；未命中才走全量塑形
+            // 真实字重/字形样式进入塑形缓存键；pipeline 内部按样式选 face
+            cfg.fontWeight = static_cast<int>(rs.style.fontWeight);
+            cfg.fontStyle = static_cast<int>(rs.style.fontStyle);
             bool reused = false;
-            if (auto it = oldByIdx.find(idxKey(std::hash<std::string>{}(run.text), fs, cfg.fontStyle));
+            if (auto it = oldByIdx.find(idxKey(std::hash<std::string>{}(run.text), fs, cfg.fontWeight, cfg.fontStyle));
                 it != oldByIdx.end()) {
                 for (auto *old : it->second) {
                     if (old->layoutResult->matchesKey(run.text, fontId_, fs, cfg)) {
@@ -568,8 +571,8 @@ Size TextView::onMeasure(Constraints constraints) {
  *   2. clip 到内容区
  *   3. 逐行渲染：
  *      a. 选区高亮矩形（半透明 selectionColor）
- *      b. 文字（drawTextCached，先 ensureGlyphs 确保图集就绪）
- *         fontWeight==Bold 时再叠画一次（伪粗体 x+1）
+ *      b. 文字（drawTextCached，先 ensureGlyphs 确保图集就绪；
+ *         fontWeight 9 档已由排版管线选真实字重 face 渲染）
  *      c. 下划线 / 删除线（drawRect）
  *   4. 光标竖线（focused 且 cursorVisible 时）
  *   5. restore clip
@@ -692,8 +695,12 @@ void TextView::onDraw(Graphics &graphics) {
             auto &style = rs.style;
             float fs = style.fontSize > 0 ? style.fontSize : 16.0f;
 
-            // 组内字体度量仅用于下划线/删除线锚点（文字位置由共享基线定）
-            auto metrics = pipe.getFontMetrics(fontId_, fs);
+            // 组内字体度量仅用于下划线/删除线锚点（文字位置由共享基线定）；
+            // 按 run 字重/样式解析真实字面取度量
+            FontId runFontId =
+                pipe.resolveStyleFont(fontId_, static_cast<int>(style.fontWeight), static_cast<int>(style.fontStyle));
+            if (runFontId == kInvalidFontId) runFontId = fontId_;
+            auto metrics = pipe.getFontMetrics(runFontId, fs);
             // 链接 run：强制链接色 + 下划线（链接身份与用户 underline 设置解耦）
             bool isLinkRun = lg.runIndex < content_.size() && !content_[lg.runIndex].link.empty();
             Color color = isLinkRun ? tvp_.linkColor : style.textColor;
@@ -750,12 +757,7 @@ void TextView::onDraw(Graphics &graphics) {
             }
 
             graphics.save();
-            if (style.fontWeight == FontWeight::Bold) {
-                // 伪粗体：偏移 +1px 再画一次
-                std::vector<ShapedGlyph> boldBatch = batch;
-                for (auto &sg : boldBatch) sg.x += 1.0f;
-                graphics.drawTextCached(boldBatch, color);
-            }
+            // 真实字重 face 已由 layoutText 选面栅格化，移除旧 Bold 伪粗体双画
             graphics.drawTextCached(batch, color);
             graphics.restore();
 

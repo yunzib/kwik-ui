@@ -18,6 +18,7 @@ module kwik.bridge.theme_bridge;
 
 import std;    // std::uint32_t 等（接口未传递，本单元显式导入）
 import kwik.core.theme;
+import kwik.core.props;    // parseFontWeight（主题 weight 9 档/数值同源映射）
 import kwik.core.color_parser;
 import kwik.engine.js_value;
 
@@ -43,15 +44,22 @@ static void parseTextStyleField(JSContext* ctx, JSValue obj,
     if (JS_IsNumber(sz)) { double n; JS_ToFloat64(ctx, &n, sz); target.fontSize = (float)n; }
     JS_FreeValue(ctx, sz);
 
-    // weight: "normal" | "bold" | "light"
+    // weight: 9 档名称或 100..900 数值串（与 parseTextContent/setProp 同源）
     JSValue wt = JS_GetPropertyStr(ctx, s, "weight");
     if (JS_IsString(wt)) {
         const char* w = JS_ToCString(ctx, wt);
         if (w) {
-            if (strcmp(w, "bold")  == 0) target.fontWeight = 7;  // FontWeight::Bold
-            if (strcmp(w, "light") == 0) target.fontWeight = 2;  // FontWeight::Light
+            FontWeight parsed = FontWeight::Normal;
+            if (parseFontWeight(w, parsed)) target.fontWeight = static_cast<int>(parsed);
         }
         JS_FreeCString(ctx, w);
+    } else if (JS_IsNumber(wt)) {
+        double n = 0;
+        if (JS_ToFloat64(ctx, &n, wt) >= 0 && std::isfinite(n)) {
+            FontWeight parsed = FontWeight::Normal;
+            if (parseFontWeight(std::to_string(static_cast<long>(std::lround(n))), parsed))
+                target.fontWeight = static_cast<int>(parsed);
+        }
     }
     JS_FreeValue(ctx, wt);
     JS_FreeValue(ctx, s);

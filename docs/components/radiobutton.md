@@ -22,8 +22,8 @@ docsite: radiobutton（合并页五节：RadioGroup 容器管理 / 独立互斥�
     "text": "string",                  // 标签文字 (默认 "")
     "fontSize": "number",              // 标签字号 (默认 16)
     "color": "#rrggbb",                // 标签颜色 (默认 "#000000")
-    "fontWeight": "\"normal\" | \"medium\" | \"bold\"",
-    "fontFamily": "string",
+    "fontWeight": "\"thin\" … \"black\" | 100–900",  // 9 档真实字重
+    "fontFamily": "string",            // 字体文件名或系统字族名
     "value": "string",                 // 选中对应的值 (配合 RadioGroup.selected)
     "group": "string",                 // 互斥组名 (同父同级、同名才互斥)
     "checked": "boolean",              // 选中状态 (默认 false, 独立组用法可由 State 表达式驱动)

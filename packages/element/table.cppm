@@ -66,6 +66,7 @@ public:
 		lastParsedProps_ = tp;
 		tp_ = std::move(tp);    // 保留重置语义供随后 resolveThemeDefaults 重填主题色
 		if (sameParsed) return;
+		fontId_ = kInvalidFontId;    // 字体族/字号变更后按新字族重新解析
 		clampScrollY();
 		markDirty();
 		requestLayout();    // 行高/表头/列宽影响测量 → P1b 后须显式请求重测量

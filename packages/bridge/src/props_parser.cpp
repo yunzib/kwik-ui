@@ -1016,6 +1016,7 @@ TableProps parseTableProps(PropsExtractor &ex) {
     ex.get("rowHeight", tp.rowHeight);
     if (tp.rowHeight <= 0) tp.rowHeight = 32.0f;    // 显式 0/负值回退默认：行绘制步进与命中换算均以此做乘除，源头消除除零
     ex.get("fontSize", tp.fontSize);
+    ex.get("fontFamily", tp.fontFamily);
     ex.get("borderWidth", tp.borderWidth);
     ex.get("showHeader", tp.showHeader);
     ex.get("striped", tp.striped);
@@ -1097,9 +1098,31 @@ TextViewProps parseTextViewProps(PropsExtractor &ex) {
                 iex.get("fontSize", run.style.fontSize);
 
                 iex.getEnum("fontWeight", run.style.fontWeight,
-                            {{"bold", FontWeight::Bold}, {"normal", FontWeight::Normal}});
+                            {
+                                {"thin", FontWeight::Thin},
+                                {"extralight", FontWeight::ExtraLight},
+                                {"light", FontWeight::Light},
+                                {"normal", FontWeight::Normal},
+                                {"regular", FontWeight::Normal},
+                                {"medium", FontWeight::Medium},
+                                {"semibold", FontWeight::SemiBold},
+                                {"bold", FontWeight::Bold},
+                                {"extrabold", FontWeight::ExtraBold},
+                                {"black", FontWeight::Black},
+                                {"100", FontWeight::Thin},
+                                {"200", FontWeight::ExtraLight},
+                                {"300", FontWeight::Light},
+                                {"400", FontWeight::Normal},
+                                {"500", FontWeight::Medium},
+                                {"600", FontWeight::SemiBold},
+                                {"700", FontWeight::Bold},
+                                {"800", FontWeight::ExtraBold},
+                                {"900", FontWeight::Black},
+                            });
                 iex.getEnum("fontStyle", run.style.fontStyle,
-                            {{"italic", FontStyle::Italic}, {"normal", FontStyle::Normal}});
+                            {{"italic", FontStyle::Italic},
+                             {"oblique", FontStyle::Oblique},
+                             {"normal", FontStyle::Normal}});
                 iex.get("textColor", run.style.textColor);
                 iex.get("underline", run.style.underline);
                 iex.get("strikethrough", run.style.strikethrough);

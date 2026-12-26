@@ -44,7 +44,7 @@ docsite: 已同步（test/docsite/js/pages/table.js）
     "showHeader": "boolean",               // 显示表头 (默认 true)
     "striped": "boolean",                  // 启用斑马纹 (默认 true)
     "showScrollbar": "boolean",            // 内容溢出时显示可拖拽滚动条 (默认 true)
-    "fontFamily": "string",                // 字体名
+    "fontFamily": "string",                // 字体文件名或系统字族名（运行时 setProp 可改）
 
     // ── 事件 ──
     "onRowClick": "(e) => {}"              // 行点击 e={index: number, row: object}

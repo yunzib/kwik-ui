@@ -305,27 +305,28 @@ bool Text::setPropertyTyped(const char *name, const TypedProp &value) {
         return false;
     }
     if (strcmp(name, "fontWeight") == 0) {
+        // 运行时字重映射：字符串（9 档名/100..900）与数值 TypedProp 同源解析
+        FontWeight nw = FontWeight::Normal;
+        bool ok = false;
         if (auto *s = std::get_if<std::string>(&value)) {
-            if (s->find("bold") != std::string::npos)
-                text_.fontWeight = FontWeight::Bold;
-            else if (s->find("light") != std::string::npos)
-                text_.fontWeight = FontWeight::Light;
-            else if (s->find("medium") != std::string::npos)
-                text_.fontWeight = FontWeight::Medium;
-            else
-                text_.fontWeight = FontWeight::Normal;
-            layoutResult_.reset();
-            markDirty();
-            requestLayout();
-            return true;
+            ok = parseFontWeight(*s, nw);
+        } else if (auto *d = std::get_if<double>(&value)) {
+            if (std::isfinite(*d)) ok = parseFontWeight(std::to_string(std::lround(*d)), nw);
+        } else if (auto *i = std::get_if<std::int64_t>(&value)) {
+            ok = parseFontWeight(std::to_string(*i), nw);
         }
-        return false;
+        if (!ok) return false;
+        text_.fontWeight = nw;
+        layoutResult_.reset();
+        markDirty();
+        requestLayout();
+        return true;
     }
     if (strcmp(name, "fontStyle") == 0) {
         if (auto *s = std::get_if<std::string>(&value)) {
-            text_.fontStyle = (s->find("italic") != std::string::npos || s->find("oblique") != std::string::npos) ?
-                                  FontStyle::Italic :
-                                  FontStyle::Normal;
+            FontStyle ns = FontStyle::Normal;
+            if (!parseFontStyle(*s, ns)) return false;
+            text_.fontStyle = ns;
             layoutResult_.reset();
             markDirty();
             requestLayout();
@@ -360,6 +361,16 @@ void Text::applyAnimationFrame(PropId prop, const TypedProp &value) {
         return;
     }
     View::applyAnimationFrame(prop, value);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// Text::getProperty — 字体相关运行时映射回读（getProp 与 setProp 同源）
+// ════════════════════════════════════════════════════════════════════════
+std::string Text::getProperty(const char *name) const {
+    if (strcmp(name, "fontFamily") == 0) return text_.fontFamily;
+    if (strcmp(name, "fontWeight") == 0) return fontWeightName(text_.fontWeight);
+    if (strcmp(name, "fontStyle") == 0) return fontStyleName(text_.fontStyle);
+    return View::getProperty(name);
 }
 
 // ════════════════════════════════════════════════════════════════════════

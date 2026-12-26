@@ -95,6 +95,19 @@ public:
      */
     FontMetrics getFontMetrics(FontId font, float fontSize);
 
+    /**
+     * @brief 按字重/字形样式解析同族字面（FontWeight 枚举 0..8 / FontStyle 0..2）
+     *
+     * 交付真实字重渲染与真实斜体选面能力；layoutText 内部自动按
+     * TextLayoutConfig.fontWeight/fontStyle 解析，组件也可用它取样式字面度量。
+     */
+    FontId resolveStyleFont(FontId base, int fontWeight, int fontStyle = 0) {
+        return fontManager_.resolveStyleFont(base, fontWeight, fontStyle);
+    }
+
+    /** @brief 该字面是否真实斜体（真实斜体不叠加伪斜体剪切） */
+    bool isItalicFace(FontId font) const { return fontManager_.isItalicFace(font); }
+
     // ═══════════════════════════════════════════════════════════════════════════
     // 排版 — 返回 shared_ptr，元素自己持有
     // ═══════════════════════════════════════════════════════════════════════════

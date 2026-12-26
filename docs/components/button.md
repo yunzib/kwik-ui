@@ -15,8 +15,8 @@ docsite: pages/button.js
     "text": "string",                  // 按钮文字 (默认 "")
     "fontSize": "number",              // 文字字号 (默认 16)
     "color": "#rrggbb",                // 文字颜色 (默认 "#ffffff")
-    "fontWeight": "\"normal\" | \"medium\" | \"bold\"",  // 字重
-    "fontFamily": "string",            // 字体名
+    "fontWeight": "\"thin\" … \"black\" | 100–900",  // 9 档真实字重（运行期 setProp 可改）
+    "fontFamily": "string",            // 字体文件名或系统字族名（运行期 setProp 可改）
 
     // 交互状态
     "hoverBackground": "#rrggbb",      // 悬停背景色 (自动推导)

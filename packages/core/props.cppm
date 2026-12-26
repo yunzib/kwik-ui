@@ -29,6 +29,109 @@ export enum class FontStyle { Normal, Italic, Oblique };
 export enum class TextAlign { Left, Center, Right, Justify, Start, End };
 export enum class TextVerticalAlign { Top, Center, Bottom };
 
+/** @brief FontWeight 9 档 → CSS 数值字重（100..900；排版/选面共用口径） */
+export inline int fontWeightToNumber(FontWeight weight) {
+    int idx = static_cast<int>(weight);
+    idx = std::clamp(idx, 0, 8);
+    return (idx + 1) * 100;
+}
+
+/** @brief FontWeight → 规范小写名称（getProperty/事件/剪贴板文本共用） */
+export inline const char *fontWeightName(FontWeight weight) {
+    switch (weight) {
+    case FontWeight::Thin: return "thin";
+    case FontWeight::ExtraLight: return "extralight";
+    case FontWeight::Light: return "light";
+    case FontWeight::Normal: return "normal";
+    case FontWeight::Medium: return "medium";
+    case FontWeight::SemiBold: return "semibold";
+    case FontWeight::Bold: return "bold";
+    case FontWeight::ExtraBold: return "extrabold";
+    case FontWeight::Black: return "black";
+    }
+    return "normal";
+}
+
+/**
+ * @brief 解析字重字符串/数值（9 档名称 + 100..900；parse 与运行时 setProp 同源）
+ *
+ * 兼容 normal/bold/light/medium 及 extra-light/extra black 等连字符/空格写法；
+ * 纯数字按 CSS 1..1000 近似到最近的 100 档枚举。无法识别返回 false（保留原值）。
+ */
+export inline bool parseFontWeight(const std::string &text, FontWeight &out) {
+    std::string norm;
+    norm.reserve(text.size());
+    for (char c : text) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (std::isspace(uc) || c == '-' || c == '_') continue;
+        norm.push_back(static_cast<char>(std::tolower(uc)));
+    }
+    if (norm.empty()) return false;
+    // 纯数字（CSS 数值字重）：1..1000 合法，按最近 100 档映射到 9 档枚举
+    bool allDigits = true;
+    for (char c : norm) allDigits = allDigits && (c >= '0' && c <= '9');
+    if (allDigits) {
+        long n = std::strtol(norm.c_str(), nullptr, 10);
+        if (n < 1 || n > 1000) return false;
+        int idx = static_cast<int>(std::lround((static_cast<double>(n) - 100.0) / 100.0));
+        out = static_cast<FontWeight>(std::clamp(idx, 0, 8));
+        return true;
+    }
+    static const struct {
+        const char *name;
+        FontWeight weight;
+    } kNames[] = {
+        {"thin", FontWeight::Thin},             {"extralight", FontWeight::ExtraLight},
+        {"light", FontWeight::Light},           {"normal", FontWeight::Normal},
+        {"regular", FontWeight::Normal},        {"medium", FontWeight::Medium},
+        {"semibold", FontWeight::SemiBold},     {"demibold", FontWeight::SemiBold},
+        {"bold", FontWeight::Bold},             {"extrabold", FontWeight::ExtraBold},
+        {"ultrabold", FontWeight::ExtraBold},   {"black", FontWeight::Black},
+        {"heavy", FontWeight::Black},
+    };
+    for (const auto &entry : kNames) {
+        if (norm == entry.name) {
+            out = entry.weight;
+            return true;
+        }
+    }
+    return false;
+}
+
+/** @brief 解析字形样式字符串：normal / italic / oblique（大小写与空白归一） */
+export inline bool parseFontStyle(const std::string &text, FontStyle &out) {
+    std::string norm;
+    norm.reserve(text.size());
+    for (char c : text) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (std::isspace(uc) || c == '-' || c == '_') continue;
+        norm.push_back(static_cast<char>(std::tolower(uc)));
+    }
+    if (norm.empty() || norm == "normal") {
+        out = FontStyle::Normal;
+        return true;
+    }
+    if (norm == "italic") {
+        out = FontStyle::Italic;
+        return true;
+    }
+    if (norm == "oblique") {
+        out = FontStyle::Oblique;
+        return true;
+    }
+    return false;
+}
+
+/** @brief FontStyle → 规范小写名称（getProperty/事件序列化共用） */
+export inline const char *fontStyleName(FontStyle style) {
+    switch (style) {
+    case FontStyle::Normal: return "normal";
+    case FontStyle::Italic: return "italic";
+    case FontStyle::Oblique: return "oblique";
+    }
+    return "normal";
+}
+
 // ==================== 布局对齐枚举 ====================
 export enum class FlexDirection { Row, Column };
 export enum class FlexWrap { NoWrap, Wrap };    // JS: "nowrap" | "wrap"（v1 不做 wrapReverse）
@@ -613,13 +716,13 @@ export struct TableProps {
  * @brief 文本段样式
  *
  * 每个 TextRun 的视觉呈现参数，用于 HarfBuzz + FreeType 排版管线。
- * Italic/Oblique 走栅格化伪斜体剪切（text_layout 置 glyph.italic，
- * text_cache 按此键区分字形缓存），FontManager 不选独立斜体字面。
+ * fontWeight 9 档按样式选实际 face（可变字重轴/系统字重变体）；fontStyle
+ * 优先选真实 Italic 字面，缺失时回落 FreeType 伪斜体剪切（glyph.italic）。
  */
 export struct TextStyle {
     float fontSize = 16.0f;                        ///< 字号（像素）
-    FontWeight fontWeight = FontWeight::Normal;    ///< 字重（Thin…Black 9 档；当前伪粗体仅 Bold 绘制）
-    FontStyle fontStyle = FontStyle::Normal;       ///< 字形（Normal / Italic / Oblique；后两者伪斜体）
+    FontWeight fontWeight = FontWeight::Normal;    ///< 字重（Thin…Black 9 档，真实选面渲染）
+    FontStyle fontStyle = FontStyle::Normal;       ///< 字形（Normal / Italic / Oblique；有斜体字面选面，否则伪斜体）
     Color textColor{0, 0, 0, 255};                 ///< 文字颜色
     bool underline = false;                        ///< 下划线
     bool strikethrough = false;                    ///< 删除线

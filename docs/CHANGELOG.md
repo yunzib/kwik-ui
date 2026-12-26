@@ -1,5 +1,13 @@
 # 更新日志
 
+# 0.6.41 — 2026-12-26
+
+### 新增（文本字重与字体映射）
+- **真实字重渲染（9 档）**：`FontWeight` Thin…Black 映射 CSS 100–900；可变字体（如仓库 `NotoSansSC-Regular.ttf` wght 轴 100–900）按目标字重设置轴值并缓存独立字面，静态字族在配置 `fontDirs` 与系统字体目录中按字重变体文件选最接近 face（如 `msyh/msyhl/msyhbd`、`arial/arialbd`）；`TextRenderPipeline::layoutText` 自动按 `TextLayoutConfig.fontWeight` 解析实际样式 face，字形携带样式 `FontId`、结果 `fontId` 保持基字体缓存键，9 档进入字形/排版缓存键。
+- **按样式选字体与真实斜体**：静态字族按 `fontStyle` 优先选择真实斜体文件（如 Arial Italic），无真实斜体时回落 FreeType 12° 剪切伪斜体；`FreeTypeTextFace` 支持 wght 可变轴设值与斜体字面识别，样式字面继承基字体系统回退链；`TextLayout` 仅在伪斜体时标记 `glyph.italic`。
+- **fontFamily / fontWeight 运行时映射**：`FontManager` 支持系统字族名、字体文件名与中文别名（微软雅黑/黑体/宋体/等线等）解析，检索配置字体目录与平台系统字体目录（清单缓存、路径规范化、TTF 优先，缺失回退系统默认）；`Text` / `Button` / `Checkbox` / `RadioButton` / `Table` 的 `fontWeight` / `fontFamily` / `fontStyle` 支持 `setProp` / `getProp` 运行时读写并失效排版缓存；Table 补齐 `fontFamily` 解析与绘制消费。
+- **TextView 真实字重与样式**：run 的 `fontWeight` 解析扩展至 9 档名称与 100–900 数值，事件/剪贴板/主题 weight 映射同源；移除旧 Bold 绘制期 x+1 双画伪粗体；下划线/删除线度量按 run 样式 face 解析；core_tests 新增字重/斜体/字族/运行时映射行为锁，golden 基线同步更新。
+
 # 0.6.40 — 2026-12-26
 
 ### 新增（文本域隔离）

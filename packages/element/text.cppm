@@ -44,6 +44,9 @@ public:
     /** @brief 获取文本内容 */
     const TextContent &textContent() const { return text_; }
 
+    /** @brief 属性读取（fontFamily/fontWeight/fontStyle 运行时映射回读） */
+    std::string getProperty(const char *name) const override;
+
     /**
      * @brief 文本内容原位写入（reconcile 复用路径唯一入口）
      *

@@ -16,8 +16,8 @@ docsite: checkbox（四节：基础绑定 / 多选组批量控制 / 外观定制
     "text": "string",                  // 标签文字 (默认 "")
     "fontSize": "number",              // 标签字号 (默认 16)
     "color": "#rrggbb",                // 标签颜色 (默认 "#000000")
-    "fontWeight": "\"normal\" | \"medium\" | \"bold\"",
-    "fontFamily": "string",
+    "fontWeight": "\"thin\" … \"black\" | 100–900",  // 9 档真实字重
+    "fontFamily": "string",            // 字体文件名或系统字族名
     "checked": "boolean | ref(state,key)",  // 选中状态 / 双向绑定 (点击即写回)
     "checkedColor": "#rrggbb | @token",     // 选中边框色 (默认 "#1976D2")
     "checkedFillColor": "#rrggbb | @token", // 选中填充色 (默认 "#1976D2")

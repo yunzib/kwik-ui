@@ -35,6 +35,8 @@ Size RadioButton::onMeasure(Constraints constraints) {
         if (fid == kInvalidFontId) fid = pipe.activeFont();
         TextLayoutConfig cfg;
         cfg.maxWidth = constraints.maxWidth;
+        cfg.fontWeight = static_cast<int>(text_.fontWeight);    // 真实字重/样式选面
+        cfg.fontStyle = static_cast<int>(text_.fontStyle);
 
         if (!layoutResult_ || !layoutResult_->matchesKey(text_.text, fid, text_.fontSize, cfg)) {
             layoutResult_ = pipe.layoutText(text_.text, fid, text_.fontSize, cfg);
@@ -161,6 +163,9 @@ void RadioButton::onDraw(Graphics &graphics) {
 std::string RadioButton::getProperty(const char *name) const {
     if (strcmp(name, "checked") == 0) { return radio_.checked ? "true" : "false"; }
     if (strcmp(name, "value") == 0) { return radio_.value; }
+    if (strcmp(name, "fontFamily") == 0) return text_.fontFamily;
+    if (strcmp(name, "fontWeight") == 0) return fontWeightName(text_.fontWeight);
+    if (strcmp(name, "fontStyle") == 0) return fontStyleName(text_.fontStyle);
     return View::getProperty(name);
 }
 
@@ -174,6 +179,46 @@ bool RadioButton::setPropertyTyped(const char *name, const TypedProp &value) {
 		if (!b) { return false; }
 		setChecked(*b);
 		return true;
+	}
+	// 字体运行时映射：fontFamily / fontWeight 9 档 / fontStyle
+	if (strcmp(name, "fontFamily") == 0) {
+		if (auto *s = std::get_if<std::string>(&value)) {
+			text_.fontFamily = *s;
+			layoutResult_.reset();
+			markDirty();
+			requestLayout();
+			return true;
+		}
+		return false;
+	}
+	if (strcmp(name, "fontWeight") == 0) {
+		FontWeight nw = FontWeight::Normal;
+		bool ok = false;
+		if (auto *s = std::get_if<std::string>(&value)) {
+			ok = parseFontWeight(*s, nw);
+		} else if (auto *d = std::get_if<double>(&value)) {
+			if (std::isfinite(*d)) ok = parseFontWeight(std::to_string(std::lround(*d)), nw);
+		} else if (auto *i = std::get_if<std::int64_t>(&value)) {
+			ok = parseFontWeight(std::to_string(*i), nw);
+		}
+		if (!ok) return false;
+		text_.fontWeight = nw;
+		layoutResult_.reset();
+		markDirty();
+		requestLayout();
+		return true;
+	}
+	if (strcmp(name, "fontStyle") == 0) {
+		if (auto *s = std::get_if<std::string>(&value)) {
+			FontStyle ns = FontStyle::Normal;
+			if (!parseFontStyle(*s, ns)) return false;
+			text_.fontStyle = ns;
+			layoutResult_.reset();
+			markDirty();
+			requestLayout();
+			return true;
+		}
+		return false;
 	}
 	return View::setPropertyTyped(name, value);
 }
