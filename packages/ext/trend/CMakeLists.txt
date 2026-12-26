@@ -22,6 +22,7 @@ target_link_libraries(kwik_ext_trend
         kwik_render
         kwik_bridge
         kwik_engine
+        kwik_event
         kwik_utils   # kwik_snprintf（C printf 桥在 utils；定义库须排在使用库之后）
         qjs
 )

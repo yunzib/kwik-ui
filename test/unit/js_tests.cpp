@@ -4677,7 +4677,7 @@ globalThis.__tsDefA = ThemeProvider({ theme: A }, defs());
 globalThis.__tsDefB = ThemeProvider({ theme: B }, defs());
 globalThis.__tsTokA = ThemeProvider({ theme: A }, toks());
 globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
-export default null;
+ export default null;
 )JS"));
 
     struct Exp {
@@ -5632,7 +5632,7 @@ static void test_trend_extension_parse() {
             CHECK(trend->sampleCount() == 4);
             CHECK(trend->hasDirtySubtree());
 
-            // 绘制产物：面积带一条 FillTrianglesCmd + 折线一条 FillTrianglesCmd
+            // 绘制产物：面积带一条 FillTrianglesCmd + 折线 SDF 胶囊逐段 DrawSegmentCmd
             trend->frame = Rect{0.0f, 0.0f, 320.0f, 180.0f};
             DisplayList dl;
             Graphics g;
@@ -5641,16 +5641,18 @@ static void test_trend_extension_parse() {
             trend->draw(g);
             g.popSink();
             g.endFrame();
-            int triangleCmds = 0;
+            int triangleCmds = 0, segmentCmds = 0;
             std::function<void(const DisplayList &)> countTri = [&](const DisplayList &l) {
                 for (const auto &cmd : l.commands()) {
                     if (std::holds_alternative<FillTrianglesCmd>(cmd)) ++triangleCmds;
+                    else if (std::holds_alternative<DrawSegmentCmd>(cmd)) ++segmentCmds;
                 }
                 for (const auto &[pos, child] : l.subtrees())
                     if (child) countTri(*child);
             };
             countTri(dl);
-            CHECK(triangleCmds == 2);
+            CHECK(triangleCmds == 1);
+            CHECK(segmentCmds > 0);
 
             // reconcile 原位复用 + 专有属性重解析
             JSValue n2 = makeTrendNode(c, "trendSrc", 10.0);
@@ -5679,6 +5681,353 @@ static void test_trend_extension_parse() {
         }
     }
     // 树先于 registry 销毁（析构 detach 回调）
+    setRegisteredSourceRegistry(nullptr);
+    registry.clear();
+    teardown_callbacks();
+}
+
+// 多系列 / 图例 / 多色 / 双轴 / 图例点击 / 严格格式白名单
+static JSValue makeMultiTrendNode(JSContext *c) {
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "Trend"));
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "id", JS_NewString(c, "multiTrend"));
+    JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 320));
+    JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 180));
+    JS_SetPropertyStr(c, props, "timeWindow", JS_NewFloat64(c, 20));
+    JS_SetPropertyStr(c, props, "maxColumns", JS_NewInt32(c, 8));
+    JS_SetPropertyStr(c, props, "yMin", JS_NewFloat64(c, 0));
+    JS_SetPropertyStr(c, props, "yMax", JS_NewFloat64(c, 100));
+    JS_SetPropertyStr(c, props, "y2Min", JS_NewFloat64(c, -10));
+    JS_SetPropertyStr(c, props, "y2Max", JS_NewFloat64(c, 10));
+    JS_SetPropertyStr(c, props, "valueFormat", JS_NewString(c, "%.2f"));
+    JS_SetPropertyStr(c, props, "rightValueFormat", JS_NewString(c, "%.1f"));
+    JS_SetPropertyStr(c, props, "showLegend", JS_TRUE);
+    JS_SetPropertyStr(c, props, "legendPosition", JS_NewString(c, "top"));
+    JS_SetPropertyStr(c, props, "labelFontSize", JS_NewFloat64(c, 11));
+
+    JSValue series = JS_NewArray(c);
+    JSValue s0 = JS_NewObject(c);
+    JS_SetPropertyStr(c, s0, "source", JS_NewString(c, "trendA"));
+    JS_SetPropertyStr(c, s0, "label", JS_NewString(c, "温度"));
+    JS_SetPropertyStr(c, s0, "axis", JS_NewString(c, "left"));
+    JS_SetPropertyUint32(c, series, 0, s0);
+    JSValue s1 = JS_NewObject(c);
+    JS_SetPropertyStr(c, s1, "source", JS_NewString(c, "trendB"));
+    JS_SetPropertyStr(c, s1, "label", JS_NewString(c, "压力"));
+    JS_SetPropertyStr(c, s1, "color", JS_NewString(c, "#FF0000"));
+    JS_SetPropertyStr(c, s1, "lineWidth", JS_NewFloat64(c, 2.5));
+    JS_SetPropertyStr(c, s1, "showArea", JS_FALSE);
+    JS_SetPropertyStr(c, s1, "axis", JS_NewString(c, "right"));
+    JS_SetPropertyUint32(c, series, 1, s1);
+    JS_SetPropertyStr(c, props, "series", series);
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    return node;
+}
+
+static void test_trend_multi_series() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    registerTrendElement();
+
+    SourceRegistry registry;
+    std::vector<std::function<void()>> tasks;
+    registry.setDispatch([&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    auto drain = [&]() {
+        auto pending = std::move(tasks);
+        tasks.clear();
+        for (auto &task : pending)
+            if (task) task();
+    };
+    setRegisteredSourceRegistry(&registry);
+
+    auto writerA = registry.timedSeries("trendA", 16);
+    auto writerB = registry.timedSeries("trendB", 16);
+    CHECK(writerA.valid() && writerB.valid());
+    for (int i = 0; i < 4; ++i) {
+        CHECK(writerA.append((i + 1) * 1'000'000'000LL, 10.0f * (i + 1)));
+        CHECK(writerB.append((i + 1) * 1'000'000'000LL, 1.0f * (i + 1)));
+    }
+    drain();
+
+    {
+        JSValue n = makeMultiTrendNode(c);
+        auto tree = ElementParser::parse(c, n);
+        JS_FreeValue(c, n);
+        auto *trend = dynamic_cast<Trend *>(tree.get());
+        CHECK(trend != nullptr);
+        if (trend) {
+            const auto &tp = trend->trendProps();
+            CHECK(trend->seriesCount() == 2);
+            CHECK(trend->sampleCount() == 8);    // 两个源各 4 个样本
+            CHECK(tp.series.size() == 2);
+            if (tp.series.size() == 2) {
+                CHECK(tp.series[0].source == "trendA" && tp.series[0].label == "温度");
+                CHECK(tp.series[0].axis == 0);
+                CHECK(tp.series[0].color.a == 255);    // 未传 color → 调色板自动色（非透明）
+                CHECK(tp.series[1].source == "trendB" && tp.series[1].label == "压力");
+                CHECK(tp.series[1].axis == 1);
+                CHECK(tp.series[1].color == Color(255, 0, 0, 255));
+                CHECK(std::abs(tp.series[1].lineWidth - 2.5f) < 1e-6f);
+                CHECK(tp.series[1].showArea == false);
+                CHECK(tp.series[1].areaColor.isVisible());    // 面积色由折线色派生（alpha 64）
+            }
+            CHECK(tp.showLegend == true);
+            CHECK(tp.legendPosition == "top");
+            CHECK(std::abs(tp.y2Min + 10.0f) < 1e-6f);
+            CHECK(std::abs(tp.y2Max - 10.0f) < 1e-6f);
+            CHECK(tp.valueFormat == "%.2f");
+            CHECK(tp.rightValueFormat == "%.1f");
+            CHECK(trend->getProperty("seriesCount") == "2");
+            CHECK(trend->getProperty("sampleCount") == "8");
+
+            // 源更新：仅变化源重取，公共时间窗覆盖两系列
+            CHECK(writerB.append(5'000'000'000LL, 5.0f));
+            drain();
+            CHECK(trend->sampleCount() == 9);
+
+            auto drawCounts = [&]() {
+                trend->frame = Rect{0.0f, 0.0f, 320.0f, 180.0f};
+                DisplayList dl;
+                Graphics g;
+                g.beginFrame();
+                g.pushSink(&dl);
+                trend->draw(g);
+                g.popSink();
+                g.endFrame();
+                int triangleCmds = 0, segmentCmds = 0;
+                std::function<void(const DisplayList &)> countCmds = [&](const DisplayList &l) {
+                    for (const auto &cmd : l.commands()) {
+                        if (std::holds_alternative<FillTrianglesCmd>(cmd)) ++triangleCmds;
+                        else if (std::holds_alternative<DrawSegmentCmd>(cmd)) ++segmentCmds;
+                    }
+                    for (const auto &[pos, child] : l.subtrees())
+                        if (child) countCmds(*child);
+                };
+                countCmds(dl);
+                return std::pair<int, int>{triangleCmds, segmentCmds};
+            };
+            // A: 面积带 FillTriangles ×1 + 折线段 ×1；B: showArea=false 仅折线段 ×1
+            auto counts = drawCounts();
+            CHECK(counts.first == 1);
+            CHECK(counts.second == 2);
+
+            // 图例 Tap 命中第一项 → 隐藏温度系列（消费事件），再点恢复
+            DispatchEvent tap;
+            tap.type = DispatchEvent::Type::Tap;
+            tap.globalX = 20.0f;
+            tap.globalY = 10.0f;
+            CHECK(trend->onEvent(tap));
+            CHECK(trend->trendProps().series[0].visible == false);
+            counts = drawCounts();
+            CHECK(counts.first == 0);
+            CHECK(counts.second == 1);    // 只剩 B 折线
+            CHECK(trend->onEvent(tap));
+            CHECK(trend->trendProps().series[0].visible == true);
+
+            // 非法 valueFormat 严格回退 %g（不把 %s/%n 送 printf），双轴/图例属性可运行时改
+            CHECK(trend->setPropertyTyped("valueFormat", TypedProp{std::string("%s%f")}));
+            CHECK(trend->setPropertyTyped("legendPosition", TypedProp{std::string("bottom")}));
+            CHECK(trend->trendProps().valueFormat == "%s%f");    // 原件保留，绘制时安全回退
+            CHECK(trend->trendProps().legendPosition == "bottom");
+            (void)drawCounts();    // 不崩溃即可
+
+            // reconcile 原位复用：相同源 → 不重绑，sampleCount 保持 9，图例位置回读新值
+            JSValue n3 = makeMultiTrendNode(c);
+            auto merged = ElementParser::reconcile(c, n3, std::move(tree));
+            JS_FreeValue(c, n3);
+            CHECK(merged.get() == trend);
+            CHECK(trend->seriesCount() == 2);
+            CHECK(trend->sampleCount() == 9);
+            CHECK(trend->trendProps().legendPosition == "top");
+            tree = std::move(merged);
+        }
+    }
+    setRegisteredSourceRegistry(nullptr);
+    registry.clear();
+    teardown_callbacks();
+}
+
+static JSValue makeTrendInteractiveNode(JSContext *c) {
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "Trend"));
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "id", JS_NewString(c, "liveTrend"));
+    JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 400));
+    JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 240));
+    JS_SetPropertyStr(c, props, "timeWindow", JS_NewFloat64(c, 1.0));
+    JS_SetPropertyStr(c, props, "maxColumns", JS_NewInt32(c, 8));
+    JS_SetPropertyStr(c, props, "yMin", JS_NewFloat64(c, -1.2));
+    JS_SetPropertyStr(c, props, "yMax", JS_NewFloat64(c, 1.2));
+    JS_SetPropertyStr(c, props, "labelFontSize", JS_NewFloat64(c, 11));
+    JS_SetPropertyStr(c, props, "smoothScroll", JS_FALSE);
+    JS_SetPropertyStr(c, props, "showTooltip", JS_TRUE);
+    JS_SetPropertyStr(c, props, "enableZoomPan", JS_TRUE);
+    JS_SetPropertyStr(c, props, "followLatest", JS_TRUE);
+    JS_SetPropertyStr(c, props, "timeMode", JS_NewString(c, "relative"));
+    JSValue series = JS_NewArray(c);
+    JSValue s0 = JS_NewObject(c);
+    JS_SetPropertyStr(c, s0, "source", JS_NewString(c, "trendA"));
+    JS_SetPropertyStr(c, s0, "label", JS_NewString(c, "A"));
+    JS_SetPropertyStr(c, s0, "color", JS_NewString(c, "#FFD447"));
+    JS_SetPropertyUint32(c, series, 0, s0);
+    JSValue s1 = JS_NewObject(c);
+    JS_SetPropertyStr(c, s1, "source", JS_NewString(c, "trendB"));
+    JS_SetPropertyStr(c, s1, "label", JS_NewString(c, "B"));
+    JS_SetPropertyStr(c, s1, "color", JS_NewString(c, "#3ED6FF"));
+    JS_SetPropertyStr(c, s1, "axis", JS_NewString(c, "right"));
+    JS_SetPropertyUint32(c, series, 1, s1);
+    JS_SetPropertyStr(c, props, "series", series);
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    return node;
+}
+
+// 69b/69c：时间轴模式 / 平滑滚动属性 / 滚轮缩放 / 平移历史回放 / 双击回实时 /
+// 十字线 tooltip（悬停、点击固定/取消）/ 与新增 props 的解析与行为锁
+static void test_trend_interactions_and_clock() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    registerTrendElement();
+
+    SourceRegistry registry;
+    std::vector<std::function<void()>> tasks;
+    registry.setDispatch([&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    auto drain = [&]() {
+        auto pending = std::move(tasks);
+        tasks.clear();
+        for (auto &task : pending)
+            if (task) task();
+    };
+    setRegisteredSourceRegistry(&registry);
+
+    auto writerA = registry.timedSeries("trendA", 64);
+    auto writerB = registry.timedSeries("trendB", 64);
+    for (int i = 1; i <= 20; ++i) {
+        const std::int64_t tNs = static_cast<std::int64_t>(i) * 100'000'000LL;    // 0.1s .. 2.0s
+        CHECK(writerA.append(tNs, 0.8f * std::sin(static_cast<float>(i) * 0.5f)));
+        CHECK(writerB.append(tNs, 0.6f * std::cos(static_cast<float>(i) * 0.4f)));
+    }
+    drain();
+
+    {
+        JSValue n = makeTrendInteractiveNode(c);
+        auto tree = ElementParser::parse(c, n);
+        JS_FreeValue(c, n);
+        auto *trend = dynamic_cast<Trend *>(tree.get());
+        CHECK(trend != nullptr);
+        if (trend) {
+            const auto &tp = trend->trendProps();
+            CHECK(tp.smoothScroll == false && tp.showTooltip == true);
+            CHECK(tp.enableZoomPan == true && tp.followLatest == true);
+            CHECK(tp.timeMode == "relative");
+            CHECK(trend->isFollowingLive());
+            CHECK(std::abs(trend->effectiveTimeWindowSec() - 1.0) < 1e-6);
+
+            auto drawCmdCount = [&]() {
+                trend->frame = Rect{0.0f, 0.0f, 400.0f, 240.0f};
+                DisplayList dl;
+                Graphics g;
+                g.beginFrame();
+                g.pushSink(&dl);
+                trend->draw(g);
+                g.popSink();
+                g.endFrame();
+                std::function<std::size_t(const DisplayList &)> countAll = [&](const DisplayList &l) {
+                    std::size_t n = l.cmdCount();
+                    for (const auto &[pos, child] : l.subtrees())
+                        if (child) n += countAll(*child);
+                    return n;
+                };
+                return countAll(dl);
+            };
+            const int baseCmds = drawCmdCount();
+            CHECK(baseCmds > 0);
+
+            // 滚轮缩放：向上滚（scrollY<0）→ 时间窗缩小，跟随状态保持
+            DispatchEvent wheel;
+            wheel.type = DispatchEvent::Type::Scroll;
+            wheel.deltaMode = ScrollDeltaMode::Line;
+            wheel.scrollY = -1.0f;
+            wheel.globalX = 200.0f;
+            wheel.globalY = 120.0f;
+            CHECK(trend->onEvent(wheel));
+            CHECK(trend->effectiveTimeWindowSec() < 0.9);
+            CHECK(trend->isFollowingLive());
+
+            // 双击绘图区 → 重置缩放并回到实时跟随
+            DispatchEvent dbl;
+            dbl.type = DispatchEvent::Type::DoubleTap;
+            dbl.globalX = 200.0f;
+            dbl.globalY = 120.0f;
+            CHECK(trend->onEvent(dbl));
+            CHECK(trend->isFollowingLive());
+            CHECK(std::abs(trend->effectiveTimeWindowSec() - 1.0) < 1e-6);
+
+            // 拖动平移：进入历史回放（暂停跟随），双击回实时
+            drawCmdCount();    // 刷新 lastPlot
+            DispatchEvent panBegin;
+            panBegin.type = DispatchEvent::Type::PanBegin;
+            panBegin.globalX = 200.0f;
+            panBegin.globalY = 120.0f;
+            CHECK(trend->onEvent(panBegin));
+            CHECK(!trend->isFollowingLive());
+            DispatchEvent panMove;
+            panMove.type = DispatchEvent::Type::PanMove;
+            panMove.panDx = 80.0f;
+            panMove.globalX = 280.0f;
+            panMove.globalY = 120.0f;
+            CHECK(trend->onEvent(panMove));
+            CHECK(!trend->isFollowingLive());
+            DispatchEvent panEnd;
+            panEnd.type = DispatchEvent::Type::PanEnd;
+            panEnd.panDx = 80.0f;
+            CHECK(trend->onEvent(panEnd));
+            CHECK(!trend->isFollowingLive());
+            CHECK(trend->onEvent(dbl));
+            CHECK(trend->isFollowingLive());
+
+            // 十字线/tooltip：悬停显示 → 点击固定 → HoverLeave 仍保留 → 再点同位置取消
+            const int plainCmds = drawCmdCount();
+            DispatchEvent hover;
+            hover.type = DispatchEvent::Type::HoverMove;
+            hover.globalX = 200.0f;
+            hover.globalY = 120.0f;
+            CHECK(!trend->onEvent(hover));    // Hover 不消费（冒泡）
+            CHECK(drawCmdCount() > plainCmds);
+            DispatchEvent tapPin;
+            tapPin.type = DispatchEvent::Type::Tap;
+            tapPin.globalX = 200.0f;
+            tapPin.globalY = 120.0f;
+            CHECK(trend->onEvent(tapPin));    // 点击固定十字线（消费）
+            DispatchEvent leave;
+            leave.type = DispatchEvent::Type::HoverLeave;
+            CHECK(!trend->onEvent(leave));
+            CHECK(drawCmdCount() > plainCmds);    // 固定态不随离开消失
+            CHECK(trend->onEvent(tapPin));        // 再点同位置取消固定
+            CHECK(drawCmdCount() == plainCmds);
+
+            // 墙钟模式 / 平滑滚动属性（运行时 setProp）
+            CHECK(trend->setPropertyTyped("timeMode", TypedProp{std::string("clock")}));
+            CHECK(trend->getProperty("timeMode") == "clock");
+            CHECK(drawCmdCount() > 0);
+            CHECK(!trend->setPropertyTyped("timeMode", TypedProp{std::string("bogus")}));
+            CHECK(trend->setPropertyTyped("smoothScroll", TypedProp{true}));
+            CHECK(trend->getProperty("smoothScroll") == "1");
+            CHECK(writerA.append(2'100'000'000LL, 0.25f));
+            drain();    // 源更新 → 平滑定时器启动（追平后自停）
+            CHECK(trend->isFollowingLive());
+            CHECK(trend->setPropertyTyped("smoothScroll", TypedProp{false}));
+            CHECK(trend->getProperty("smoothScroll") == "0");
+            CHECK(trend->setPropertyTyped("followLatest", TypedProp{false}));
+            CHECK(!trend->isFollowingLive());
+            CHECK(trend->setPropertyTyped("followLatest", TypedProp{true}));
+            CHECK(trend->isFollowingLive());
+            CHECK(trend->setPropertyTyped("showTooltip", TypedProp{false}));
+            CHECK(trend->getProperty("showTooltip") == "0");
+        }
+    }
     setRegisteredSourceRegistry(nullptr);
     registry.clear();
     teardown_callbacks();
@@ -6116,6 +6465,8 @@ int main() {
 #endif
 #if defined(KWIK_TEST_TREND)
     test_trend_extension_parse();        // 同上（Trend 扩展：源 attach / revision 刷新 / reconcile）
+    test_trend_multi_series();           // 同上（Trend 多系列/图例/双轴/图例点击/格式白名单）
+    test_trend_interactions_and_clock(); // 同上（Trend 平滑滚动/缩放平移/双击/十字线/墙钟模式）
 #endif
     test_graphics_batch_primitives();    // Graphics 批量折线/三角形单命令输出
     test_microtask_budget();

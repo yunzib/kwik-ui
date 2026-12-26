@@ -59,6 +59,9 @@ public:
 
     /** @brief 增量 reconcile 同步：visible → activate/deactivate；layout/位置 → 重绘重排 */
     void applyKeyboardProps(const KeyboardProps &kp);
+    /** @brief 主题 token 解析 + 键盘配色哨兵回填 */
+    void resolveThemeDefaults() override;
+    const KeyboardProps &keyboardProps() const { return kp_; }
 
      /**
      * @brief 属性写入唯一虚入口
@@ -97,6 +100,7 @@ private:
     };
 
     KeyboardProps kp_;
+    KeyboardProps lastParsedProps_;    // 上轮解析原件（零动作/主题重放基准）
     bool registered_ = false;     // 是否已注册为图层
     bool pendingActivate_ = false;    // 挂树前 visible=true 的延迟激活（onLayout 补挂）
     bool shiftSticky_ = false;    // text 布局 shift 粘滞态（大写切换）

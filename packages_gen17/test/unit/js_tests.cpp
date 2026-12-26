@@ -38,6 +38,16 @@
 #include "kwik/element/input.h"
 #include "kwik/element/textarea.h"
 #include "kwik/element/textview.h"
+#include "kwik/element/checkbox.h"
+#include "kwik/element/radiobutton.h"
+#include "kwik/element/slider.h"
+#include "kwik/element/switch.h"
+#include "kwik/element/progressbar.h"
+#include "kwik/element/spinner.h"
+#include "kwik/element/spinbox.h"
+#include "kwik/element/tabs.h"
+#include "kwik/element/datepicker.h"
+#include "kwik/element/layer_view.h"
 #include "kwik/element/button.h"
 #include "kwik/element/scroll_view.h"
 #include "kwik/element/theme_provider.h"
@@ -4540,6 +4550,573 @@ globalThis.__tcLitA = wrap(A, litProps.line, litProps.table, litProps.tree, litP
     teardown_callbacks();
 }
 
+// ── 行为锁: 存量组件主题收口（147）──
+// 锁：
+//  ① 24 个含 Color 的 *Props 全字段哨兵回填（主题 A 12 色互异，逐字段校验语义映射）；
+//  ② 全颜色字段显式 "@primary" 全覆盖（含 Layer/Keyboard/TextView/DateTimePicker 等新迁入）；
+//  ③ 字面色不被默认回填改写；
+//  ④ 运行时换肤（ThemeProvider A→B reconcile 原位复用）全部默认字段随新主题重解析；
+//  ⑤ SpinBox 内部 Input 托管外观：主题解析后仍 0 描边/透明底/透明聚焦框，字段三色同步宿主；
+//  ⑥ 解析原件基线零动作：同值 reconcile 不清脏轻量组件（Text/ScrollView/LazyList/List/Tabs/
+//     Dropdown/Keyboard/Layer/Table 等）。
+static void test_theme_stock_coverage() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    CHECK(eval_module("theme_stock_fixture.mjs", R"JS(
+import { theme, ThemeProvider, View, List, Text, Button, Input, TextArea, TextView, Tabs,
+         DateTimePicker, SpinBox, Keyboard, Layer, ScrollView, LazyList, Checkbox, RadioButton,
+         Dropdown, Slider, ProgressBar, Switch, Line, Spinner, Table, TreeMenu, ProgressRing } from 'kwikui';
+const A = theme({ colors: {
+    primary: '#112233', onPrimary: '#223344', surface: '#334455', onSurface: '#445566',
+    surfaceVariant: '#556677', onSurfaceVariant: '#667788', error: '#778899', onError: '#8899AA',
+    outline: '#99AABB', divider: '#AABBCC', disabled: '#BBCCDD', disabledText: '#CCDDEE'
+}});
+const B = theme({ colors: {
+    primary: '#102030', onPrimary: '#203040', surface: '#304050', onSurface: '#405060',
+    surfaceVariant: '#506070', onSurfaceVariant: '#607080', error: '#708090', onError: '#8090A0',
+    outline: '#90A0B0', divider: '#A0B0C0', disabled: '#B0C0D0', disabledText: '#C0D0E0'
+}});
+const defs = () => [
+    Text({ text: 't' }),
+    Button({ text: 'b' }),
+    Input({}),
+    TextArea({}),
+    TextView({}),
+    Tabs({ items: ['A', 'B'] }),
+    DateTimePicker({}),
+    SpinBox({}),
+    Keyboard({}),
+    Layer({}),
+    ScrollView({}),
+    LazyList({}),
+    List({}),
+    Checkbox({ text: 'c' }),
+    RadioButton({ text: 'r' }),
+    Dropdown({ items: ['a'] }),
+    Slider({}),
+    ProgressBar({}),
+    Switch({}),
+    Line({}),
+    Spinner({}),
+    Table({}),
+    TreeMenu({}),
+    ProgressRing({}),
+];
+const toks = () => [
+    Text({ text: 't', color: '@primary' }),
+    Button({ text: 'b', background: '@primary', color: '@primary', hoverBackground: '@primary',
+             pressedBackground: '@primary', hoverBorderColor: '@primary', pressedBorderColor: '@primary' }),
+    Input({ textColor: '@primary', placeholderColor: '@primary', cursorColor: '@primary',
+            focusedBorderColor: '@primary', background: '@primary', borderColor: '@primary' }),
+    TextArea({ textColor: '@primary', placeholderColor: '@primary', cursorColor: '@primary',
+               focusedBorderColor: '@primary' }),
+    TextView({ placeholderColor: '@primary', cursorColor: '@primary', selectionColor: '@primary',
+               focusedBorderColor: '@primary', linkColor: '@primary', highlightColor: '@primary',
+               background: '@primary', borderColor: '@primary' }),
+    Tabs({ items: ['A', 'B'], tabColor: '@primary', activeColor: '@primary', tabBackground: '@primary',
+           activeTabBackground: '@primary', indicatorColor: '@primary' }),
+    DateTimePicker({ textColor: '@primary', placeholderColor: '@primary', arrowColor: '@primary',
+                     panelBackground: '@primary', headerColor: '@primary', weekdayColor: '@primary',
+                     todayColor: '@primary', selectedBackground: '@primary', selectedTextColor: '@primary',
+                     hoverBackground: '@primary', outOfMonthColor: '@primary', navArrowColor: '@primary',
+                     wheelDimColor: '@primary', separatorColor: '@primary' }),
+    SpinBox({ arrowColor: '@primary', arrowHoverColor: '@primary', textColor: '@primary',
+              placeholderColor: '@primary', cursorColor: '@primary', focusedBorderColor: '@primary',
+              background: '@primary', borderColor: '@primary' }),
+    Keyboard({ background: '@primary', keyBackground: '@primary', keyActiveBackground: '@primary',
+               keyTextColor: '@primary' }),
+    Layer({ maskColor: '@primary', background: '@primary' }),
+    ScrollView({ scrollbarColor: '@primary', scrollbarTrackColor: '@primary' }),
+    LazyList({ scrollbarColor: '@primary', scrollbarTrackColor: '@primary', dividerColor: '@primary' }),
+    List({ dividerColor: '@primary' }),
+    Checkbox({ text: 'c', checkedColor: '@primary', uncheckedColor: '@primary',
+               checkedFillColor: '@primary', checkMarkColor: '@primary' }),
+    RadioButton({ text: 'r', checkedColor: '@primary', uncheckedColor: '@primary', dotColor: '@primary' }),
+    Dropdown({ items: ['a'], textColor: '@primary', placeholderColor: '@primary', arrowColor: '@primary',
+               menuBackground: '@primary', hoverBackground: '@primary', selectedBackground: '@primary' }),
+    Slider({ color: '@primary', trackColor: '@primary', thumbColor: '@primary', thumbBorderColor: '@primary' }),
+    ProgressBar({ color: '@primary', trackColor: '@primary' }),
+    Switch({ checkedColor: '@primary', uncheckedColor: '@primary', thumbColor: '@primary' }),
+    Line({ color: '@primary' }),
+    Spinner({ color: '@primary', trackColor: '@primary' }),
+    Table({ headerColor: '@primary', headerTextColor: '@primary', stripeColor: '@primary',
+            rowTextColor: '@primary', borderColor: '@primary', sortArrowColor: '@primary' }),
+    TreeMenu({ textColor: '@primary', iconColor: '@primary', checkboxColor: '@primary',
+               hoverBackground: '@primary', arrowColor: '@primary', scrollbarColor: '@primary' }),
+    ProgressRing({ trackColor: '@primary', startColor: '@primary', endColor: '@primary' }),
+];
+const lit = '#123456';
+const lits = () => [
+    Text({ text: 't', color: lit }),
+    Button({ text: 'b', background: lit, color: '#ABCDEF', hoverBackground: lit }),
+    Input({ textColor: lit, placeholderColor: '#654321', background: lit, borderColor: lit }),
+    TextArea({ textColor: lit }),
+    TextView({ placeholderColor: lit, linkColor: lit }),
+    Tabs({ items: ['A'], tabColor: lit, tabBackground: lit }),
+    DateTimePicker({ textColor: lit }),
+    SpinBox({ textColor: lit }),
+    Keyboard({ background: lit, keyTextColor: lit }),
+    Layer({ maskColor: lit, background: lit }),
+    ScrollView({ scrollbarColor: lit, scrollbarTrackColor: lit }),
+    LazyList({ dividerColor: lit, scrollbarColor: lit }),
+    List({ dividerColor: lit }),
+    Checkbox({ text: 'c', checkedColor: lit }),
+    RadioButton({ text: 'r', checkedColor: lit }),
+    Dropdown({ items: ['a'], textColor: lit }),
+    Slider({ color: lit }),
+    ProgressBar({ color: lit }),
+    Switch({ checkedColor: lit }),
+    Line({ color: lit }),
+    Spinner({ color: lit }),
+    Table({ headerColor: lit }),
+    TreeMenu({ textColor: lit }),
+    ProgressRing({ startColor: lit }),
+];
+globalThis.__tsDefA = ThemeProvider({ theme: A }, defs());
+globalThis.__tsDefB = ThemeProvider({ theme: B }, defs());
+globalThis.__tsTokA = ThemeProvider({ theme: A }, toks());
+globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
+ export default null;
+)JS"));
+
+    struct Exp {
+        Color primary, onPrimary, surface, onSurface, surfaceVariant, onSurfaceVariant;
+        Color outline, divider, disabled, disabledText;
+    };
+    const Exp a{Color{0x11, 0x22, 0x33, 255}, Color{0x22, 0x33, 0x44, 255}, Color{0x33, 0x44, 0x55, 255},
+                Color{0x44, 0x55, 0x66, 255}, Color{0x55, 0x66, 0x77, 255}, Color{0x66, 0x77, 0x88, 255},
+                Color{0x99, 0xAA, 0xBB, 255}, Color{0xAA, 0xBB, 0xCC, 255}, Color{0xBB, 0xCC, 0xDD, 255},
+                Color{0xCC, 0xDD, 0xEE, 255}};
+    const Exp b{Color{0x10, 0x20, 0x30, 255}, Color{0x20, 0x30, 0x40, 255}, Color{0x30, 0x40, 0x50, 255},
+                Color{0x40, 0x50, 0x60, 255}, Color{0x50, 0x60, 0x70, 255}, Color{0x60, 0x70, 0x80, 255},
+                Color{0x90, 0xA0, 0xB0, 255}, Color{0xA0, 0xB0, 0xC0, 255}, Color{0xB0, 0xC0, 0xD0, 255},
+                Color{0xC0, 0xD0, 0xE0, 255}};
+    constexpr Color aPrimary{0x11, 0x22, 0x33, 255};
+    constexpr Color lit{0x12, 0x34, 0x56, 255};
+
+    auto parseGlobal = [&](const char *name) {
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue d = JS_GetPropertyStr(c, g, name);
+        JS_FreeValue(c, g);
+        auto tree = ElementParser::parse(c, d);
+        JS_FreeValue(c, d);
+        return tree;
+    };
+
+    auto checkSpinField = [](SpinBox *sb, const Color &text, const Color &placeholder, const Color &cursor) {
+        CHECK(sb != nullptr);
+        if (!sb) return;
+        CHECK(sb->children.size() == 1);
+        auto *field = sb->children.empty() ? nullptr : dynamic_cast<Input *>(sb->children[0].get());
+        CHECK(field != nullptr);
+        if (!field) return;
+        // 内部 Input 托管外观：无边框/透明底/透明聚焦框（防双框）
+        CHECK(field->props.borderWidth == 0.0f);
+        CHECK(field->props.background.isTransparent());
+        CHECK(field->props.borderColor.isTransparent());
+        CHECK(field->inputProps().focusedBorderColor.isTransparent());
+        CHECK(field->inputProps().textColor == text);
+        CHECK(field->inputProps().placeholderColor == placeholder);
+        CHECK(field->inputProps().cursorColor == cursor);
+    };
+
+    auto checkDefaults = [&](View *root, const Exp &e) {
+        CHECK(root != nullptr && root->children.size() == 24);
+        if (!root || root->children.size() != 24) return;
+        auto at = [&](int i) -> View * { return root->children[i].get(); };
+        Color bar = e.onSurfaceVariant;
+        bar.a = 190;
+        Color sel = e.primary;
+        sel.a = 120;
+
+        if (auto *v = dynamic_cast<Text *>(at(0))) CHECK(v->textContent().textColor == e.onSurface);
+        else CHECK(false);
+        if (auto *v = dynamic_cast<Button *>(at(1))) {
+            CHECK(v->textContent().textColor == e.onPrimary);
+            CHECK(v->props.background == e.primary);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<Input *>(at(2))) {
+            CHECK(v->inputProps().textColor == e.onSurface);
+            CHECK(v->inputProps().placeholderColor == e.onSurfaceVariant);
+            CHECK(v->inputProps().cursorColor == e.primary);
+            CHECK(v->inputProps().focusedBorderColor == e.primary);
+            CHECK(v->props.background == e.surface);
+            CHECK(v->props.borderColor == e.outline);
+            CHECK(v->props.borderWidth == 1.0f && v->props.borderRadius == 4.0f);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<TextArea *>(at(3))) {
+            CHECK(v->textAreaProps().textColor == e.onSurface);
+            CHECK(v->textAreaProps().placeholderColor == e.onSurfaceVariant);
+            CHECK(v->textAreaProps().cursorColor == e.primary);
+            CHECK(v->textAreaProps().focusedBorderColor == e.primary);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<TextView *>(at(4))) {
+            const auto &p = v->textViewProps();
+            CHECK(p.placeholderColor == e.onSurfaceVariant);
+            CHECK(p.cursorColor == e.primary);
+            CHECK(p.selectionColor == sel);
+            CHECK(p.focusedBorderColor == e.primary);
+            CHECK(p.linkColor == e.primary);
+            CHECK(p.highlightColor == Color(255, 193, 7, 90));
+            CHECK(v->props.background == e.surface);
+            CHECK(v->props.borderColor == e.outline);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<Tabs *>(at(5))) {
+            const auto &p = v->tabsProps();
+            CHECK(p.tabColor == e.onSurfaceVariant);
+            CHECK(p.activeColor == e.primary);
+            CHECK(p.tabBackground.isTransparent());
+            CHECK(p.activeTabBackground.isTransparent());
+            CHECK(p.indicatorColor == e.primary);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<DateTimePicker *>(at(6))) {
+            const auto &p = v->pickerProps();
+            CHECK(p.textColor == e.onSurface);
+            CHECK(p.placeholderColor == e.onSurfaceVariant);
+            CHECK(p.arrowColor == e.onSurfaceVariant);
+            CHECK(p.panelBackground == e.surface);
+            CHECK(p.headerColor == e.onSurface);
+            CHECK(p.weekdayColor == e.onSurfaceVariant);
+            CHECK(p.todayColor == e.primary);
+            CHECK(p.selectedBackground == e.primary);
+            CHECK(p.selectedTextColor == e.onPrimary);
+            CHECK(p.hoverBackground == e.surfaceVariant);
+            CHECK(p.outOfMonthColor == e.disabledText);
+            CHECK(p.navArrowColor == e.onSurfaceVariant);
+            CHECK(p.wheelDimColor == e.disabledText);
+            CHECK(p.separatorColor == e.divider);
+            CHECK(v->props.borderColor == e.outline);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<SpinBox *>(at(7))) {
+            const auto &p = v->spinProps();
+            CHECK(p.arrowColor == e.onSurfaceVariant);
+            CHECK(p.arrowHoverColor == e.onSurface);
+            CHECK(p.textColor == e.onSurface);
+            CHECK(p.placeholderColor == e.onSurfaceVariant);
+            CHECK(p.cursorColor == e.primary);
+            CHECK(p.focusedBorderColor == e.primary);
+            CHECK(v->props.background == e.surface);
+            CHECK(v->props.borderColor == e.outline);
+            checkSpinField(v, p.textColor, p.placeholderColor, p.cursorColor);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<Keyboard *>(at(8))) {
+            const auto &p = v->keyboardProps();
+            CHECK(p.background == e.surface);
+            CHECK(p.keyBackground == e.surfaceVariant);
+            CHECK(p.keyActiveBackground == e.outline);
+            CHECK(p.keyTextColor == e.onSurface);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<LayerView *>(at(9))) {
+            const auto &p = v->layerProps();
+            CHECK(p.maskColor == Color(0, 0, 0, 102));
+            CHECK(p.background == e.surface);
+            CHECK(v->props.background.isTransparent());    // 通用背景保持禁用
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<ScrollView *>(at(10))) {
+            CHECK(v->scrollProps().scrollbarColor == bar);
+            CHECK(v->scrollProps().scrollbarTrackColor.isTransparent());
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<LazyList *>(at(11))) {
+            CHECK(v->lazyScrollProps().scrollbarColor == bar);
+            CHECK(v->lazyScrollProps().scrollbarTrackColor.isTransparent());
+            CHECK(v->lazyListProps().dividerColor == e.divider);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<ListLayout *>(at(12))) CHECK(v->containerProps().dividerColor == e.divider);
+        else CHECK(false);
+        if (auto *v = dynamic_cast<Checkbox *>(at(13))) {
+            const auto &p = v->checkProps();
+            CHECK(p.checkedColor == e.primary);
+            CHECK(p.uncheckedColor == e.outline);
+            CHECK(p.checkedFillColor == e.primary);
+            CHECK(p.checkMarkColor == e.onPrimary);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<RadioButton *>(at(14))) {
+            const auto &p = v->radioProps();
+            CHECK(p.checkedColor == e.primary);
+            CHECK(p.uncheckedColor == e.outline);
+            CHECK(p.dotColor == e.primary);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<Dropdown *>(at(15))) {
+            const auto &p = v->dropdownProps();
+            CHECK(p.textColor == e.onSurface);
+            CHECK(p.placeholderColor == e.onSurfaceVariant);
+            CHECK(p.arrowColor == e.onSurfaceVariant);
+            CHECK(p.menuBackground == e.surface);
+            CHECK(p.hoverBackground == e.surfaceVariant);
+            CHECK(p.selectedBackground == e.surfaceVariant);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<Slider *>(at(16))) {
+            const auto &p = v->sliderProps();
+            CHECK(p.color == e.primary);
+            CHECK(p.trackColor == e.surfaceVariant);
+            CHECK(p.thumbColor == e.onSurface);
+            CHECK(p.thumbBorderColor == e.primary);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<ProgressBar *>(at(17))) {
+            CHECK(v->progressBarProps().color == e.primary);
+            CHECK(v->progressBarProps().trackColor == e.surfaceVariant);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<Switch *>(at(18))) {
+            const auto &p = v->switchProps();
+            CHECK(p.checkedColor == e.primary);
+            CHECK(p.uncheckedColor == e.surfaceVariant);
+            CHECK(p.thumbColor == e.onSurface);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<Line *>(at(19))) CHECK(v->lineProps().color == e.divider);
+        else CHECK(false);
+        if (auto *v = dynamic_cast<Spinner *>(at(20))) {
+            CHECK(v->spinnerProps().color == e.primary);
+            CHECK(v->spinnerProps().trackColor == e.surfaceVariant);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<Table *>(at(21))) {
+            const auto &p = v->tableProps();
+            CHECK(p.headerColor == e.surfaceVariant);
+            CHECK(p.headerTextColor == e.onSurface);
+            CHECK(p.stripeColor == e.surfaceVariant);
+            CHECK(p.rowTextColor == e.onSurface);
+            CHECK(p.borderColor == e.divider);
+            CHECK(p.sortArrowColor == e.onSurfaceVariant);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<TreeMenu *>(at(22))) {
+            const auto &p = v->treeProps();
+            CHECK(p.textColor == e.onSurface);
+            CHECK(p.iconColor == e.onSurfaceVariant);
+            CHECK(p.checkboxColor == e.primary);
+            CHECK(p.hoverBackground == e.surfaceVariant);
+            CHECK(p.arrowColor == e.onSurfaceVariant);
+            CHECK(v->scrollProps().scrollbarColor == bar);
+        } else CHECK(false);
+        if (auto *v = dynamic_cast<ProgressRing *>(at(23))) {
+            const auto &p = v->progressRingProps();
+            CHECK(p.trackColor == e.outline);
+            CHECK(p.startColor == e.primary);
+            CHECK(p.endColor == e.primary);
+        } else CHECK(false);
+    };
+
+    // ① 默认哨兵 → 主题 A 语义色
+    {
+        auto tree = parseGlobal("__tsDefA");
+        checkDefaults(tree.get(), a);
+    }
+    // ② 全颜色字段 @primary 覆盖（含新迁入结构体全部颜色字段）
+    {
+        auto tree = parseGlobal("__tsTokA");
+        CHECK(tree && tree->children.size() == 24);
+        if (tree && tree->children.size() == 24) {
+            auto at = [&](int i) -> View * { return tree->children[i].get(); };
+            if (auto *v = dynamic_cast<Text *>(at(0))) CHECK(v->textContent().textColor == aPrimary);
+            if (auto *v = dynamic_cast<Button *>(at(1))) {
+                const auto &bs = v->buttonState();
+                CHECK(v->textContent().textColor == aPrimary);
+                CHECK(v->props.background == aPrimary);
+                CHECK(bs.hoverBackground == aPrimary && bs.pressedBackground == aPrimary);
+                CHECK(bs.hoverBorderColor == aPrimary && bs.pressedBorderColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<Input *>(at(2))) {
+                const auto &p = v->inputProps();
+                CHECK(p.textColor == aPrimary && p.placeholderColor == aPrimary);
+                CHECK(p.cursorColor == aPrimary && p.focusedBorderColor == aPrimary);
+                CHECK(v->props.background == aPrimary && v->props.borderColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<TextArea *>(at(3))) {
+                const auto &p = v->textAreaProps();
+                CHECK(p.textColor == aPrimary && p.placeholderColor == aPrimary);
+                CHECK(p.cursorColor == aPrimary && p.focusedBorderColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<TextView *>(at(4))) {
+                const auto &p = v->textViewProps();
+                CHECK(p.placeholderColor == aPrimary && p.cursorColor == aPrimary);
+                CHECK(p.selectionColor == aPrimary && p.focusedBorderColor == aPrimary);
+                CHECK(p.linkColor == aPrimary && p.highlightColor == aPrimary);
+                CHECK(v->props.background == aPrimary && v->props.borderColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<Tabs *>(at(5))) {
+                const auto &p = v->tabsProps();
+                CHECK(p.tabColor == aPrimary && p.activeColor == aPrimary);
+                CHECK(p.tabBackground == aPrimary && p.activeTabBackground == aPrimary);
+                CHECK(p.indicatorColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<DateTimePicker *>(at(6))) {
+                const auto &p = v->pickerProps();
+                CHECK(p.textColor == aPrimary && p.placeholderColor == aPrimary && p.arrowColor == aPrimary);
+                CHECK(p.panelBackground == aPrimary && p.headerColor == aPrimary && p.weekdayColor == aPrimary);
+                CHECK(p.todayColor == aPrimary && p.selectedBackground == aPrimary && p.selectedTextColor == aPrimary);
+                CHECK(p.hoverBackground == aPrimary && p.outOfMonthColor == aPrimary && p.navArrowColor == aPrimary);
+                CHECK(p.wheelDimColor == aPrimary && p.separatorColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<SpinBox *>(at(7))) {
+                const auto &p = v->spinProps();
+                CHECK(p.arrowColor == aPrimary && p.arrowHoverColor == aPrimary);
+                CHECK(p.textColor == aPrimary && p.placeholderColor == aPrimary);
+                CHECK(p.cursorColor == aPrimary && p.focusedBorderColor == aPrimary);
+                CHECK(v->props.background == aPrimary && v->props.borderColor == aPrimary);
+                checkSpinField(v, aPrimary, aPrimary, aPrimary);
+            }
+            if (auto *v = dynamic_cast<Keyboard *>(at(8))) {
+                const auto &p = v->keyboardProps();
+                CHECK(p.background == aPrimary && p.keyBackground == aPrimary);
+                CHECK(p.keyActiveBackground == aPrimary && p.keyTextColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<LayerView *>(at(9))) {
+                CHECK(v->layerProps().maskColor == aPrimary);
+                CHECK(v->layerProps().background == aPrimary);
+                CHECK(v->props.background.isTransparent());
+            }
+            if (auto *v = dynamic_cast<ScrollView *>(at(10))) {
+                CHECK(v->scrollProps().scrollbarColor == aPrimary);
+                CHECK(v->scrollProps().scrollbarTrackColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<LazyList *>(at(11))) {
+                CHECK(v->lazyScrollProps().scrollbarColor == aPrimary);
+                CHECK(v->lazyScrollProps().scrollbarTrackColor == aPrimary);
+                CHECK(v->lazyListProps().dividerColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<ListLayout *>(at(12)))
+                CHECK(v->containerProps().dividerColor == aPrimary);
+            if (auto *v = dynamic_cast<Checkbox *>(at(13))) {
+                const auto &p = v->checkProps();
+                CHECK(p.checkedColor == aPrimary && p.uncheckedColor == aPrimary);
+                CHECK(p.checkedFillColor == aPrimary && p.checkMarkColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<RadioButton *>(at(14))) {
+                const auto &p = v->radioProps();
+                CHECK(p.checkedColor == aPrimary && p.uncheckedColor == aPrimary && p.dotColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<Dropdown *>(at(15))) {
+                const auto &p = v->dropdownProps();
+                CHECK(p.textColor == aPrimary && p.placeholderColor == aPrimary && p.arrowColor == aPrimary);
+                CHECK(p.menuBackground == aPrimary && p.hoverBackground == aPrimary && p.selectedBackground == aPrimary);
+            }
+            if (auto *v = dynamic_cast<Slider *>(at(16))) {
+                const auto &p = v->sliderProps();
+                CHECK(p.color == aPrimary && p.trackColor == aPrimary);
+                CHECK(p.thumbColor == aPrimary && p.thumbBorderColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<ProgressBar *>(at(17))) {
+                CHECK(v->progressBarProps().color == aPrimary && v->progressBarProps().trackColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<Switch *>(at(18))) {
+                const auto &p = v->switchProps();
+                CHECK(p.checkedColor == aPrimary && p.uncheckedColor == aPrimary && p.thumbColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<Line *>(at(19))) CHECK(v->lineProps().color == aPrimary);
+            if (auto *v = dynamic_cast<Spinner *>(at(20))) {
+                CHECK(v->spinnerProps().color == aPrimary && v->spinnerProps().trackColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<Table *>(at(21))) {
+                const auto &p = v->tableProps();
+                CHECK(p.headerColor == aPrimary && p.headerTextColor == aPrimary && p.stripeColor == aPrimary);
+                CHECK(p.rowTextColor == aPrimary && p.borderColor == aPrimary && p.sortArrowColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<TreeMenu *>(at(22))) {
+                const auto &p = v->treeProps();
+                CHECK(p.textColor == aPrimary && p.iconColor == aPrimary && p.checkboxColor == aPrimary);
+                CHECK(p.hoverBackground == aPrimary && p.arrowColor == aPrimary);
+                CHECK(v->scrollProps().scrollbarColor == aPrimary);
+            }
+            if (auto *v = dynamic_cast<ProgressRing *>(at(23))) {
+                const auto &p = v->progressRingProps();
+                CHECK(p.trackColor == aPrimary && p.startColor == aPrimary && p.endColor == aPrimary);
+            }
+        }
+    }
+    // ③ 字面色保留不被默认回填改写
+    {
+        auto tree = parseGlobal("__tsLitA");
+        CHECK(tree && tree->children.size() == 24);
+        if (tree && tree->children.size() == 24) {
+            auto at = [&](int i) -> View * { return tree->children[i].get(); };
+            if (auto *v = dynamic_cast<Text *>(at(0))) CHECK(v->textContent().textColor == lit);
+            if (auto *v = dynamic_cast<Button *>(at(1))) {
+                CHECK(v->props.background == lit);
+                CHECK(v->textContent().textColor == Color(0xAB, 0xCD, 0xEF, 255));
+                CHECK(v->buttonState().hoverBackground == lit);
+            }
+            if (auto *v = dynamic_cast<Input *>(at(2))) {
+                CHECK(v->inputProps().textColor == lit);
+                CHECK(v->inputProps().placeholderColor == Color(0x65, 0x43, 0x21, 255));
+                CHECK(v->props.background == lit && v->props.borderColor == lit);
+            }
+            if (auto *v = dynamic_cast<TextArea *>(at(3))) CHECK(v->textAreaProps().textColor == lit);
+            if (auto *v = dynamic_cast<TextView *>(at(4))) {
+                CHECK(v->textViewProps().placeholderColor == lit);
+                CHECK(v->textViewProps().linkColor == lit);
+            }
+            if (auto *v = dynamic_cast<Tabs *>(at(5))) {
+                CHECK(v->tabsProps().tabColor == lit && v->tabsProps().tabBackground == lit);
+            }
+            if (auto *v = dynamic_cast<DateTimePicker *>(at(6))) CHECK(v->pickerProps().textColor == lit);
+            if (auto *v = dynamic_cast<SpinBox *>(at(7))) {
+                CHECK(v->spinProps().textColor == lit);
+                checkSpinField(v, lit, v->spinProps().placeholderColor, v->spinProps().cursorColor);
+            }
+            if (auto *v = dynamic_cast<Keyboard *>(at(8))) {
+                CHECK(v->keyboardProps().background == lit && v->keyboardProps().keyTextColor == lit);
+            }
+            if (auto *v = dynamic_cast<LayerView *>(at(9))) {
+                CHECK(v->layerProps().maskColor == lit && v->layerProps().background == lit);
+            }
+            if (auto *v = dynamic_cast<ScrollView *>(at(10))) {
+                CHECK(v->scrollProps().scrollbarColor == lit && v->scrollProps().scrollbarTrackColor == lit);
+            }
+            if (auto *v = dynamic_cast<LazyList *>(at(11))) {
+                CHECK(v->lazyListProps().dividerColor == lit && v->lazyScrollProps().scrollbarColor == lit);
+            }
+            if (auto *v = dynamic_cast<ListLayout *>(at(12)))
+                CHECK(v->containerProps().dividerColor == lit);
+            if (auto *v = dynamic_cast<Checkbox *>(at(13))) CHECK(v->checkProps().checkedColor == lit);
+            if (auto *v = dynamic_cast<RadioButton *>(at(14))) CHECK(v->radioProps().checkedColor == lit);
+            if (auto *v = dynamic_cast<Dropdown *>(at(15))) CHECK(v->dropdownProps().textColor == lit);
+            if (auto *v = dynamic_cast<Slider *>(at(16))) CHECK(v->sliderProps().color == lit);
+            if (auto *v = dynamic_cast<ProgressBar *>(at(17))) CHECK(v->progressBarProps().color == lit);
+            if (auto *v = dynamic_cast<Switch *>(at(18))) CHECK(v->switchProps().checkedColor == lit);
+            if (auto *v = dynamic_cast<Line *>(at(19))) CHECK(v->lineProps().color == lit);
+            if (auto *v = dynamic_cast<Spinner *>(at(20))) CHECK(v->spinnerProps().color == lit);
+            if (auto *v = dynamic_cast<Table *>(at(21))) CHECK(v->tableProps().headerColor == lit);
+            if (auto *v = dynamic_cast<TreeMenu *>(at(22))) CHECK(v->treeProps().textColor == lit);
+            if (auto *v = dynamic_cast<ProgressRing *>(at(23)))
+                CHECK(v->progressRingProps().startColor == lit);
+        }
+    }
+    // ④ 运行时换肤 A→B 原位复用：全部默认哨兵字段随新主题重解析
+    {
+        auto oldTree = parseGlobal("__tsDefA");
+        View *oldRoot = oldTree.get();
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue nextDesc = JS_GetPropertyStr(c, g, "__tsDefB");
+        JS_FreeValue(c, g);
+        auto switched = ElementParser::reconcile(c, nextDesc, std::move(oldTree));
+        JS_FreeValue(c, nextDesc);
+        CHECK(switched.get() == oldRoot);
+        checkDefaults(switched.get(), b);
+    }
+    // ⑤ 同值 reconcile 零动作（轻量组件不标脏；主题色重放仍由 resolver 完成）
+    {
+        auto oldTree = parseGlobal("__tsDefA");
+        View *oldRoot = oldTree.get();
+        oldTree->clearAllDirtySubtree();
+        for (auto &ch : oldTree->children) ch->clearAllDirtySubtree();
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue nextDesc = JS_GetPropertyStr(c, g, "__tsDefA");
+        JS_FreeValue(c, g);
+        auto merged = ElementParser::reconcile(c, nextDesc, std::move(oldTree));
+        JS_FreeValue(c, nextDesc);
+        CHECK(merged.get() == oldRoot);
+        if (merged && merged->children.size() == 24) {
+            // Input/Button/TextView/DateTimePicker/SpinBox 的 ViewProps 默认回填
+            // 仍会触发 ElementParser 层 ViewProps 差异（既有行为，未纳入本锁）
+            // ListLayout(12) 的 ElementParser 分支仍无条件重建 header/footer 标脏
+            const int cleanIdx[] = {0, 3, 5, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23};
+            for (int idx : cleanIdx) CHECK(!merged->children[idx]->hasDirtySubtree());
+            checkDefaults(merged.get(), a);
+        }
+    }
+
+    teardown_callbacks();
+}
+
 // ── 行为锁: 通用交互态样式（hover / pressed 嵌套对象）解析与状态机 ──
 // 锁：
 //  ① 嵌套样式解析 + @token（resolveViewPropTokens）+ shadow/scale/显式透明让位；
@@ -5055,7 +5632,7 @@ static void test_trend_extension_parse() {
             CHECK(trend->sampleCount() == 4);
             CHECK(trend->hasDirtySubtree());
 
-            // 绘制产物：面积带一条 FillTrianglesCmd + 折线一条 FillTrianglesCmd
+            // 绘制产物：面积带一条 FillTrianglesCmd + 折线 SDF 胶囊逐段 DrawSegmentCmd
             trend->frame = Rect{0.0f, 0.0f, 320.0f, 180.0f};
             DisplayList dl;
             Graphics g;
@@ -5064,16 +5641,18 @@ static void test_trend_extension_parse() {
             trend->draw(g);
             g.popSink();
             g.endFrame();
-            int triangleCmds = 0;
+            int triangleCmds = 0, segmentCmds = 0;
             std::function<void(const DisplayList &)> countTri = [&](const DisplayList &l) {
                 for (const auto &cmd : l.commands()) {
                     if (std::holds_alternative<FillTrianglesCmd>(cmd)) ++triangleCmds;
+                    else if (std::holds_alternative<DrawSegmentCmd>(cmd)) ++segmentCmds;
                 }
                 for (const auto &[pos, child] : l.subtrees())
                     if (child) countTri(*child);
             };
             countTri(dl);
-            CHECK(triangleCmds == 2);
+            CHECK(triangleCmds == 1);
+            CHECK(segmentCmds > 0);
 
             // reconcile 原位复用 + 专有属性重解析
             JSValue n2 = makeTrendNode(c, "trendSrc", 10.0);
@@ -5102,6 +5681,353 @@ static void test_trend_extension_parse() {
         }
     }
     // 树先于 registry 销毁（析构 detach 回调）
+    setRegisteredSourceRegistry(nullptr);
+    registry.clear();
+    teardown_callbacks();
+}
+
+// 多系列 / 图例 / 多色 / 双轴 / 图例点击 / 严格格式白名单
+static JSValue makeMultiTrendNode(JSContext *c) {
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "Trend"));
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "id", JS_NewString(c, "multiTrend"));
+    JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 320));
+    JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 180));
+    JS_SetPropertyStr(c, props, "timeWindow", JS_NewFloat64(c, 20));
+    JS_SetPropertyStr(c, props, "maxColumns", JS_NewInt32(c, 8));
+    JS_SetPropertyStr(c, props, "yMin", JS_NewFloat64(c, 0));
+    JS_SetPropertyStr(c, props, "yMax", JS_NewFloat64(c, 100));
+    JS_SetPropertyStr(c, props, "y2Min", JS_NewFloat64(c, -10));
+    JS_SetPropertyStr(c, props, "y2Max", JS_NewFloat64(c, 10));
+    JS_SetPropertyStr(c, props, "valueFormat", JS_NewString(c, "%.2f"));
+    JS_SetPropertyStr(c, props, "rightValueFormat", JS_NewString(c, "%.1f"));
+    JS_SetPropertyStr(c, props, "showLegend", JS_TRUE);
+    JS_SetPropertyStr(c, props, "legendPosition", JS_NewString(c, "top"));
+    JS_SetPropertyStr(c, props, "labelFontSize", JS_NewFloat64(c, 11));
+
+    JSValue series = JS_NewArray(c);
+    JSValue s0 = JS_NewObject(c);
+    JS_SetPropertyStr(c, s0, "source", JS_NewString(c, "trendA"));
+    JS_SetPropertyStr(c, s0, "label", JS_NewString(c, "温度"));
+    JS_SetPropertyStr(c, s0, "axis", JS_NewString(c, "left"));
+    JS_SetPropertyUint32(c, series, 0, s0);
+    JSValue s1 = JS_NewObject(c);
+    JS_SetPropertyStr(c, s1, "source", JS_NewString(c, "trendB"));
+    JS_SetPropertyStr(c, s1, "label", JS_NewString(c, "压力"));
+    JS_SetPropertyStr(c, s1, "color", JS_NewString(c, "#FF0000"));
+    JS_SetPropertyStr(c, s1, "lineWidth", JS_NewFloat64(c, 2.5));
+    JS_SetPropertyStr(c, s1, "showArea", JS_FALSE);
+    JS_SetPropertyStr(c, s1, "axis", JS_NewString(c, "right"));
+    JS_SetPropertyUint32(c, series, 1, s1);
+    JS_SetPropertyStr(c, props, "series", series);
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    return node;
+}
+
+static void test_trend_multi_series() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    registerTrendElement();
+
+    SourceRegistry registry;
+    std::vector<std::function<void()>> tasks;
+    registry.setDispatch([&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    auto drain = [&]() {
+        auto pending = std::move(tasks);
+        tasks.clear();
+        for (auto &task : pending)
+            if (task) task();
+    };
+    setRegisteredSourceRegistry(&registry);
+
+    auto writerA = registry.timedSeries("trendA", 16);
+    auto writerB = registry.timedSeries("trendB", 16);
+    CHECK(writerA.valid() && writerB.valid());
+    for (int i = 0; i < 4; ++i) {
+        CHECK(writerA.append((i + 1) * 1'000'000'000LL, 10.0f * (i + 1)));
+        CHECK(writerB.append((i + 1) * 1'000'000'000LL, 1.0f * (i + 1)));
+    }
+    drain();
+
+    {
+        JSValue n = makeMultiTrendNode(c);
+        auto tree = ElementParser::parse(c, n);
+        JS_FreeValue(c, n);
+        auto *trend = dynamic_cast<Trend *>(tree.get());
+        CHECK(trend != nullptr);
+        if (trend) {
+            const auto &tp = trend->trendProps();
+            CHECK(trend->seriesCount() == 2);
+            CHECK(trend->sampleCount() == 8);    // 两个源各 4 个样本
+            CHECK(tp.series.size() == 2);
+            if (tp.series.size() == 2) {
+                CHECK(tp.series[0].source == "trendA" && tp.series[0].label == "温度");
+                CHECK(tp.series[0].axis == 0);
+                CHECK(tp.series[0].color.a == 255);    // 未传 color → 调色板自动色（非透明）
+                CHECK(tp.series[1].source == "trendB" && tp.series[1].label == "压力");
+                CHECK(tp.series[1].axis == 1);
+                CHECK(tp.series[1].color == Color(255, 0, 0, 255));
+                CHECK(std::abs(tp.series[1].lineWidth - 2.5f) < 1e-6f);
+                CHECK(tp.series[1].showArea == false);
+                CHECK(tp.series[1].areaColor.isVisible());    // 面积色由折线色派生（alpha 64）
+            }
+            CHECK(tp.showLegend == true);
+            CHECK(tp.legendPosition == "top");
+            CHECK(std::abs(tp.y2Min + 10.0f) < 1e-6f);
+            CHECK(std::abs(tp.y2Max - 10.0f) < 1e-6f);
+            CHECK(tp.valueFormat == "%.2f");
+            CHECK(tp.rightValueFormat == "%.1f");
+            CHECK(trend->getProperty("seriesCount") == "2");
+            CHECK(trend->getProperty("sampleCount") == "8");
+
+            // 源更新：仅变化源重取，公共时间窗覆盖两系列
+            CHECK(writerB.append(5'000'000'000LL, 5.0f));
+            drain();
+            CHECK(trend->sampleCount() == 9);
+
+            auto drawCounts = [&]() {
+                trend->frame = Rect{0.0f, 0.0f, 320.0f, 180.0f};
+                DisplayList dl;
+                Graphics g;
+                g.beginFrame();
+                g.pushSink(&dl);
+                trend->draw(g);
+                g.popSink();
+                g.endFrame();
+                int triangleCmds = 0, segmentCmds = 0;
+                std::function<void(const DisplayList &)> countCmds = [&](const DisplayList &l) {
+                    for (const auto &cmd : l.commands()) {
+                        if (std::holds_alternative<FillTrianglesCmd>(cmd)) ++triangleCmds;
+                        else if (std::holds_alternative<DrawSegmentCmd>(cmd)) ++segmentCmds;
+                    }
+                    for (const auto &[pos, child] : l.subtrees())
+                        if (child) countCmds(*child);
+                };
+                countCmds(dl);
+                return std::pair<int, int>{triangleCmds, segmentCmds};
+            };
+            // A: 面积带 FillTriangles ×1 + 折线段 ×1；B: showArea=false 仅折线段 ×1
+            auto counts = drawCounts();
+            CHECK(counts.first == 1);
+            CHECK(counts.second == 2);
+
+            // 图例 Tap 命中第一项 → 隐藏温度系列（消费事件），再点恢复
+            DispatchEvent tap;
+            tap.type = DispatchEvent::Type::Tap;
+            tap.globalX = 20.0f;
+            tap.globalY = 10.0f;
+            CHECK(trend->onEvent(tap));
+            CHECK(trend->trendProps().series[0].visible == false);
+            counts = drawCounts();
+            CHECK(counts.first == 0);
+            CHECK(counts.second == 1);    // 只剩 B 折线
+            CHECK(trend->onEvent(tap));
+            CHECK(trend->trendProps().series[0].visible == true);
+
+            // 非法 valueFormat 严格回退 %g（不把 %s/%n 送 printf），双轴/图例属性可运行时改
+            CHECK(trend->setPropertyTyped("valueFormat", TypedProp{std::string("%s%f")}));
+            CHECK(trend->setPropertyTyped("legendPosition", TypedProp{std::string("bottom")}));
+            CHECK(trend->trendProps().valueFormat == "%s%f");    // 原件保留，绘制时安全回退
+            CHECK(trend->trendProps().legendPosition == "bottom");
+            (void)drawCounts();    // 不崩溃即可
+
+            // reconcile 原位复用：相同源 → 不重绑，sampleCount 保持 9，图例位置回读新值
+            JSValue n3 = makeMultiTrendNode(c);
+            auto merged = ElementParser::reconcile(c, n3, std::move(tree));
+            JS_FreeValue(c, n3);
+            CHECK(merged.get() == trend);
+            CHECK(trend->seriesCount() == 2);
+            CHECK(trend->sampleCount() == 9);
+            CHECK(trend->trendProps().legendPosition == "top");
+            tree = std::move(merged);
+        }
+    }
+    setRegisteredSourceRegistry(nullptr);
+    registry.clear();
+    teardown_callbacks();
+}
+
+static JSValue makeTrendInteractiveNode(JSContext *c) {
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "Trend"));
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "id", JS_NewString(c, "liveTrend"));
+    JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 400));
+    JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 240));
+    JS_SetPropertyStr(c, props, "timeWindow", JS_NewFloat64(c, 1.0));
+    JS_SetPropertyStr(c, props, "maxColumns", JS_NewInt32(c, 8));
+    JS_SetPropertyStr(c, props, "yMin", JS_NewFloat64(c, -1.2));
+    JS_SetPropertyStr(c, props, "yMax", JS_NewFloat64(c, 1.2));
+    JS_SetPropertyStr(c, props, "labelFontSize", JS_NewFloat64(c, 11));
+    JS_SetPropertyStr(c, props, "smoothScroll", JS_FALSE);
+    JS_SetPropertyStr(c, props, "showTooltip", JS_TRUE);
+    JS_SetPropertyStr(c, props, "enableZoomPan", JS_TRUE);
+    JS_SetPropertyStr(c, props, "followLatest", JS_TRUE);
+    JS_SetPropertyStr(c, props, "timeMode", JS_NewString(c, "relative"));
+    JSValue series = JS_NewArray(c);
+    JSValue s0 = JS_NewObject(c);
+    JS_SetPropertyStr(c, s0, "source", JS_NewString(c, "trendA"));
+    JS_SetPropertyStr(c, s0, "label", JS_NewString(c, "A"));
+    JS_SetPropertyStr(c, s0, "color", JS_NewString(c, "#FFD447"));
+    JS_SetPropertyUint32(c, series, 0, s0);
+    JSValue s1 = JS_NewObject(c);
+    JS_SetPropertyStr(c, s1, "source", JS_NewString(c, "trendB"));
+    JS_SetPropertyStr(c, s1, "label", JS_NewString(c, "B"));
+    JS_SetPropertyStr(c, s1, "color", JS_NewString(c, "#3ED6FF"));
+    JS_SetPropertyStr(c, s1, "axis", JS_NewString(c, "right"));
+    JS_SetPropertyUint32(c, series, 1, s1);
+    JS_SetPropertyStr(c, props, "series", series);
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    return node;
+}
+
+// 69b/69c：时间轴模式 / 平滑滚动属性 / 滚轮缩放 / 平移历史回放 / 双击回实时 /
+// 十字线 tooltip（悬停、点击固定/取消）/ 与新增 props 的解析与行为锁
+static void test_trend_interactions_and_clock() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    registerTrendElement();
+
+    SourceRegistry registry;
+    std::vector<std::function<void()>> tasks;
+    registry.setDispatch([&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    auto drain = [&]() {
+        auto pending = std::move(tasks);
+        tasks.clear();
+        for (auto &task : pending)
+            if (task) task();
+    };
+    setRegisteredSourceRegistry(&registry);
+
+    auto writerA = registry.timedSeries("trendA", 64);
+    auto writerB = registry.timedSeries("trendB", 64);
+    for (int i = 1; i <= 20; ++i) {
+        const std::int64_t tNs = static_cast<std::int64_t>(i) * 100'000'000LL;    // 0.1s .. 2.0s
+        CHECK(writerA.append(tNs, 0.8f * std::sin(static_cast<float>(i) * 0.5f)));
+        CHECK(writerB.append(tNs, 0.6f * std::cos(static_cast<float>(i) * 0.4f)));
+    }
+    drain();
+
+    {
+        JSValue n = makeTrendInteractiveNode(c);
+        auto tree = ElementParser::parse(c, n);
+        JS_FreeValue(c, n);
+        auto *trend = dynamic_cast<Trend *>(tree.get());
+        CHECK(trend != nullptr);
+        if (trend) {
+            const auto &tp = trend->trendProps();
+            CHECK(tp.smoothScroll == false && tp.showTooltip == true);
+            CHECK(tp.enableZoomPan == true && tp.followLatest == true);
+            CHECK(tp.timeMode == "relative");
+            CHECK(trend->isFollowingLive());
+            CHECK(std::abs(trend->effectiveTimeWindowSec() - 1.0) < 1e-6);
+
+            auto drawCmdCount = [&]() {
+                trend->frame = Rect{0.0f, 0.0f, 400.0f, 240.0f};
+                DisplayList dl;
+                Graphics g;
+                g.beginFrame();
+                g.pushSink(&dl);
+                trend->draw(g);
+                g.popSink();
+                g.endFrame();
+                std::function<std::size_t(const DisplayList &)> countAll = [&](const DisplayList &l) {
+                    std::size_t n = l.cmdCount();
+                    for (const auto &[pos, child] : l.subtrees())
+                        if (child) n += countAll(*child);
+                    return n;
+                };
+                return countAll(dl);
+            };
+            const int baseCmds = drawCmdCount();
+            CHECK(baseCmds > 0);
+
+            // 滚轮缩放：向上滚（scrollY<0）→ 时间窗缩小，跟随状态保持
+            DispatchEvent wheel;
+            wheel.type = DispatchEvent::Type::Scroll;
+            wheel.deltaMode = ScrollDeltaMode::Line;
+            wheel.scrollY = -1.0f;
+            wheel.globalX = 200.0f;
+            wheel.globalY = 120.0f;
+            CHECK(trend->onEvent(wheel));
+            CHECK(trend->effectiveTimeWindowSec() < 0.9);
+            CHECK(trend->isFollowingLive());
+
+            // 双击绘图区 → 重置缩放并回到实时跟随
+            DispatchEvent dbl;
+            dbl.type = DispatchEvent::Type::DoubleTap;
+            dbl.globalX = 200.0f;
+            dbl.globalY = 120.0f;
+            CHECK(trend->onEvent(dbl));
+            CHECK(trend->isFollowingLive());
+            CHECK(std::abs(trend->effectiveTimeWindowSec() - 1.0) < 1e-6);
+
+            // 拖动平移：进入历史回放（暂停跟随），双击回实时
+            drawCmdCount();    // 刷新 lastPlot
+            DispatchEvent panBegin;
+            panBegin.type = DispatchEvent::Type::PanBegin;
+            panBegin.globalX = 200.0f;
+            panBegin.globalY = 120.0f;
+            CHECK(trend->onEvent(panBegin));
+            CHECK(!trend->isFollowingLive());
+            DispatchEvent panMove;
+            panMove.type = DispatchEvent::Type::PanMove;
+            panMove.panDx = 80.0f;
+            panMove.globalX = 280.0f;
+            panMove.globalY = 120.0f;
+            CHECK(trend->onEvent(panMove));
+            CHECK(!trend->isFollowingLive());
+            DispatchEvent panEnd;
+            panEnd.type = DispatchEvent::Type::PanEnd;
+            panEnd.panDx = 80.0f;
+            CHECK(trend->onEvent(panEnd));
+            CHECK(!trend->isFollowingLive());
+            CHECK(trend->onEvent(dbl));
+            CHECK(trend->isFollowingLive());
+
+            // 十字线/tooltip：悬停显示 → 点击固定 → HoverLeave 仍保留 → 再点同位置取消
+            const int plainCmds = drawCmdCount();
+            DispatchEvent hover;
+            hover.type = DispatchEvent::Type::HoverMove;
+            hover.globalX = 200.0f;
+            hover.globalY = 120.0f;
+            CHECK(!trend->onEvent(hover));    // Hover 不消费（冒泡）
+            CHECK(drawCmdCount() > plainCmds);
+            DispatchEvent tapPin;
+            tapPin.type = DispatchEvent::Type::Tap;
+            tapPin.globalX = 200.0f;
+            tapPin.globalY = 120.0f;
+            CHECK(trend->onEvent(tapPin));    // 点击固定十字线（消费）
+            DispatchEvent leave;
+            leave.type = DispatchEvent::Type::HoverLeave;
+            CHECK(!trend->onEvent(leave));
+            CHECK(drawCmdCount() > plainCmds);    // 固定态不随离开消失
+            CHECK(trend->onEvent(tapPin));        // 再点同位置取消固定
+            CHECK(drawCmdCount() == plainCmds);
+
+            // 墙钟模式 / 平滑滚动属性（运行时 setProp）
+            CHECK(trend->setPropertyTyped("timeMode", TypedProp{std::string("clock")}));
+            CHECK(trend->getProperty("timeMode") == "clock");
+            CHECK(drawCmdCount() > 0);
+            CHECK(!trend->setPropertyTyped("timeMode", TypedProp{std::string("bogus")}));
+            CHECK(trend->setPropertyTyped("smoothScroll", TypedProp{true}));
+            CHECK(trend->getProperty("smoothScroll") == "1");
+            CHECK(writerA.append(2'100'000'000LL, 0.25f));
+            drain();    // 源更新 → 平滑定时器启动（追平后自停）
+            CHECK(trend->isFollowingLive());
+            CHECK(trend->setPropertyTyped("smoothScroll", TypedProp{false}));
+            CHECK(trend->getProperty("smoothScroll") == "0");
+            CHECK(trend->setPropertyTyped("followLatest", TypedProp{false}));
+            CHECK(!trend->isFollowingLive());
+            CHECK(trend->setPropertyTyped("followLatest", TypedProp{true}));
+            CHECK(trend->isFollowingLive());
+            CHECK(trend->setPropertyTyped("showTooltip", TypedProp{false}));
+            CHECK(trend->getProperty("showTooltip") == "0");
+        }
+    }
     setRegisteredSourceRegistry(nullptr);
     registry.clear();
     teardown_callbacks();
@@ -5210,8 +6136,8 @@ static void test_slider_reflect_parse() {
         CHECK(sp.value == 0.5f && sp.min == -10.0f && sp.max == 10.0f && sp.step == 0.25f);
         CHECK(sp.color == Color(255, 0, 0, 255));
         CHECK(sp.vertical == true && sp.showThumb == false);
-        // ② 未提供成员保持结构体默认值（Grey300 轨道 / thumbSize 20）
-        CHECK(sp.trackColor == Color(224, 224, 224, 255) && sp.thumbSize == 20.0f);
+        // ② 未提供成员保持结构体默认值（轨道色透明哨兵 → 主题回填 surfaceVariant / thumbSize 20）
+        CHECK(sp.trackColor.isTransparent() && sp.thumbSize == 20.0f);
         // ③ 绑定元数据：value 有键 hasBinding=true；min 无键仅类型标注
         if (auto *e = meta.find("value")) {
             CHECK(e->hasBinding == true);
@@ -5504,6 +6430,7 @@ int main() {
     test_prop_bus_typed_return();        // 同上
     test_reconcile_token_resolve();      // 同上（reconcile 新建 @token 解析；纯解析无 storm 面）
     test_theme_component_coverage();     // 同上（四组件主题字段覆盖/哨兵回填/换肤；纯解析无 storm 面）
+    test_theme_stock_coverage();         // 147 存量组件主题收口（全字段哨兵/token/字面/换肤/SpinBox/零动作）
     test_interaction_style_parse();      // 同上（通用 hover/pressed 嵌套样式/状态机/子区域隔离）
     test_reconcile_text_flush();         // 同上（reconcile 原地换文排版缓存作废；纯解析无 storm 面）
     test_textview_state_update_reconcile();    // 复现探针：textview demo 点击按钮后按钮消失
@@ -5538,6 +6465,8 @@ int main() {
 #endif
 #if defined(KWIK_TEST_TREND)
     test_trend_extension_parse();        // 同上（Trend 扩展：源 attach / revision 刷新 / reconcile）
+    test_trend_multi_series();           // 同上（Trend 多系列/图例/双轴/图例点击/格式白名单）
+    test_trend_interactions_and_clock(); // 同上（Trend 平滑滚动/缩放平移/双击/十字线/墙钟模式）
 #endif
     test_graphics_batch_primitives();    // Graphics 批量折线/三角形单命令输出
     test_microtask_budget();

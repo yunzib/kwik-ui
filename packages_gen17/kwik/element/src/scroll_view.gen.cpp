@@ -778,6 +778,27 @@ void ScrollView::updateThumbs() {
     }
 }
 
+void ScrollView::resolveThemeDefaults() {
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end() && t.resolveToken(it->second)) {
+            v = *t.resolveToken(it->second);
+            return true;
+        }
+        return false;
+    };
+    if (!c("scrollbarColor", sp_.scrollbarColor))
+        if (sp_.scrollbarColor.isTransparent()) {
+            Color bar = t.colors.onSurfaceVariant;
+            bar.a = 190;    // 半透明滚动条滑块（暗色主题自动跟随）
+            sp_.scrollbarColor = bar;
+        }
+    // 轨道默认透明 = 不绘制；仅显式 @token/字面色覆盖
+    c("scrollbarTrackColor", sp_.scrollbarTrackColor);
+}
+
 // ============================================================================
 // getProperty / setProperty / setPropertyTyped
 // ============================================================================

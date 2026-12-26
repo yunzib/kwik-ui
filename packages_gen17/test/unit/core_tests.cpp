@@ -5642,7 +5642,7 @@ static void test_component_reconcile_ctor_defaults() {
     CHECK(in.props.borderWidth == 1.0f);
     CHECK(in.props.borderRadius == 4.0f);
 
-    // SpinBox：白底 + 灰边 + 1px + 4px + 内边距
+    // SpinBox：主题 surface 底 + outline 边 + 1px + 4px + 内边距
     SpinBox sb;
     sb.props.background = Color::transparent();
     sb.props.borderColor = Color::transparent();
@@ -7855,7 +7855,7 @@ static void test_keyboard_focus_loop() {
     CHECK(dispatcher.dispatch(&page, leftKey));
     CHECK(t->selectedIndex() == 0);
 
-    // ⑥ 统一焦点环：FocusGained 后清单含 #4285F4 2px 描边；失焦后消失
+    // ⑥ 统一焦点环：FocusGained 后清单含主题 primary 2px 描边；失焦后消失
     Button ringBtn(ViewProps{}, TextContent{});
     ringBtn.props.width = 120.0f;
     ringBtn.props.height = 40.0f;
@@ -7872,7 +7872,7 @@ static void test_keyboard_focus_loop() {
         if (!pub) return false;
         for (const auto &cmd : pub->commands()) {
             if (auto *sr = std::get_if<StrokeRoundedRectCmd>(&cmd)) {
-                if (sr->color.r == 66 && sr->color.g == 133 && sr->color.b == 244 && sr->strokeWidth == 2.0f)
+                if (sr->color.r == 25 && sr->color.g == 118 && sr->color.b == 210 && sr->strokeWidth == 2.0f)
                     return true;
             }
         }
@@ -7896,7 +7896,7 @@ static void test_keyboard_focus_loop() {
         if (!pub) return -1.0f;
         for (const auto &cmd : pub->commands()) {
             if (auto *sr = std::get_if<StrokeRoundedRectCmd>(&cmd)) {
-                if (sr->color.r == 66 && sr->color.g == 133 && sr->color.b == 244 && sr->strokeWidth == 2.0f)
+                if (sr->color.r == 25 && sr->color.g == 118 && sr->color.b == 210 && sr->strokeWidth == 2.0f)
                     return sr->radius;
             }
         }

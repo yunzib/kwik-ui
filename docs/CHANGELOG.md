@@ -1,5 +1,35 @@
 # 更新日志
 
+# 0.6.47 — 2026-12-27
+
+### 新增（Trend 69b/69c 收口：平滑滚动 / 十字线 / 缩放平移 / 墙钟 / 历史回放）
+- **平滑 60Hz 滚动（69b）**：`TrendProps.smoothScroll`（默认 false）开启后，实时跟随用 16ms `CoreTimer` 对显示右端做指数插值（τ≈75ms），取数窗口左端预取 25%（至少 250ms）余量；源停止或追平 ≤1ms 后落位并自停定时器（空闲零帧）；大幅跳变（切源/重启采集）直接落位。`disable` 时保持旧行为零定时器。
+- **增量刷新与缓冲复用（69b）**：源通知不再强制重取全部系列；按槽位 `revision` + 区间覆盖（`dataStartNs`）仅重取变化源/缩放后不足区间，未变化源不重复 `snapshotRange`；历史查看期间忽略实时源通知。平滑滚动追帧不重建数据；折线复用 `RectRenderer` 共享静态 SDF 胶囊 VBO（无逐段顶点上传）。
+- **十字线 / 多系列 tooltip（69c）**：`showTooltip`（默认 true）悬停绘图区绘制垂直十字线、各可见系列最近样本白环标记与深色圆角浮层（时间 + 色块/系列名/格式化值，按左右轴格式；自动避让边界）；HoverMove 不消费，HoverLeave 隐藏（固定态保留）；Tap 绘图区固定/取消固定（同位置 6px 内再点取消），消费 Tap。
+- **缩放 / 平移 / 历史回放（69c）**：`enableZoomPan`（默认 true）——滚轮缩放时间窗（`deltaMode` Line/Pixel/Page 归一；跟随实时保持跟随，历史查看锚定指针时刻；clamp 0.2..3600s）；触摸双指 `PinchBegin/Move/End` 以双指中心时刻锚定缩放并进入历史查看；`PanBegin/Move/End` 横向拖动进入历史回放（`followLive_=false`，按位移平移 `viewEnd`，范围 clamp 到源环 `[oldest+window, latest]`）；`DoubleTap` 重置缩放并回实时跟随；`followLatest` prop（true→false 冻结当前视窗，false→true 恢复实时）；新增公开方法 `resetViewToLive()` / `isFollowingLive()` / `effectiveTimeWindowSec()`。
+- **墙钟时间轴（69c）**：`timeMode`（`"relative"` 默认 | `"clock"`）——clock 模式将样本时间戳按 Unix epoch ns 解释，UTC 格式化 `HH:MM[:SS[.mmm]]` / `MM-DD HH:MM`（手写 civil-from-days 避开 localtime 平台差异）；tooltip 时间同源；相对模式保持 `-timeWindow … 0`。
+- **测试与示例**：js_tests 新增 `test_trend_interactions_and_clock`（滚轮缩放有效时间窗变化、Pan 历史回放暂停跟随、DoubleTap 回实时并重置缩放、十字线悬停/固定/HoverLeave/再点取消命令数变化、clock 模式绘制与非法值拒绝、smoothScroll/followLatest/showTooltip 运行时 setProp）；`test/ui/scope.js` 与 `test/ui/trend.js` 启用 `smoothScroll/showTooltip/enableZoomPan`（scope 提示滚轮缩放/拖动回放/双击回实时），scope 悬停 tooltip 使用 `%.1f` 显示；js_tests 1629（cxx17 1605）；cxx26/cxx17 ctest 双线 8/8、cxx26 全量 smoke 50/50、cxx17 全量 smoke 46/46、`kwik_sync17 --check` 通过。
+
+### 修复
+- 修复 Trend 多系列 `onSourceChanged` 无谓全量重取（每源 10ms 通知重拷全部系列快照）问题，改为逐槽 revision/区间覆盖增量取数。
+- 修复 `test/unit/js_tests.cpp` theme_stock 原始字符串内 `export default` 行首被 cxx17 转译器规则 ⑥ 误剥导致 cxx17 js_tests SyntaxError（行首加空格规避；转译器原始字符串感知仍待后续收口）。
+
+# 0.6.46 — 2026-12-27
+
+### 新增（Trend 多系列 / 图例 / 多色 / 双轴）
+- **多系列**：`TrendProps` 新增 `series: TrendSeries[]`（`source` / `label` / `color` / `areaColor` / `lineWidth` / `showArea` / `visible` / `axis`）；legacy `source` 单系列写法保持兼容（自动合成单系列，旧 `lineColor`/`areaColor`/`lineWidth`/`yMin`/`yMax`/`valueFormat` 语义不变）。每个系列独立绑定 `TimedSeriesSource`，按槽位缓存源对象与 revision，只有发生更新的源才重新 `snapshotRange`；公共时间窗右端取全部绑定源最新时间戳（隐藏系列参与，图例显隐切换不跳轴）。
+- **图例**：`showLegend`（默认 true）/ `legendPosition`（`"top"` 默认 / `"bottom"`），按宽度自动换行；隐藏系列色块与文字 40% 透明占位，Tap 命中图例项切换显隐并消费事件（`onEvent` 经 `scrollCompensationOf` 回退 frame 域坐标，与 Chart 同口径）。
+- **多色**：系列未指定颜色时由 `resolveThemeDefaults` 按主题 `chartPalette` 循环取色（为空回退内置 6 色调色板），`areaColor` 缺省取折线色 alpha 64；legacy 顶层颜色哨兵仍映射 `primary` / `divider` / `onSurfaceVariant`。
+- **双轴**：新增 `y2Min` / `y2Max` / `rightValueFormat`，系列 `axis: "right"` 绑定右轴；左右轴各自自动/显式量程、nice-number 刻度与数值格式，左轴刻度绘制横向网格、右轴标签贴右缘；`setPropertyTyped`/`getProperty` 补齐 `y2Min` / `y2Max` / `showLegend` / `legendPosition` / `rightValueFormat` / `seriesCount`。
+- **时间刻度对齐**：相对窗口右端（`-timeWindow … 0`）做 1/2/5 步进对齐，消除 epoch 对齐导致的 `-19.8s` 类零碎标签。
+- **折线绘制收口**：Trend 折线由 `drawPolyline` 三角条带改为逐段 SDF 胶囊 `drawSegment`（与 Chart 折线 / G2D stroke 同源），修复多点折线在拐点处三角条带接缝断点，示波器/高频曲线连续平滑。
+- **格式安全（Trend 侧 154）**：`valueFormat` / `rightValueFormat` 改为严格单浮点转换白名单（总长 ≤16、flags ≤4、宽/精度各 ≤3 位数字，仅 `fFeEgGaA`，拒绝 `%s`/`%n`/`*`/长度修饰/多余 `%`），非法回退 `"%g"`；`formatValue` 消除 `-0.00` 刻度。
+
+### 变更
+- Trend demo `test/ui/trend.js` + `TrendDemo` 改为双通道 50Hz（`sensorTrend` 温度左轴 / `pressureTrend` 压力右轴），预填 1000 点启动即铺满 20s 窗口，图例可点击切换显隐；`docs/components/trend.md`、`docs/9. 数据面.md` 同步。
+- **新增四通道示波器界面示例**：`test/ui/scope.js` + `ScopeDemo`（`./example.exe scope`）——Trend 多系列四通道叠放（CH1 40Hz 时钟 / CH2 15Hz PWM / CH3 60Hz 突发 / CH4 25Hz 斜坡），1kHz 等效采样批量写入 4096 点定长环；侧栏通道卡片/图例显隐切换、时基 `timeWindow` 切换、Run/Stop 经 Channel 启停采集、HostState 5Hz 自动测量（Vpp / 去直流 RMS / 频率）；smoke 默认集加入 `scope`（50 个示例）。
+- 行为锁：js_tests 新增 `test_trend_multi_series`（多系列/调色板/双轴解析、独立源更新计数、图例 Tap 显隐与面积带/SDF 折线命令数变化、非法格式回退、同源 reconcile 不重绑），`test_trend_extension_parse` 保持 legacy 口径通过；js_tests 1545；smoke 50/50 通过。
+
 # 0.6.45 — 2026-12-26
 
 ### 新增（存量组件主题收口）

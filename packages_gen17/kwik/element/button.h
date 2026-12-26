@@ -2,6 +2,7 @@
 #define KWIK_ELEMENT_BUTTON_H
 #include "kwik/element/view.h"
 #include "kwik/core/props.h"
+#include "kwik/core/props_compare.h"
 #include "kwik/core/types.h"
 #include "kwik/render/graphics.h"
 #include "kwik/render/text/text_types.h"
@@ -27,12 +28,34 @@ public:
 
     Button() = default;
     explicit Button(ViewProps p, TextContent tc = {}, ButtonStateProps bs = {}) :
-        View(std::move(p)), text_(std::move(tc)), button_(std::move(bs)) {
+        View(std::move(p)), text_(std::move(tc)), button_(std::move(bs)),
+        lastParsedText_(text_), lastParsedButton_(button_) {
         // ── Color 默认移到 resolveThemeDefaults ──
         // ── float 无法区分"未设置"与"显式 0"，保留构造函数默认 ──
         if (props.borderRadius == 0) props.borderRadius = 6.0f;
     }
     ~Button() override = default;
+
+    /** @brief reconcile 属性覆盖（解析原件基准，主题回填色不触发重复标脏） */
+    void applyButtonProps(TextContent tc, ButtonStateProps bs) {
+        const bool sameParsed = structPropsEqual(tc, lastParsedText_) && structPropsEqual(bs, lastParsedButton_);
+        lastParsedText_ = tc;
+        lastParsedButton_ = bs;
+        if (sameParsed) {
+            // 解析原件未变：仅还原主题色槽位供 resolveThemeDefaults 重放，
+            // 保留运行期 setProp 的文案/字体/缩放/阴影
+            text_.textColor = tc.textColor;
+            button_.hoverBackground = bs.hoverBackground;
+            button_.pressedBackground = bs.pressedBackground;
+            button_.hoverBorderColor = bs.hoverBorderColor;
+            button_.pressedBorderColor = bs.pressedBorderColor;
+            return;
+        }
+        text_ = std::move(tc);
+        button_ = std::move(bs);
+        markDirty();
+        requestLayout();
+    }
 
     ElementType type() const override { return ElementType::Button; }
 
@@ -67,5 +90,7 @@ protected:
 private:
     /** @brief 排版结果（元素自己持有，无全局缓存） */
     std::shared_ptr<TextLayoutResult> textResult_;
+    TextContent lastParsedText_;       ///< 上轮 reconcile 解析原件（零动作基准）
+    ButtonStateProps lastParsedButton_; ///< 上轮 reconcile 解析原件（零动作基准）
 };
 #endif // KWIK_ELEMENT_BUTTON_H

@@ -4,7 +4,7 @@
 </div>
 
 <p align="center">
-<img alt="" src="https://img.shields.io/badge/release-v0.6.45-brightgreen" style="display: inline-block;" />
+<img alt="" src="https://img.shields.io/badge/release-v0.6.47-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/c%2B%2B-26%20%7C%2017-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/js engine-quickjs ng-brightgreen" style="display: inline-block;" />
 </p>
@@ -319,7 +319,7 @@ stopping Weston, deployment, display and input adaptation are covered in
 # Smoke tests (run from the build/test directory): runs each example for N frames,
 # auto-exits, and scans the output for errors
 cd build/test
-python ../../test/tools/smoke.py                    # all 49 examples, 40 frames each by default
+python ../../test/tools/smoke.py                    # all 50 examples, 40 frames each by default
 python ../../test/tools/smoke.py glass layer car    # only the named examples
 python ../../test/tools/smoke.py --frames 400       # longer runs (stress-tests animation paths)
 python ../../test/tools/smoke.py --validation       # enable Vulkan validation layers to catch spec violations

@@ -122,9 +122,9 @@ void RadioButton::onDraw(Graphics &graphics) {
     float circleX = frame.x + props.padding.left;
     float circleY = frame.y + props.padding.top + (contentH - radio_.radioSize) * 0.5f;
 
-    // ① 外圈白色填充
+    // ① 外圈填充（主题表面色，暗色主题不刺眼）
     Rect outerRect{circleX, circleY, radio_.radioSize, radio_.radioSize};
-    graphics.drawRoundedRect(outerRect, radio_.radioSize * 0.5f, Color::white());
+    graphics.drawRoundedRect(outerRect, radio_.radioSize * 0.5f, theme().colors.surface);
     // ② 外圈 stroke
     Color ringColor = radio_.checked ? radio_.checkedColor : radio_.uncheckedColor;
     graphics.drawRoundedRectStroke(outerRect, radio_.radioSize * 0.5f, ringColor, radio_.ringWidth);
@@ -239,4 +239,7 @@ void RadioButton::resolveThemeDefaults() {
     if (!c("dotColor", radio_.dotColor))
         if (radio_.dotColor.isTransparent())
             radio_.dotColor = t.colors.primary;
+    if (!c("color", text_.textColor) && !c("textColor", text_.textColor))
+        if (text_.textColor.isTransparent())
+            text_.textColor = t.colors.onSurface;
 }

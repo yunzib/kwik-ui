@@ -4,7 +4,7 @@
 </div>
 
 <p align="center">
-<img alt="" src="https://img.shields.io/badge/release-v0.6.45-brightgreen" style="display: inline-block;" />
+<img alt="" src="https://img.shields.io/badge/release-v0.6.47-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/c%2B%2B-26%20%7C%2017-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/js engine-quickjs ng-brightgreen" style="display: inline-block;" />
 </p>
@@ -318,7 +318,7 @@ SDK 默认取 `$HOME/rk3566/SDK`（`KWIK_AARCH64_SDK` 覆盖）；停 Weston、�
 
 # 冒烟测试（在 build/test 目录运行）：遍历示例逐个跑 N 帧自动退出 + 扫描错误输出
 cd build/test
-python ../../test/tools/smoke.py                    # 全部 49 示例，默认 40 帧
+python ../../test/tools/smoke.py                    # 全部 50 示例，默认 40 帧
 python ../../test/tools/smoke.py glass layer car    # 只跑指定示例
 python ../../test/tools/smoke.py --frames 400       # 加长帧数（动画路径压测）
 python ../../test/tools/smoke.py --validation       # 开 Vulkan 验证层抓规格违规

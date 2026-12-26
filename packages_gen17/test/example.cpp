@@ -237,30 +237,36 @@ private:
     }
 };
 
-// ── trend demo：TimedSeriesWriter 50Hz 写入 + Trend 实时趋势（JS 只下配置）──
+// ── trend demo：双 TimedSeriesWriter 50Hz 写入 + Trend 多系列/图例/双轴（JS 只下配置）──
 class TrendDemo {
 public:
     static void setup(KwikRuntime &rt) {
         auto &s = state();
-        s.series = rt.timedSeries("sensorTrend", 4096);
+        s.sensor = rt.timedSeries("sensorTrend", 4096);
+        s.pressure = rt.timedSeries("pressureTrend", 4096);
         const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                std::chrono::steady_clock::now().time_since_epoch())
                                .count();
-        constexpr int kPrefill = 120;
+        constexpr int kPrefill = 1000;    // 20s × 50Hz，启动即铺满 20s 时间窗
         constexpr std::int64_t kStepNs = 20'000'000;    // 20ms = 50Hz
-        std::vector<double> values;
-        values.reserve(kPrefill);
+        std::vector<double> sensorValues, pressureValues;
+        sensorValues.reserve(kPrefill);
+        pressureValues.reserve(kPrefill);
         for (int i = 0; i < kPrefill; ++i) {
-            values.push_back(sampleAt(s.phase));
+            sensorValues.push_back(temperatureAt(s.phase));
+            pressureValues.push_back(pressureAt(s.phase));
             s.phase += 0.02;
         }
-        s.series.appendBatch(values.data(), values.size(), nowNs - kStepNs * (kPrefill - 1), kStepNs);
+        s.sensor.appendBatch(sensorValues.data(), sensorValues.size(), nowNs - kStepNs * (kPrefill - 1), kStepNs);
+        s.pressure.appendBatch(pressureValues.data(), pressureValues.size(), nowNs - kStepNs * (kPrefill - 1),
+                               kStepNs);
         CoreTimer::setInterval(20, [] { tick(); });
     }
 
 private:
     struct Detail {
-        TimedSeriesWriter series;
+        TimedSeriesWriter sensor;
+        TimedSeriesWriter pressure;
         double phase = 0.0;
     };
 
@@ -269,16 +275,150 @@ private:
         return s;
     }
 
-    static double sampleAt(double t) {
+    // 左轴温度（0..100）：低频主波动 + 高频干扰
+    static double temperatureAt(double t) {
         const double v = 50.0 + 24.0 * std::sin(t * 1.35) + 7.0 * std::sin(t * 7.3) + 2.5 * std::sin(t * 19.0);
         return std::clamp(v, 0.0, 100.0);
     }
 
+    // 右轴压力（0..10）：不同频率/相位，便于观察双轴独立量程
+    static double pressureAt(double t) {
+        const double v = 5.0 + 2.8 * std::sin(t * 0.85 + 0.6) + 0.8 * std::sin(t * 4.7 + 1.2)
+                         + 0.25 * std::sin(t * 13.0);
+        return std::clamp(v, 0.0, 10.0);
+    }
+
     static void tick() {
         auto &s = state();
-        if (!s.series.valid()) return;
-        s.series.append(sampleAt(s.phase));
+        if (!s.sensor.valid()) return;
+        s.sensor.append(temperatureAt(s.phase));
+        if (s.pressure.valid()) s.pressure.append(pressureAt(s.phase));
         s.phase += 0.02;
+    }
+};
+
+// ── scope demo：四通道数字示波器界面示例（Trend 多系列 + HostState 自动测量）──
+// 宿主以 1 kHz 等效采样率合成 4 路信号（每 10ms 批量写 10 点），共 4096 点定长环；
+// JS 侧 Trend 以多系列叠放显示，Channel 接收 Run/Stop，HostState 推送自动测量值。
+class ScopeDemo {
+public:
+    static void setup(KwikRuntime &rt) {
+        auto &s = state();
+        s.ch[0] = rt.timedSeries("scopeCh1", 4096);
+        s.ch[1] = rt.timedSeries("scopeCh2", 4096);
+        s.ch[2] = rt.timedSeries("scopeCh3", 4096);
+        s.ch[3] = rt.timedSeries("scopeCh4", 4096);
+        s.metrics = rt.state("scopeMetrics");
+
+        // 预填 2000 点（2s @ 1kHz），默认 500ms 时间窗启动即有完整波形
+        constexpr int kPrefill = 2000;
+        constexpr std::int64_t kDtNs = 1'000'000;    // 1ms = 1kHz
+        for (int c = 0; c < 4; ++c) {
+            std::vector<double> values(static_cast<std::size_t>(kPrefill));
+            for (int i = 0; i < kPrefill; ++i) values[static_cast<std::size_t>(i)] = wave(c, i * 0.001);
+            if (s.ch[c].valid()) s.ch[c].appendBatch(values.data(), values.size(), 0, kDtNs);
+        }
+        s.nextIndex = kPrefill;
+        s.running = true;
+        publishMetrics();
+
+        // JS Run/Stop → C++ 启停采集（Channel 命令/事件通道）
+        Channel::on("scope:run", [](const Channel::Data &d) {
+            auto &st = state();
+            if (d.isString()) {
+                const auto cmd = d.asString();
+                st.running = (cmd == "run" || cmd == "1" || cmd == "true");
+            } else if (d.isBool()) {
+                st.running = d.asBool();
+            }
+        });
+        CoreTimer::setInterval(10, [] { tick(); });             // 100Hz 批次：每次写 10 点 = 1kHz
+        CoreTimer::setInterval(200, [] { publishMetrics(); });  // 5Hz 更新自动测量（ref 直写不重建树）
+    }
+
+private:
+    struct Detail {
+        TimedSeriesWriter ch[4];
+        KwikRuntime::StateHandle metrics;
+        std::int64_t nextIndex = 0;
+        bool running = true;
+    };
+
+    static Detail &state() {
+        static Detail s;
+        return s;
+    }
+
+    // 四路典型信号（电压值以 y 轴 ±4V / 1V·div 显示；每通道加垂直偏移便于叠放观察）：
+    //   CH1 40Hz 时钟（正弦 + 谐波 + 噪声，偏移 +3V）
+    //   CH2 15Hz PWM（非对称占空比方波，偏移 +1V）
+    //   CH3 60Hz 突发载波（3Hz 包络调幅，偏移 -1V）
+    //   CH4 25Hz 斜坡/三角波（+ 谐波噪声，偏移 -3V）
+    static double wave(int c, double t) {
+        constexpr double kTau = 6.283185307179586;
+        switch (c) {
+        case 0:
+            return 3.0 + 0.72 * std::sin(kTau * 40.0 * t) + 0.05 * std::sin(kTau * 120.0 * t + 0.5)
+                   + 0.02 * std::sin(kTau * 211.0 * t + 1.1);
+        case 1: {
+            const double s = std::sin(kTau * 15.0 * t + 0.25);
+            return 1.0 + 0.66 * std::tanh(5.5 * (s - 0.35)) + 0.025 * std::sin(kTau * 95.0 * t);
+        }
+        case 2: {
+            const double env = 0.55 + 0.45 * std::sin(kTau * 3.0 * t - 1.2);
+            return -1.0 + 0.58 * env * std::sin(kTau * 60.0 * t + 0.7) + 0.025 * std::sin(kTau * 173.0 * t);
+        }
+        default: {
+            const double f = 25.0 * t;
+            const double frac = f - std::floor(f);
+            const double tri = 2.0 * std::abs(2.0 * (frac - 0.5)) - 1.0;
+            return -3.0 + 0.70 * tri + 0.04 * std::sin(kTau * 75.0 * t) + 0.03 * std::sin(kTau * 137.0 * t);
+        }
+        }
+    }
+
+    static void tick() {
+        auto &s = state();
+        if (!s.running || !s.ch[0].valid()) return;
+        constexpr int kBurst = 10;                  // 10ms × 1kHz = 10 点/批
+        constexpr std::int64_t kDtNs = 1'000'000;   // 1ms
+        double vals[4][kBurst];
+        for (int j = 0; j < kBurst; ++j) {
+            const double t = static_cast<double>(s.nextIndex + j) * 0.001;
+            for (int c = 0; c < 4; ++c) vals[c][j] = wave(c, t);
+        }
+        const std::int64_t t0Ns = s.nextIndex * kDtNs;
+        for (int c = 0; c < 4; ++c) {
+            if (s.ch[c].valid()) s.ch[c].appendBatch(vals[c], kBurst, t0Ns, kDtNs);
+        }
+        s.nextIndex += kBurst;
+    }
+
+    // 自动测量：对最近 500 点（0.5s）计算 Vpp 与去直流 RMS，频率按通道标称值
+    static void publishMetrics() {
+        auto &s = state();
+        static constexpr double kFreq[4] = {40.0, 15.0, 60.0, 25.0};
+        static const char *kCh[4] = {"ch1", "ch2", "ch3", "ch4"};
+        constexpr int kN = 500;
+        const std::int64_t start = std::max<std::int64_t>(0, s.nextIndex - kN);
+        const int count = static_cast<int>(s.nextIndex - start);
+        if (count <= 0) return;
+        for (int c = 0; c < 4; ++c) {
+            double mn = 1e9, mx = -1e9, sum = 0.0, sum2 = 0.0;
+            for (int i = 0; i < count; ++i) {
+                const double v = wave(c, static_cast<double>(start + i) * 0.001);
+                mn = std::min(mn, v);
+                mx = std::max(mx, v);
+                sum += v;
+                sum2 += v * v;
+            }
+            const double mean = sum / count;
+            const double acRms = std::sqrt(std::max(0.0, sum2 / count - mean * mean));
+            const std::string prefix = std::string(kCh[c]);
+            s.metrics.setString(prefix + "Vpp", kwik::format("{:.2f} V", mx - mn));
+            s.metrics.setString(prefix + "Rms", kwik::format("{:.2f} V", acRms));
+            s.metrics.setString(prefix + "Freq", kwik::format("{:.2f} Hz", kFreq[c]));
+        }
     }
 };
 
@@ -497,6 +637,7 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "channel") return "../../test/ui/channel.js";
         if (arg == "dataplane") return "../../test/ui/dataplane.js";    // 四通道数据面演示
         if (arg == "trend") return "../../test/ui/trend.js";            // 实时趋势（TimedSeries + Trend）
+        if (arg == "scope") return "../../test/ui/scope.js";            // 四通道示波器界面示例（Trend 多系列）
         if (arg == "perf") return "../../test/ui/perf.js";               // 10/20/60Hz 性能门禁压测
         if (arg == "view") return "../../test/ui/view.js";
         if (arg == "text") return "../../test/ui/text.js";
@@ -509,6 +650,7 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "input") return "../../test/ui/input.js";
         if (arg == "bench") return "../../test/ui/bench.js";
         if (arg == "example") return "../../test/ui/example.js";
+        if (arg == "showcase") return "../../test/ui/showcase.js";    // KwiK Studio 原创展示面板（主题/State/粉彩卡片）
         if (arg == "radiobutton") return "../../test/ui/radiobutton.js";
         if (arg == "checkbox") return "../../test/ui/checkbox.js";
         if (arg == "textarea") return "../../test/ui/textarea.js";
@@ -643,6 +785,7 @@ int main(int argc, char *argv[]) {
     if (argc >= 2 && std::string(argv[1]) == "perf") { PerfDemo::setup(rt); }
 #ifdef KWIK_HAVE_TREND
     if (argc >= 2 && std::string(argv[1]) == "trend") { TrendDemo::setup(rt); }
+    if (argc >= 2 && std::string(argv[1]) == "scope") { ScopeDemo::setup(rt); }
 #endif
 
     // ── 冒烟模式：KWIK_SMOKE_FRAMES=N → 运行 N 帧自动退出，错误数即退出码 ──

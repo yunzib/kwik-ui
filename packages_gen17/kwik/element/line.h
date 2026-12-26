@@ -30,12 +30,19 @@ class Line : public View {
 public:
     Line() = default;
 
-    explicit Line(ViewProps vp, LineProps lp) : View(std::move(vp)), lp_(std::move(lp)) {}
+    explicit Line(ViewProps vp, LineProps lp) : View(std::move(vp)), lp_(std::move(lp)), lastParsedProps_(lp_) {}
 
     /** @brief reconcile 属性覆盖（整体重解析，渲染期活读取）
-     *  P1a：与现值全等零动作（未变不覆写不标脏） */
+     *  P1a：按上轮解析原件全等零动作（主题回填色不参与判定） */
     void applyLineProps(LineProps lp) {
-        if (structPropsEqual(lp, lp_)) return;
+        const bool sameParsed = structPropsEqual(lp, lastParsedProps_);
+        lastParsedProps_ = lp;
+        if (sameParsed) {
+            // 还原颜色哨兵/字面色供 resolveThemeDefaults 重放，保留运行
+            // setProp 的 direction/strokeWidth
+            lp_.color = lp.color;
+            return;
+        }
         lp_ = std::move(lp);
         markDirty();
         requestLayout();
@@ -65,5 +72,6 @@ protected:
 
 private:
     LineProps lp_;
+    LineProps lastParsedProps_;    // 上轮解析原件（零动作/主题重放基准）
 };
 #endif // KWIK_ELEMENT_LINE_H

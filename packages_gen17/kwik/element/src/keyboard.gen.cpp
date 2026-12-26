@@ -16,6 +16,7 @@
 #include "kwik/element/layer_stack.h"
 #include "kwik/element/layer_view.h"
 #include "kwik/core/props.h"
+#include "kwik/core/props_compare.h"
 #include "kwik/core/types.h"
 #include "kwik/core/constraints.h"
 #include "kwik/core/input_session.h"
@@ -58,7 +59,8 @@ bool repeatableKey(bool isShift, bool isLayoutSwitch) { return !isShift && !isLa
 // ============================================================================
 // 构造 / 析构
 // ============================================================================
-Keyboard::Keyboard(ViewProps vp, KeyboardProps kp) : View(std::move(vp)), kp_(std::move(kp)) {
+Keyboard::Keyboard(ViewProps vp, KeyboardProps kp)
+    : View(std::move(vp)), kp_(std::move(kp)), lastParsedProps_(kp_) {
     if (kp_.visible) activate();
     // 失焦自动收改为 activate 期间的 TextInputSession 订阅（见 activate），
     // 无构造期全局 hook 注册——多实例/多树均各自成对订阅退订
@@ -133,9 +135,45 @@ void Keyboard::deactivate() {
 }
 
 // ============================================================================
-// applyKeyboardProps — reconcile 同步入参（visible / layout 变化）
+// resolveThemeDefaults — 四色主题 token 解析 + 透明哨兵回填
+// ============================================================================
+void Keyboard::resolveThemeDefaults() {
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end() && t.resolveToken(it->second)) {
+            v = *t.resolveToken(it->second);
+            return true;
+        }
+        return false;
+    };
+    if (!c("background", kp_.background))
+        if (kp_.background.isTransparent()) kp_.background = t.colors.surface;
+    if (!c("keyBackground", kp_.keyBackground))
+        if (kp_.keyBackground.isTransparent()) kp_.keyBackground = t.colors.surfaceVariant;
+    if (!c("keyActiveBackground", kp_.keyActiveBackground))
+        if (kp_.keyActiveBackground.isTransparent()) kp_.keyActiveBackground = t.colors.outline;
+    if (!c("keyTextColor", kp_.keyTextColor))
+        if (kp_.keyTextColor.isTransparent()) kp_.keyTextColor = t.colors.onSurface;
+}
+
+// ============================================================================
+// applyKeyboardProps — reconcile 同步入参（visible / layout / 配色变化）
 // ============================================================================
 void Keyboard::applyKeyboardProps(const KeyboardProps &kp) {
+    // P1a：按上轮解析原件比对——主题回填色不参与零动作判定
+    const bool sameParsed = structPropsEqual(kp, lastParsedProps_);
+    lastParsedProps_ = kp;
+    if (sameParsed) {
+        // 解析原件未变：还原四色槽位供 resolveThemeDefaults 重放，
+        // 保留运行期 setProp 的 visible/layout/dock/坐标
+        kp_.background = kp.background;
+        kp_.keyBackground = kp.keyBackground;
+        kp_.keyActiveBackground = kp.keyActiveBackground;
+        kp_.keyTextColor = kp.keyTextColor;
+        return;
+    }
     bool visChanged = (kp_.visible != kp.visible);
     bool layoutChanged = (kp_.layout != kp.layout);
     bool posChanged = (kp_.dock != kp.dock) || (kp_.widthRatio != kp.widthRatio)
@@ -158,6 +196,8 @@ void Keyboard::applyKeyboardProps(const KeyboardProps &kp) {
         if (registered_) frame = panelRect();
         markDirty();
     }
+    // 配色/键表等解析字段变化同样需重绘（键盘层由 LayerStack 直接绘制）
+    markDirty();
 }
 
 // ============================================================================

@@ -93,8 +93,7 @@ std::string sanitizeTextPaste(const std::string &raw, std::size_t *budget) {
  * @brief 无参构造（快速创建），设置默认外观
  */
 TextView::TextView() {
-    props.background = Color{255, 255, 255, 255};
-    props.borderColor = Color{200, 200, 200, 255};
+    // 颜色默认留透明哨兵，由 resolveThemeDefaults 按主题 surface/outline 回填
     props.borderWidth = 1.0f;
     props.borderRadius = 4.0f;
     props.padding = EdgeInsets{8, 12, 8, 12};
@@ -108,7 +107,8 @@ TextView::TextView() {
  * 若 tvp.content 为空，创建一个空 run 保证文档模型非空。
  *  background 默认由 resolveThemeDefaults 从 theme 填充。
  */
-TextView::TextView(ViewProps vp, TextViewProps tvp) : View(std::move(vp)), tvp_(std::move(tvp)) {
+TextView::TextView(ViewProps vp, TextViewProps tvp)
+    : View(std::move(vp)), tvp_(tvp), lastParsedProps_(std::move(tvp)) {
     if (!tvp_.value.empty()) {
         tvp_.content.clear();
         tvp_.content.push_back({tvp_.value, {}});
@@ -700,8 +700,10 @@ void TextView::onDraw(Graphics &graphics) {
             if (runFontId == kInvalidFontId) runFontId = fontId_;
             auto metrics = pipe.getFontMetrics(runFontId, fs);
             // 链接 run：强制链接色 + 下划线（链接身份与用户 underline 设置解耦）
+            // 普通 run 的透明哨兵色按当前主题 onSurface 解析（暗色主题正文随主题）
             bool isLinkRun = lg.runIndex < content_.size() && !content_[lg.runIndex].link.empty();
-            Color color = isLinkRun ? tvp_.linkColor : style.textColor;
+            Color styleText = style.textColor.isTransparent() ? theme().colors.onSurface : style.textColor;
+            Color color = isLinkRun ? tvp_.linkColor : styleText;
             bool drawUnderline = style.underline || isLinkRun;
 
             // ── 文字：先 ensureGlyphs 确保 UV/尺寸已回填，再拷贝 batch ──
@@ -1951,9 +1953,17 @@ void TextView::resolveThemeDefaults() {
     if (!c("cursorColor", tvp_.cursorColor))
         if (tvp_.cursorColor.isTransparent()) tvp_.cursorColor = t.colors.primary;
     if (!c("selectionColor", tvp_.selectionColor))
-        if (tvp_.selectionColor.isTransparent()) tvp_.selectionColor = Color{173, 216, 230, 120};
+        if (tvp_.selectionColor.isTransparent()) {
+            Color sel = t.colors.primary;
+            sel.a = 120;    // 主题主色半透明选区底色
+            tvp_.selectionColor = sel;
+        }
     if (!c("placeholderColor", tvp_.placeholderColor))
         if (tvp_.placeholderColor.isTransparent()) tvp_.placeholderColor = t.colors.onSurfaceVariant;
+    if (!c("linkColor", tvp_.linkColor))
+        if (tvp_.linkColor.isTransparent()) tvp_.linkColor = t.colors.primary;
+    if (!c("highlightColor", tvp_.highlightColor))
+        if (tvp_.highlightColor.isTransparent()) tvp_.highlightColor = Color{255, 193, 7, 90};
     // ── 构造期非 token 默认（reconcile props 重置会冲掉，与构造函数同语义回填）──
     // 1px outline 边框 + 4px 圆角是 TextView 构造期外观契约（textview.cpp 构造函数）：
     // 不随主题走，reconcile 重置后必须同值恢复，否则任意一次 State 重建后边框/

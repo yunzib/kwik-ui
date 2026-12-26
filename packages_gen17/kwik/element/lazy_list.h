@@ -23,6 +23,7 @@
 #include "kwik/core/types.h"
 #include "kwik/core/constraints.h"
 #include "kwik/core/props.h"
+#include "kwik/core/props_compare.h"
 #include "kwik/render/graphics.h"
 #include "kwik/element/view.h"
 #include "kwik/element/lazy_list_source.h"
@@ -98,6 +99,10 @@ public:
     void applyScrollProps(const ScrollViewProps &sp);
     /// 增量更新列表专有属性（行高/估计/overscan/分割线 → 全量重出窗）
     void applyLazyListProps(const LazyListProps &lp);
+    /** @brief 主题 token 解析 + 分割线/滚动条颜色哨兵回填 */
+    void resolveThemeDefaults() override;
+    const ScrollViewProps &lazyScrollProps() const { return sp_; }
+    const LazyListProps &lazyListProps() const { return lp_; }
 
     // ── EventTarget 接口 ──
     bool scrollable() const override { return true; }
@@ -127,6 +132,8 @@ protected:
 private:
     ScrollViewProps sp_;
     LazyListProps lp_;
+    ScrollViewProps lastParsedSp_;
+    LazyListProps lastParsedLp_;
     std::shared_ptr<const LazyListSource> source_;    // 数据源（JS 数组/Native/自定义，只读共享）
     std::unique_ptr<View> header_;              // 固定首节点（不在 children，滚动区外）
     std::unique_ptr<View> footer_;              // 固定尾节点

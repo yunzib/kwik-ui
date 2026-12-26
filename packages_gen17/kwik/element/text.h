@@ -36,7 +36,8 @@ public:
      * @param p  视图属性
      * @param tc 文本内容
      */
-    explicit Text(ViewProps p, TextContent tc = {}) : View(std::move(p)), text_(std::move(tc)) {}
+    explicit Text(ViewProps p, TextContent tc = {})
+        : View(std::move(p)), text_(std::move(tc)), lastParsedContent_(text_) {}
 
     ~Text() override = default;
 
@@ -129,6 +130,7 @@ protected:
 
 private:
     std::shared_ptr<TextLayoutResult> layoutResult_; /**< 排版结果 */
+    TextContent lastParsedContent_; /**< 上轮 reconcile 解析原件（主题回填后的零动作基准） */
 
     std::uint64_t lastTapMs_ = 0;    ///< 双击检测：上次 Tap 时间戳 ms（间隔 <400ms 且位移 <6px 判双击）
     float lastTapX_ = 0;        ///< 上次 Tap 位置（位移阈值判据）

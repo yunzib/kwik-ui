@@ -768,8 +768,9 @@ void TextArea::onDraw(Graphics &graphics) {
                         inkBottom = std::max(inkBottom, g.y + g.height);
                     }
                     if (xe > xs && inkBottom > 0) {
-                        graphics.drawRect({inner.x + xs, yCursor, xe - xs, inkBottom},
-                                          Color{0x25, 0x63, 0xEB, 77});    // #2563EB 30%（同 Text）
+                        Color selColor = theme().colors.primary;
+                        selColor.a = 77;    // 主色 30% 选区底色（主题绑定，暗色跟随）
+                        graphics.drawRect({inner.x + xs, yCursor, xe - xs, inkBottom}, selColor);
                     }
                 }
             }
@@ -956,13 +957,23 @@ bool TextArea::setPropertyTyped(const char *name, const TypedProp &value) {
 }
 
 void TextArea::applyTextAreaProps(const TextAreaProps &p) {
-    // P1a：与现值全等零动作（发送区等静态多行框不再随每轮 reconcile 覆写）
-    if (structPropsEqual(p, props_)) return;
+    // P1a：按解析原件全等零动作（props_ 含主题回填色，不能直接作基准）
+    const bool sameParsed = structPropsEqual(p, lastParsedProps_);
+    lastParsedProps_ = p;
+    if (sameParsed) {
+        // 解析原件未变：仅还原主题四色槽位供 resolveThemeDefaults 重放，
+        // 保留运行期 setProp 的 fontSize/rows 与编辑状态
+        props_.textColor = p.textColor;
+        props_.placeholderColor = p.placeholderColor;
+        props_.cursorColor = p.cursorColor;
+        props_.focusedBorderColor = p.focusedBorderColor;
+        return;
+    }
     // 新-5 受控回写门控：value 与上一轮 props 相同（键入触发的 reconcile
     // 常见）不覆盖 text_——无条件覆盖会把用户输入回退到旧 props；仅 JS 侧
     // 真正改值时才回填文档并重置排版
     bool valueChanged = (p.value != props_.value);
-    props_ = p;
+    props_ = p;    // 解析原件（透明哨兵），随后 resolveThemeDefaults 重填主题色
     if (valueChanged) {
         text_ = props_.value;
         textResult_.reset();           // 重排占位/正文
@@ -977,6 +988,27 @@ void TextArea::applyTextAreaProps(const TextAreaProps &p) {
     selectionStart_ = clampToUtf8Boundary(text_, std::min(selectionStart_, text_.size()));
     markDirty();
     requestLayout();
+}
+
+void TextArea::resolveThemeDefaults() {
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end() && t.resolveToken(it->second)) {
+            v = *t.resolveToken(it->second);
+            return true;
+        }
+        return false;
+    };
+    if (!c("textColor", props_.textColor))
+        if (props_.textColor.isTransparent()) props_.textColor = t.colors.onSurface;
+    if (!c("placeholderColor", props_.placeholderColor))
+        if (props_.placeholderColor.isTransparent()) props_.placeholderColor = t.colors.onSurfaceVariant;
+    if (!c("cursorColor", props_.cursorColor))
+        if (props_.cursorColor.isTransparent()) props_.cursorColor = t.colors.primary;
+    if (!c("focusedBorderColor", props_.focusedBorderColor))
+        if (props_.focusedBorderColor.isTransparent()) props_.focusedBorderColor = t.colors.primary;
 }
 // ════════════════════════════════════════════════════════
 // Selectable 接口 — 选区状态自持（selectionStart_/cursorBytePos_），服务

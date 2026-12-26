@@ -111,19 +111,24 @@ bool ProgressBar::setPropertyTyped(const char *name, const TypedProp &value) {
 // applyProgressBarProps — reconcile 属性覆盖（value 受控回写门）
 // ============================================================================
 void ProgressBar::applyProgressBarProps(ProgressBarProps pp) {
-	// P1a：运行值快照——覆盖后与快照全等则零动作（含 value 门控语义：
-	// 门关路径回写运行值后结果不变，不触发重绘）
-	ProgressBarProps before = pp_;
+	// P1a：按上轮解析原件比对——主题回填色不参与零动作判定
+	const bool sameParsed = structPropsEqual(pp, lastParsedProps_);
+	lastParsedProps_ = pp;
 	// 门控判据与基准更新须先于覆盖（基准取本次解析值，运行值取覆盖前 pp_）
 	bool valueFresh = (pp.value != lastParsedValue_);
 	lastParsedValue_ = pp.value;
+	if (sameParsed) {
+		// 解析原件未变：还原两色哨兵/字面色供 resolveThemeDefaults 重放，
+		// 保留 setProp 的运行 value/min/max
+		pp_.color = pp.color;
+		pp_.trackColor = pp.trackColor;
+		return;
+	}
 	float runtime = pp_.value;    // 命令式运行值（setProp 写入；须在覆盖前捕获）
 	pp_ = std::move(pp);
 	if (!valueFresh) { pp_.value = runtime; }    // 未声明新 value：保留运行值（门关路径）
-	if (!structPropsEqual(pp_, before)) {
-		markDirty();
-		requestLayout();
-	}
+	markDirty();
+	requestLayout();
 }
 
 void ProgressBar::resolveThemeDefaults() {

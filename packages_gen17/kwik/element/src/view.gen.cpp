@@ -639,16 +639,16 @@ void View::encodeList(Graphics &graphics) {
 // ============================================================================
 // drawFocusIndicator — 统一键盘焦点环
 //
-// 2px 圆角描边内缩 1px（压在控件边框内侧），默认 #4285F4 与编辑器的
-// focusedBorderColor 同色；Input/TextArea 已自绘聚焦边框，不叠加。
+// 2px 圆角描边内缩 1px（压在控件边框内侧），取主题 primary 与编辑器的
+// focusedBorderColor 同源；Input/TextArea/TextView 已自绘聚焦边框，不叠加。
 // 焦点态由 FocusGained/Lost 标脏触发重编，环随清单快照缓存，稳态零成本。
 // ============================================================================
 void View::drawFocusIndicator(Graphics &graphics) {
     if (!keyboardFocused_ || drawsOwnFocusIndicator()) return;
     if (frame.width < 4.0f || frame.height < 4.0f) return;
-    const Color kRing{66, 133, 244, 255};
+    const Color ringColor = theme().colors.primary;
     Rect ring{frame.x + 1.0f, frame.y + 1.0f, frame.width - 2.0f, frame.height - 2.0f};
-    graphics.drawRoundedRectStroke(ring, focusRingRadius(), kRing, 2.0f);
+    graphics.drawRoundedRectStroke(ring, focusRingRadius(), ringColor, 2.0f);
 }
 
 // 默认跟随控件自身圆角；胶囊型控件（Switch）覆写为贴轨道的胶囊半径

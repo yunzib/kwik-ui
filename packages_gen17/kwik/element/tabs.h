@@ -37,7 +37,7 @@ public:
      * @param tp 标签页专有属性 (items, selectedIndex, fontSize 等)
      */
     explicit Tabs(ViewProps vp, TabsProps tp)
-        : View(std::move(vp)), tp_(std::move(tp)),
+        : View(std::move(vp)), tp_(tp), lastParsedProps_(std::move(tp)),
           lastParsedIndex_(tp_.selectedIndex) {
         tp_.selectedIndex = clampIndex(static_cast<int>(tp_.items.size()), tp_.selectedIndex);
         lastParsedIndex_ = tp_.selectedIndex;
@@ -79,6 +79,7 @@ private:
     }
 
     TabsProps tp_;
+    TabsProps lastParsedProps_;  // 上轮解析原件（零动作/主题重放基准）
     int lastParsedIndex_ = 0;    // 上一轮解析的 selectedIndex（applyTabsProps 门控基准；显式构造时对齐 tp_.selectedIndex，同 StackIndex.lastParsedIndex_ 初始化）
     int hoveredTab_ = -1;        // 悬停标签索引（HoverMove/HoverLeave 子区域跟踪）
     int pressedTab_ = -1;        // 按下标签索引（PointerDown→Up/Cancel/Tap 清位）

@@ -301,6 +301,21 @@ bool ListLayout::onEvent(const DispatchEvent &event) {
     return View::onEvent(event);
 }
 
+void ListLayout::resolveThemeDefaults() {
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end() && t.resolveToken(it->second)) {
+            v = *t.resolveToken(it->second);
+            return true;
+        }
+        return false;
+    };
+    if (!c("dividerColor", container_.dividerColor))
+        if (container_.dividerColor.isTransparent()) container_.dividerColor = t.colors.divider;
+}
+
 // ============================================================================
 // ListLayout::applyScroll — 平滑滚动 + 方向降级（返回是否完整消费——
 // 未被边界打折返回 true；到边界返回 false，事件链交祖先继续）

@@ -160,7 +160,8 @@ void LazyListRow::onDraw(Graphics &g) {
 // ============================================================================
 // LazyList — 构造 / 析构 / 属性更新
 // ============================================================================
-LazyList::LazyList(ViewProps vp, ScrollViewProps sp, LazyListProps lp) : View(std::move(vp)), sp_(sp), lp_(lp) {
+LazyList::LazyList(ViewProps vp, ScrollViewProps sp, LazyListProps lp)
+    : View(std::move(vp)), sp_(sp), lp_(lp), lastParsedSp_(sp_), lastParsedLp_(lp_) {
     if (props.background.r == 0 && props.background.g == 0 && props.background.b == 0) {
         props.background = Color::transparent();    // 默认透明背景（镜像 ScrollView/ListLayout）
     }
@@ -193,20 +194,53 @@ void LazyList::setSharedDataSource(std::shared_ptr<const LazyListSource> src) {
 }
 
 void LazyList::applyScrollProps(const ScrollViewProps &sp) {
+    // 按解析原件比对：同值仅还原解析哨兵供随后 resolveThemeDefaults 重放
+    if (structPropsEqual(sp, lastParsedSp_)) {
+        sp_ = lastParsedSp_;
+        return;
+    }
+    lastParsedSp_ = sp;
     sp_ = sp;
     requestLayout();
 }
 
 void LazyList::applyLazyListProps(const LazyListProps &lp) {
-    // E1 内容 diff：行高/行宽/估计值/overscan/分割线全部未变时不重建行窗
+    // E1 内容 diff：行高/行宽/估计值/overscan/dividerHeight 未变时不重建行窗
     // （reconcile 每轮都会带全量 props 过来，无条件 rebuildAll 会清行窗
-    // 重出行，可变模式实测 sizes_ 丢失回退估计值跳动）
-    bool changed = lp.itemHeight != lp_.itemHeight || lp.itemWidth != lp_.itemWidth ||
-                   lp.estimatedItemSize != lp_.estimatedItemSize || lp.overscan != lp_.overscan ||
-                   lp.dividerHeight != lp_.dividerHeight || !(lp.dividerColor == lp_.dividerColor);
-    lp_ = lp;
-    if (!changed) return;
-    rebuildAll();    // 行高/分割线/估计值变更影响全局 → 清窗重建
+    // 重出行，可变模式实测 sizes_ 丢失回退估计值跳动）；颜色变化只重绘。
+    const bool geometryChanged = lp.itemHeight != lp_.itemHeight || lp.itemWidth != lp_.itemWidth ||
+                                 lp.estimatedItemSize != lp_.estimatedItemSize || lp.overscan != lp_.overscan ||
+                                 lp.dividerHeight != lp_.dividerHeight;
+    const bool sameParsed = structPropsEqual(lp, lastParsedLp_);
+    lastParsedLp_ = lp;
+    lp_ = lp;    // 解析哨兵，随后 resolveThemeDefaults 重填主题色
+    if (geometryChanged) {
+        rebuildAll();    // 行高/分割线/估计值变更影响全局 → 清窗重建
+        return;
+    }
+    if (!sameParsed) markAllDirty();
+}
+
+void LazyList::resolveThemeDefaults() {
+    auto &t = theme();
+    auto &tokens = props.themeTokens;
+    auto c = [&](const char *p, Color &v) {
+        auto it = tokens.find(p);
+        if (it != tokens.end() && t.resolveToken(it->second)) {
+            v = *t.resolveToken(it->second);
+            return true;
+        }
+        return false;
+    };
+    if (!c("scrollbarColor", sp_.scrollbarColor))
+        if (sp_.scrollbarColor.isTransparent()) {
+            Color bar = t.colors.onSurfaceVariant;
+            bar.a = 190;
+            sp_.scrollbarColor = bar;
+        }
+    c("scrollbarTrackColor", sp_.scrollbarTrackColor);
+    if (!c("dividerColor", lp_.dividerColor))
+        if (lp_.dividerColor.isTransparent()) lp_.dividerColor = t.colors.divider;
 }
 
 // ============================================================================

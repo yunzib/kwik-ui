@@ -108,14 +108,59 @@ public:
      *  highlightColor）变更 → 重建行（重烘焙对齐偏移/行高）+ requestLayout
      *  （重测量 + 重绘），此前只换 tvp_ 导致运行时改这些属性不生效 */
     void applyTextViewProps(TextViewProps tvp) {
-        // 与旧 tvp_ diff 必须在覆盖前判定（三路：文档文本 / run 样式与 link / 段落属性）
-        bool changed = (tvp.value != tvp_.value);
+        // P1a：按上轮解析原件比对——主题回填色（placeholder/link/highlight 等）
+        // 不参与零动作判定；解析原件仍写回 tvp_ 供 resolver 重放当前主题色
+        // （TextViewProps 含 std::vector<TextRun>，无 operator==，逐字段手比对）
+        auto runsEqual = [](const std::vector<TextRun> &a, const std::vector<TextRun> &b) {
+            if (a.size() != b.size()) return false;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                const auto &x = a[i], &y = b[i];
+                if (x.text != y.text || x.link != y.link
+                    || x.style.fontSize != y.style.fontSize
+                    || x.style.fontWeight != y.style.fontWeight
+                    || x.style.fontStyle != y.style.fontStyle
+                    || !(x.style.textColor == y.style.textColor)
+                    || x.style.underline != y.style.underline
+                    || x.style.strikethrough != y.style.strikethrough)
+                    return false;
+            }
+            return true;
+        };
+        auto propsEqual = [&](const TextViewProps &a, const TextViewProps &b) {
+            return a.value == b.value && a.placeholder == b.placeholder
+                   && a.placeholderFontSize == b.placeholderFontSize
+                   && a.placeholderColor == b.placeholderColor
+                   && a.cursorColor == b.cursorColor
+                   && a.selectionColor == b.selectionColor
+                   && a.selectionPadY == b.selectionPadY
+                   && a.focusedBorderColor == b.focusedBorderColor
+                   && a.maxLength == b.maxLength && a.readOnly == b.readOnly
+                   && a.lineHeight == b.lineHeight && a.textAlign == b.textAlign
+                   && a.linkColor == b.linkColor && a.highlightColor == b.highlightColor
+                   && runsEqual(a.content, b.content);
+        };
+        const TextViewProps prev = lastParsedProps_;
+        const bool sameParsed = propsEqual(tvp, prev);
+        lastParsedProps_ = tvp;
+        if (sameParsed) {
+            // 仅还原 resolver 拥有的主题色槽位，保留运行期编辑状态/内容
+            tvp_.focusedBorderColor = tvp.focusedBorderColor;
+            tvp_.cursorColor = tvp.cursorColor;
+            tvp_.selectionColor = tvp.selectionColor;
+            tvp_.placeholderColor = tvp.placeholderColor;
+            tvp_.linkColor = tvp.linkColor;
+            tvp_.highlightColor = tvp.highlightColor;
+            return;
+        }
+        // 三路 diff 基于上轮解析原件（prev）：文档文本 / run 样式与 link / 段落属性
+        bool changed = (tvp.value != prev.value);
         if (!changed) {
-            if (tvp.content.size() != tvp_.content.size()) {
+            if (tvp.content.size() != prev.content.size()) {
                 changed = true;
             } else {
                 for (std::size_t i = 0; i < tvp.content.size() && !changed; ++i) {
-                    auto &a = tvp.content[i], &b = tvp_.content[i];
+                    const auto &a = tvp.content[i];
+                    const auto &b = prev.content[i];
                     changed = a.text != b.text || a.link != b.link
                               || a.style.fontSize != b.style.fontSize
                               || a.style.fontWeight != b.style.fontWeight
@@ -126,12 +171,12 @@ public:
                 }
             }
         }
-        bool paraChanged = tvp.lineHeight != tvp_.lineHeight || tvp.textAlign != tvp_.textAlign
-                           || !(tvp.linkColor == tvp_.linkColor)
-                           || !(tvp.highlightColor == tvp_.highlightColor);
-        bool placeholderChanged = tvp.placeholder != tvp_.placeholder
-                                  || tvp.placeholderFontSize != tvp_.placeholderFontSize
-                                  || !(tvp.placeholderColor == tvp_.placeholderColor);
+        bool paraChanged = tvp.lineHeight != prev.lineHeight || tvp.textAlign != prev.textAlign
+                           || !(tvp.linkColor == prev.linkColor)
+                           || !(tvp.highlightColor == prev.highlightColor);
+        bool placeholderChanged = tvp.placeholder != prev.placeholder
+                                  || tvp.placeholderFontSize != prev.placeholderFontSize
+                                  || !(tvp.placeholderColor == prev.placeholderColor);
 
         tvp_ = std::move(tvp);
         if (placeholderChanged) placeholderResult_.reset();    // 占位符缓存失效
@@ -242,7 +287,8 @@ protected:
 
 private:
     // ── 成员变量 ──
-    TextViewProps tvp_;               ///< JS 传入的专有属性
+    TextViewProps tvp_;               ///< JS 传入的专有属性（含主题回填色）
+    TextViewProps lastParsedProps_;   ///< 上轮 reconcile 解析原件（零动作/主题重放基准）
     std::vector<TextRun> content_;    ///< 文档模型（有序 TextRun）
     std::string plainText_;           ///< content_ 全文拼接
 
