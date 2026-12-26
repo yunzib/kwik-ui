@@ -50,7 +50,7 @@ bool VulkanBackend::initialize(void *native, bool enable3D, int width, int heigh
         mesh_.destroy();
         triangle_.destroy();
         image_.destroy();
-        glyph_.destroy();
+        glyph_.destroy();    // 内含文本域解绑（本域）
         rect_.destroy();
         ctx_.shutdown();
         return false;
@@ -120,9 +120,17 @@ void VulkanBackend::shutdown() {
     mesh_.destroy();
     triangle_.destroy();
     image_.destroy();
-    glyph_.destroy();
+    glyph_.destroy();    // 内含文本域解绑（只清本窗口域绑定）
     rect_.destroy();
     ctx_.shutdown();
+}
+
+void VulkanBackend::bindTextDomain(TextRenderPipeline *pipeline) {
+    glyph_.bindTextPipeline(pipeline);
+}
+
+void VulkanBackend::unbindTextDomain() {
+    glyph_.bindTextPipeline(nullptr);
 }
 
 bool VulkanBackend::resize(int w, int h) {

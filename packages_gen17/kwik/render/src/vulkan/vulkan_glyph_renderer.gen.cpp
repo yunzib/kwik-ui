@@ -27,6 +27,8 @@ GlyphRenderer::~GlyphRenderer() {
 // destroy
 // ================================================================
 void GlyphRenderer::destroy() {
+    // 解绑文本域（后端销毁只清理本域；不在析构/销毁后残留悬空管线指针）
+    textPipeline_ = nullptr;
     if (device_ == VK_NULL_HANDLE) return;
     if (glyphDescPool_ != VK_NULL_HANDLE) {
         vkDestroyDescriptorPool(device_, glyphDescPool_, nullptr);
@@ -247,10 +249,12 @@ void GlyphRenderer::drawGlyph(VkCommandBuffer cb, VkExtent2D extent, const DrawG
 }
 
 // ============================================================================
-// uploadPendingGlyphs — 通过 TextAtlas + TextService 逐 glyph 上传
+// uploadPendingGlyphs — 消费所属窗口文本域队列，逐字形上传本窗口图集
 // ============================================================================
 void GlyphRenderer::uploadPendingGlyphs(const DeviceContext &dc) {
-    auto jobs = TextRenderPipeline::instance().consumeUploads();
+    // 只消费所属窗口文本域的上传队列（显式绑定，不走线程局部 instance 回落）
+    if (!textPipeline_) return;
+    auto jobs = textPipeline_->consumeUploads();
     if (jobs.empty()) return;
 
     // 计算总大小并分配单个 staging buffer（前置：空批次/分配失败不触碰命令缓冲，
@@ -268,7 +272,7 @@ void GlyphRenderer::uploadPendingGlyphs(const DeviceContext &dc) {
                                      staging, stagingMem)) {
         // 像素已被取走且缓存已标 packed——重入队下一帧重试（否则永久缺字）
         Log::error("uploadPendingGlyphs: staging 分配失败 ({} bytes)，批次重入队", static_cast<std::uint64_t>(totalSize));
-        TextRenderPipeline::instance().requeueUploads(jobs);
+        textPipeline_->requeueUploads(jobs);
         return;
     }
 
@@ -279,7 +283,7 @@ void GlyphRenderer::uploadPendingGlyphs(const DeviceContext &dc) {
         Log::error("uploadPendingGlyphs: vkMapMemory failed ({} bytes)，批次重入队", static_cast<std::uint64_t>(totalSize));
         vkDestroyBuffer(dc.device, staging, nullptr);
         vkFreeMemory(dc.device, stagingMem, nullptr);
-        TextRenderPipeline::instance().requeueUploads(jobs);
+        textPipeline_->requeueUploads(jobs);
         return;
     }
 
@@ -339,7 +343,7 @@ void GlyphRenderer::uploadPendingGlyphs(const DeviceContext &dc) {
         atlasLayout_ = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     } else {
         Log::error("uploadPendingGlyphs: 一次性提交失败，批次重入队");
-        TextRenderPipeline::instance().requeueUploads(jobs);
+        textPipeline_->requeueUploads(jobs);
     }
 
     vkDestroyBuffer(dc.device, staging, nullptr);

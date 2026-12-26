@@ -58,8 +58,9 @@ export {
         FontId findFont(const std::string& familyName) const;
         TextFace* getFace(FontId fid) const;
 
-        FontId activeFont() const { return activeFont_; }
-        void setActiveFont(FontId fid) { activeFont_ = fid; }
+        /** @brief 当前主字体（线程安全；多窗口共享同一 FontManager） */
+        FontId activeFont() const;
+        void setActiveFont(FontId fid);
 
         // ═══════════════════════════════════════════════════════════
         // 字体路径解析
@@ -94,6 +95,11 @@ export {
         FontId nextId_ = 1;
         FontId activeFont_ = kInvalidFontId;
         std::vector<std::string> fontDirs_;
+        // 容器互斥：各窗口共享同一实例，UI 线程塑形/度量与渲染线程栅格化
+        // 会并行经 getFace/loadFont/getMetrics 访问 faces_ 与索引表。
+        // 递归锁允许公共方法内部调用彼此（loadSystemDefaultFont→loadFont 等），
+        // 锁序固定为 FontManager→TextFace，不反向持锁。
+        mutable std::recursive_mutex mutex_;
     };
 
 }

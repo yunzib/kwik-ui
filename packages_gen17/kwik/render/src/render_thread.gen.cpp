@@ -70,14 +70,16 @@ bool RenderThread::start() {
 void RenderThread::stop(bool wait) {
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
-        if (state_ == RenderThreadState::Stopped || state_ == RenderThreadState::Error) { return; }
-
-        state_ = RenderThreadState::Stopping;
-        stateCv_.notify_all();
+        if (state_ != RenderThreadState::Stopped && state_ != RenderThreadState::Error) {
+            state_ = RenderThreadState::Stopping;
+            stateCv_.notify_all();
+        }
     }
 
     commandQueue_.wake();    // 唤醒阻塞在 acquire() 的渲染线程
-    if (wait && thread_.joinable()) { thread_.join(); }
+    // 若线程已自然结束（init 失败/异常退出）仍须 join，避免 thread_ 析构 terminate；
+    // 自线程回调内调用 stop 时跳过自 join 防死锁
+    if (wait && thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) { thread_.join(); }
 }
 
 CommandQueue &RenderThread::commandQueue() {
@@ -287,6 +289,9 @@ void RenderThread::threadMain() {
         std::cerr << "Render thread error: " << e.what() << std::endl;
     }
 
+    // 停机清理路径：解绑本窗口文本域并销毁渲染后端（在后端所属渲染线程
+    // 内收口，避免 UI 线程后续经悬空后端指针访问）；cleanup 幂等。
+    cleanup();
 
     // 标记为停止状态
     {
@@ -316,6 +321,8 @@ bool RenderThread::initBackend() {
             backend_.reset();
             return false;
         }
+        // 显式绑定本窗口文本域（GlyphRenderer 上传队列只归属该域；不依赖线程局部）
+        if (config_.textPipeline) backend_->bindTextDomain(config_.textPipeline);
 
         return true;
 
@@ -326,7 +333,9 @@ bool RenderThread::initBackend() {
 }
 
 void RenderThread::cleanup() {
-    backend_.reset();
+    if (!backend_) return;
+    backend_->unbindTextDomain();    // 显式解绑本窗口文本域
+    backend_.reset();                // 后端资源在本渲染线程内销毁
 }
 
 /**

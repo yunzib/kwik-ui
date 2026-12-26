@@ -85,22 +85,29 @@ auto TextShaper::shapeText(FontId fontId, const char *text, float fontSize, floa
     auto *face = fontManager_.getFace(fontId);
     if (!face || !text || !text[0]) { return result; }
 
-    auto *ftFace = static_cast<FreeTypeTextFace *>(face)->ftFace();
+    auto *primaryFaceObj = static_cast<FreeTypeTextFace *>(face);
+    auto *ftFace = primaryFaceObj->ftFace();
     if (!ftFace) { return result; }
-    // 保存主字体指针和 ascender，回落字体字形需对齐主字体基线
-    auto *primaryFtFace = ftFace;
-    float primaryAscender = static_cast<float>(primaryFtFace->size->metrics.ascender) / 64.0f;
+    // 保存主字体 ascender，回落字体字形需对齐主字体基线
+    const float pixelSize = std::round(fontSize * dpiScale);
 
-    // ── 设定 HarfBuzz 缩放 + FreeType 像素尺寸 ──
-    float pixelSize = std::round(fontSize * dpiScale);
-    hb_font_set_scale(face->harfbuzzFont(), static_cast<int>(pixelSize * 64.0f), static_cast<int>(pixelSize * 64.0f));
-    FT_Set_Pixel_Sizes(ftFace, 0, (FT_UInt)pixelSize);
-
-    // ── HarfBuzz 排版 ──
+    // ── 设定 HarfBuzz 缩放 + FreeType 像素尺寸 + 排版 ──
+    // 共享 face 的 FT_Face / hb_font 状态（像素尺寸、变换、scale）非线程安全：
+    // 与渲染线程栅格化共用 face 互斥锁；本段只锁主字面，循环内逐字面短锁，
+    // 避免跨字面持锁死锁。HarfBuzz 结果缓冲线程局部，解锁后读取安全。
     auto *buf = getHbBuffer();
     hb_buffer_add_utf8(buf, text, -1, 0, -1);
     hb_buffer_guess_segment_properties(buf);
-    hb_shape(face->harfbuzzFont(), buf, nullptr, 0);
+    float primaryAscender = 0.0f;
+    {
+        std::lock_guard<std::recursive_mutex> lock(primaryFaceObj->mutex());
+        FT_Set_Pixel_Sizes(ftFace, 0, (FT_UInt)pixelSize);
+        // 主字体 ascender 必须与 hb_shape 同一像素尺寸下读取（供回落基线校正）
+        primaryAscender = static_cast<float>(ftFace->size->metrics.ascender) / 64.0f;
+        hb_font_set_scale(face->harfbuzzFont(), static_cast<int>(pixelSize * 64.0f),
+                          static_cast<int>(pixelSize * 64.0f));
+        hb_shape(face->harfbuzzFont(), buf, nullptr, 0);
+    }
 
     // ── 遍历排版结果 ──
     unsigned int glyphCount = 0;
@@ -168,9 +175,15 @@ auto TextShaper::shapeText(FontId fontId, const char *text, float fontSize, floa
             if (fbFont != fontId && fbFont != kInvalidFontId) {
                 auto *fbFace = fontManager_.getFace(fbFont);
                 if (fbFace) {
-                    auto *fbFt = static_cast<FreeTypeTextFace *>(fbFace)->ftFace();
+                    auto *fbFaceObj = static_cast<FreeTypeTextFace *>(fbFace);
+                    auto *fbFt = fbFaceObj->ftFace();
                     if (fbFt) {
-                        FT_UInt fbGid = FT_Get_Char_Index(fbFt, cp);
+                        // cmap 查询同属共享 FT_Face 状态：单独短锁（不跨字面持锁）
+                        FT_UInt fbGid = 0;
+                        {
+                            std::lock_guard<std::recursive_mutex> lock(fbFaceObj->mutex());
+                            fbGid = FT_Get_Char_Index(fbFt, cp);
+                        }
                         if (fbGid != 0) {
                             activeFont = fbFont;
                             activeGid = fbGid;
@@ -190,41 +203,51 @@ auto TextShaper::shapeText(FontId fontId, const char *text, float fontSize, floa
             cursorX += xAdv;
             continue;
         }
-        auto *ftFace = static_cast<FreeTypeTextFace *>(face)->ftFace();
+        auto *activeFaceObj = static_cast<FreeTypeTextFace *>(face);
+        auto *ftFace = activeFaceObj->ftFace();
         if (!ftFace) {
             cursorX += xAdv;
             continue;
         }
 
-        // 用回退字体时需重新设定像素尺寸
+        // 用回退字体时需重新设定像素尺寸；每次读取度量持所属 face 锁，
+        // 与渲染线程栅格化互斥（像素尺寸/变换/字形槽均共享）。
         float baselineAdjust = 0.0f;
-        if (activeFont != fontId) {
+        float advPhysical = xAdv;
+        float inkBearingX = 0.0f;
+        float inkW = 0.0f;
+        float inkH = 0.0f;
+        float inkBearingY = 0.0f;
+        {
+            std::lock_guard<std::recursive_mutex> lock(activeFaceObj->mutex());
             FT_Set_Pixel_Sizes(ftFace, 0, (FT_UInt)pixelSize);
-            // 回落字体的基线偏移量 = 主字体 ascender - 回落字体 ascender
-            float fbAscender = static_cast<float>(ftFace->size->metrics.ascender) / 64.0f;
-            baselineAdjust = primaryAscender - fbAscender;
+            if (activeFont != fontId) {
+                // 回落字体的基线偏移量 = 主字体 ascender - 回落字体 ascender
+                float fbAscender = static_cast<float>(ftFace->size->metrics.ascender) / 64.0f;
+                baselineAdjust = primaryAscender - fbAscender;
+            }
+            FT_Load_Glyph(ftFace, activeGid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
+            inkBearingX = static_cast<float>(ftFace->glyph->metrics.horiBearingX) / 64.0f;
+            inkW = static_cast<float>(ftFace->glyph->metrics.width) / 64.0f;
+            inkH = static_cast<float>(ftFace->glyph->metrics.height) / 64.0f;
+            inkBearingY = static_cast<float>(ftFace->glyph->metrics.horiBearingY) / 64.0f;
+            // D1：回退字形 advance 用回退字体真实度量——主字体 hb_shape 对缺字
+            // 字形给出的是 notdef 步进，emoji/缺字字符宽度会错（过宽/过窄/重叠）
+            if (activeFont != fontId) {
+                advPhysical = static_cast<float>(ftFace->glyph->metrics.horiAdvance) / 64.0f;
+            }
         }
-        face->loadGlyph(activeGid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
 
         // float scaleToLogical = fontSize / pixelSize;
         float scaleToLogical = 1.0f / dpiScale;    // 统一到物理 1:1 网格(旧 1.0833 → 1.046)
-        // D1：回退字形 advance 用回退字体真实度量——主字体 hb_shape 对缺字
-        // 字形给出的是 notdef 步进，emoji/缺字字符宽度会错（过宽/过窄/重叠）
-        float advPhysical = xAdv;
-        if (activeFont != fontId) {
-            advPhysical = static_cast<float>(ftFace->glyph->metrics.horiAdvance) / 64.0f;
-        }
         // 伪斜体解析校正：栅格化用剪切变换（TextCache），但 FreeType 的
         // metrics 在 transform 后不更新（源码 ftobjs.c：只变换 outline/bitmap/
         // advance 矢量）——这里按同一剪切解析推出 ink 左缘与宽度：
         //   x' = x + s·y → xMin' = xMin + s·yMin（yMin<0 左移）、宽' = 宽 + s·高
         // quad 定位/尺寸与图集剪切位图才一致；advance 不校正（x 分量不变）
-        float inkBearingX = static_cast<float>(ftFace->glyph->metrics.horiBearingX) / 64.0f;
-        float inkW = static_cast<float>(ftFace->glyph->metrics.width) / 64.0f;
-        float inkH = static_cast<float>(ftFace->glyph->metrics.height) / 64.0f;
         if (italic) {
             constexpr float kShear = 0.2126f;    // tan 12°，与 TextCache::rasterizeGlyph 同值
-            float yMin = static_cast<float>(ftFace->glyph->metrics.horiBearingY) / 64.0f - inkH;
+            float yMin = inkBearingY - inkH;
             inkBearingX += kShear * yMin;
             inkW += kShear * inkH;
         }
@@ -233,8 +256,7 @@ auto TextShaper::shapeText(FontId fontId, const char *text, float fontSize, floa
         sg.glyphIndex = activeGid;
         sg.fontSize = fontSize;
         sg.x = (cursorX + xOff + inkBearingX) * scaleToLogical;
-        sg.y = (cursorY + yOff - static_cast<float>(ftFace->glyph->metrics.horiBearingY) / 64.0f + baselineAdjust)
-               * scaleToLogical;
+        sg.y = (cursorY + yOff - inkBearingY + baselineAdjust) * scaleToLogical;
         // 墨迹顶到基线的逻辑距离（烘焙前 y 的相反数）：TextLayout 预烘焙后 y 变
         // "相对行顶"，跨行/跨 run 重锚基线的消费方（TextView 行内共享基线）
         // 用 bearingY 直接反推，不再依赖烘焙前语义

@@ -1,6 +1,6 @@
 /**
  * @file text_render_pipeline.cppm
- * @brief 文本渲染管线 — 组件唯一入口
+ * @brief 文本渲染管线 — 组件唯一入口（按窗口文本域）
  *
  * 布局流程:
  *   auto result = pipe.layoutText(text, fontId, fontSize, config);
@@ -8,7 +8,11 @@
  *   draw(result->glyphs);
  *
  * result 由元素自己持有（shared_ptr），无全局排版缓存。
- * 字形缓存（图集）由内部 TextCache 管理。
+ * 字形缓存（图集/上传队列）由内部 TextCache 管理，按窗口文本域隔离；
+ * FontManager 为进程共享只读字体资源（字体文件/Face 仅加载一次）。
+ *
+ * 域解析: 组件仍调用 TextRenderPipeline::instance()；KwikRuntime / Application
+ * 在入口设置 Scope（线程局部当前文本域），无 Scope 时回落到默认单例。
  */
 export module kwik.render.text.pipeline;
 
@@ -27,8 +31,28 @@ public:
     TextRenderPipeline(const TextRenderPipeline &) = delete;
     TextRenderPipeline &operator=(const TextRenderPipeline &) = delete;
 
+    /**
+     * @brief 当前窗口文本域 RAII 作用域（线程局部）
+     *
+     * 构造时把当前线程的“当前文本域”切换到 pipeline（同时切换域上下文：
+     * 排版 epoch / DPI 键），析构恢复上一层（支持嵌套）；无作用域时
+     * instance() 返回默认单例。渲染线程不得依赖该作用域（GlyphRenderer
+     * 显式绑定所属窗口管线）。
+     */
+    class Scope {
+    public:
+        explicit Scope(TextRenderPipeline &pipeline);
+        ~Scope();
+        Scope(const Scope &) = delete;
+        Scope &operator=(const Scope &) = delete;
+
+    private:
+        TextRenderPipeline *prevPipeline_ = nullptr;
+        TextDomainContext *prevContext_ = nullptr;
+    };
+
     // ═══════════════════════════════════════════════════════════════════════════
-    // 字体加载
+    // 字体加载（共享 FontManager：跨窗口只加载一次字体资源）
     // ═══════════════════════════════════════════════════════════════════════════
 
     /**
@@ -96,36 +120,45 @@ public:
     void ensureGlyphs(TextLayoutResult &result);
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 图集上传
+    // 图集上传（域内队列：仅所属窗口 GlyphRenderer 消费/重入队）
     // ═══════════════════════════════════════════════════════════════════════════
 
     /**
-     * @brief 消费待上传队列（后端每帧调用）
+     * @brief 消费本域待上传队列（所属窗口后端每帧调用）
      */
     auto consumeUploads() -> std::vector<UploadJob>;
 
-    /** @brief 上传失败批次重入队（转发 TextCache；渲染线程失败路径调用） */
+    /** @brief 上传失败批次重入队（转发本域 TextCache；渲染线程失败路径调用） */
     void requeueUploads(std::vector<UploadJob> &jobs) { cache_.requeueUploads(jobs); }
 
-    /** @brief 单例 */
+    /** @brief 单例解析：优先返回当前线程作用域绑定的窗口文本域，无作用域回落默认单例 */
     static TextRenderPipeline &instance();
 
     /**
-     * @brief 设置 DPI 缩放比例，透传给内部 TextCache，
-     *        DPI 变更后需在 Application 侧同步调用
+     * @brief 设置本域 DPI 缩放比例：更新量化 DPI 键并仅递增本域排版 epoch
+     *
+     * 不再跨窗口清页/全量失效：字形缓存按 GlyphKey 内 DPI 键区分条目，
+     * 旧 DPI 条目由域内图集页 LRU 自然淘汰；其他窗口文本域不受影响。
      */
-    void setDpiScale(float dpi) {
-        if (dpiScale_ == dpi) return;    // 同一值不幂等重排
-        dpiScale_ = dpi;
-        bumpTextLayoutEpoch();    // DPI 变 → 使所有排版缓存失效
-        cache_.setDpiScale(dpi);
-    }
+    void setDpiScale(float dpi);
 
     float dpiScale() const { return dpiScale_; }
+    std::uint32_t dpiKey() const { return dpiKey_; }
+
+    /** @brief 本域上下文（Scope 绑定用；epoch/DPI 键随本域独立演进） */
+    TextDomainContext &domainContext() { return domainCtx_; }
 
 private:
-    FontManager fontManager_;
+    /** @brief 默认单例构造标签（构造时绑定线程回落上下文同步） */
+    struct DefaultTag {};
+
+    explicit TextRenderPipeline(DefaultTag);
+
+    FontManager &fontManager_;    // 进程共享字体资源（不按窗口重载）
+    TextDomainContext domainCtx_;
     float dpiScale_ = 1.0f;
+    std::uint32_t dpiKey_ = kDefaultTextDpiKey;
+    bool bindsDefaultFallback_ = false;    // 默认单例需同步无线程作用域回落上下文
 
     TextShaper shaper_{fontManager_};
     TextCache cache_{fontManager_};

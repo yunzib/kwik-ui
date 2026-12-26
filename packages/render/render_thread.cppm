@@ -23,6 +23,7 @@ import kwik.core.types;
 import kwik.platform.window;
 import kwik.render.backend;
 import kwik.render.command_queue;
+import kwik.render.text.pipeline;    // 按窗口文本域指针（初始化/停机显式绑定/解绑）
 import std;
 
 /**
@@ -69,6 +70,10 @@ export struct RenderThreadConfig {
     /** 本窗口是否使用 3D mesh（114 静态声明）：false = 后端不建全屏 depth
      *  附件（省 4.6M @1920×1200），drawMesh 为 no-op。启动定死不可切换 */
     bool enable3D = false;
+    /** 本窗口文本域（KwikRuntime 注入）：渲染线程在 initBackend 成功后显式
+     *  bindTextDomain，停机路径显式 unbindTextDomain；GlyphRenderer 只消费该域
+     *  上传队列，不走 UI 线程的线程局部作用域 */
+    TextRenderPipeline *textPipeline = nullptr;
     RenderThreadCallbacks callbacks;
 };
 
@@ -194,6 +199,10 @@ public:
 
     // render_thread.cppm — 暴露 backend 访问器
     RenderBackend *backend() { return backend_.get(); }
+
+    /** @brief 指定本渲染线程消费的窗口文本域（须在 start 前调用；线程初始化
+     *         后端成功时显式 bindTextDomain，停机 cleanup 时 unbindTextDomain） */
+    void setTextPipeline(TextRenderPipeline *pipeline) { config_.textPipeline = pipeline; }
 
 private:
     /**

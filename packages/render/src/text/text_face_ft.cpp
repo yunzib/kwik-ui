@@ -68,6 +68,7 @@ FreeTypeTextFace::~FreeTypeTextFace() {
 // ============================================================================
 FontMetrics FreeTypeTextFace::getMetrics(float size) {
     FontMetrics m;
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!ftFace_) return m;
     FT_Set_Pixel_Sizes(ftFace_, 0, (FT_UInt)size);
     m.ascender     = ftFace_->size->metrics.ascender / 64.0f;
@@ -82,33 +83,42 @@ FontMetrics FreeTypeTextFace::getMetrics(float size) {
 // 字形加载与度量
 // ============================================================================
 bool FreeTypeTextFace::loadGlyph(std::uint32_t gid, int loadFlags) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!ftFace_) return false;
     return FT_Load_Glyph(ftFace_, gid, loadFlags) == 0;
 }
 
 float FreeTypeTextFace::glyphAdvanceX(std::uint32_t gid) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!ftFace_) return 0;
     FT_Load_Glyph(ftFace_, gid, FT_LOAD_TARGET_LCD);
     return ftFace_->glyph->advance.x / 64.0f;
 }
 
 float FreeTypeTextFace::glyphBearingX(std::uint32_t gid) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    (void)gid;
     return ftFace_ ? (float)ftFace_->glyph->metrics.horiBearingX / 64.0f : 0;
 }
 
 float FreeTypeTextFace::glyphBearingY(std::uint32_t gid) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    (void)gid;
     return ftFace_ ? (float)ftFace_->glyph->metrics.horiBearingY / 64.0f : 0;
 }
 
 std::uint32_t FreeTypeTextFace::glyphOutlineWidth() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return ftFace_ ? (std::uint32_t)(ftFace_->glyph->metrics.width / 64) : 0;
 }
 
 std::uint32_t FreeTypeTextFace::glyphOutlineHeight() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return ftFace_ ? (std::uint32_t)(ftFace_->glyph->metrics.height / 64) : 0;
 }
 
 void* FreeTypeTextFace::outline() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return ftFace_ ? &ftFace_->glyph->outline : nullptr;
 }
 
@@ -117,9 +127,11 @@ hb_font_t* FreeTypeTextFace::harfbuzzFont() {
 }
 
 std::string_view FreeTypeTextFace::familyName() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return (ftFace_ && ftFace_->family_name) ? ftFace_->family_name : "";
 }
 
 bool FreeTypeTextFace::hasGlyph(std::uint32_t codepoint) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return ftFace_ && FT_Get_Char_Index(ftFace_, (FT_ULong)codepoint) != 0;
 }

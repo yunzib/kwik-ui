@@ -23,6 +23,7 @@ import kwik.engine.context;
 import kwik.render.render_thread;
 import kwik.render.backend;
 import kwik.render.graphics;
+import kwik.render.text.pipeline;    // 每窗口文本域（共享 FontManager，独立缓存/上传队列/DPI）
 import kwik.event;
 import kwik.element.view;
 import kwik.element.clipboard_service;    // ClipboardService（树服务槽 3 适配）
@@ -82,6 +83,7 @@ public:
      *         并以根为预设目标补派 JS 视口感知事件——窗口事件非坐标
      *         事件，绕过 dispatcher 的 hitTest 路径） */
     void onWindowResize(int width, int height) {
+        TextRenderPipeline::Scope textScope(textPipeline_);
         handleResize(width, height);
         // JS 视口感知事件的载荷转设计稿坐标（与 layoutSize 同源）：
         // 各件均为物理像素，DPI>1 时比布局空间大 scale 倍，直喂会造成
@@ -105,6 +107,8 @@ public:
     // ═══════════════ 访问器 ═══════════════
     QuickJSContext &jsContext() { return jsCtx_; }
     PlatformWindow &window() { return window_; }
+    /** @brief 本窗口文本域（作用域接线用；字形缓存/上传队列/DPI 状态按窗口隔离） */
+    TextRenderPipeline &textPipeline() { return textPipeline_; }
     View *rootView() { return tree_.get(); }
     EventRouter &eventRouter() { return eventRouter_; }
     TaskQueue *taskQueue() { return taskQueue_; }         // 主线程任务队列（Application 注入）
@@ -191,6 +195,9 @@ public:
 private:
     PlatformWindow &window_;
     Config config_;
+    // 每窗口文本域（声明早于 renderThread_：构造时把地址注入 RenderThreadConfig，
+    // 析构时渲染线程先停/后端随时销毁，本域缓存与共享字体表生命周期独立）
+    TextRenderPipeline textPipeline_;
     RenderThread renderThread_;
     QuickJSContext jsCtx_;
     SourceRegistry sources_;    // 宿主数据源（声明早于 tree_：树/适配器析构时仍存活）

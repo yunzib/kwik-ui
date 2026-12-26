@@ -94,11 +94,19 @@ export {
         /** @brief 获取原始 FT_Face (供 msdfgen 等需要直接访问的场景) */
         FT_Face ftFace() const { return ftFace_; }
 
+        /** @brief 共享 face 调用互斥锁（可重入：外部持锁做 FT 调用时可再入内部方法）
+         *
+         * 同一 FT_Face / hb_font 会被 UI 线程塑形/度量与渲染线程栅格化并发访问，
+         * 所有会改像素尺寸/变换/加载字形/读字形的路径须持本锁（单次只锁一个 face）。
+         */
+        std::recursive_mutex &mutex() const { return mutex_; }
+
     private:
         FT_Face ftFace_ = nullptr;
         hb_font_t *hbFont_ = nullptr;
         std::string path_;
         int faceIndex_ = 0;
+        mutable std::recursive_mutex mutex_;
     };
 
 }    // export

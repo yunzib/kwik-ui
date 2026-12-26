@@ -4,6 +4,7 @@
 #include "kwik/core/types.h"
 #include "kwik/render/command.h"
 #include "kwik/render/video_stream.h"
+#include "kwik/render/text/text_render_pipeline.h"
 #include "kwik/platform/window.h"
 #include "kwik/core/path.h"
 
@@ -143,6 +144,17 @@ public:
      *        默认无操作——无跨帧缓存的后端无需实现。
      */
     virtual void invalidateCaches() {}
+
+    /**
+     * @brief 绑定本后端所属窗口的文本域（语义化解绑/绑定入口）
+     *
+     * 渲染线程在后端初始化成功后显式调用；字形图集上传只消费该域的上传队列，
+     * 不依赖 UI 线程的线程局部作用域。默认无操作（无字形管线的后端无需实现）。
+     */
+    virtual void bindTextDomain(TextRenderPipeline *pipeline) { (void)pipeline; }
+
+    /** @brief 解绑文本域（渲染线程停机/后端销毁前显式调用；只清理自身域绑定） */
+    virtual void unbindTextDomain() {}
 
     /**
      * @brief 创建图像纹理（资源通道）：id 同步返回、可立即用于绘制引用；

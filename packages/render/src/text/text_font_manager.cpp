@@ -61,7 +61,18 @@ FontManager::~FontManager() {
 // ═══════════════════════════════════════════════════════════════════════════
 // 字体注册与查询
 // ═══════════════════════════════════════════════════════════════════════════
+FontId FontManager::activeFont() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return activeFont_;
+}
+
+void FontManager::setActiveFont(FontId fid) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    activeFont_ = fid;
+}
+
 FontId FontManager::loadFont(const std::string &path, int faceIndex) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     // 名字→id 记忆化：loadFont 被每个文本元素每帧调用，未命中缓存时
     // resolveFontPath 的探测性文件开关（直接名 1 次 + 每 fontDir×4 扩展名）
     // 是纯磁盘 IO 开销；命中即免探测。失败不缓存（保留重试，如字体文件
@@ -91,10 +102,12 @@ FontId FontManager::loadFont(const std::string &path, int faceIndex) {
 }
 
 void FontManager::addFontDir(const std::string &dir) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!dir.empty()) fontDirs_.push_back(dir);
 }
 
 FontId FontManager::loadSystemDefaultFont() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     // 主字体 = 平台系统默认（systemDefaultFont() 按平台分支给出路径，见文件头）。
     // 文件缺失时 loadFont→resolveFontPath 返回无效 id：嵌入式 drm/fbdev 等
     // 无系统字体环境由调用方回退仓库自带字体
@@ -102,6 +115,7 @@ FontId FontManager::loadSystemDefaultFont() {
 }
 
 std::string FontManager::resolveFontPath(const std::string &name) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (name.empty()) return {};
     std::ifstream test(name, std::ios::binary);
     if (test.good()) return name;
@@ -122,6 +136,7 @@ std::string FontManager::resolveFontPath(const std::string &name) const {
 }
 
 FontId FontManager::findFont(const std::string &familyName) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (familyName.empty()) return activeFont_;
     for (std::size_t i = 0; i < faces_.size(); i++) {
         if (faces_[i]->familyName() == familyName) return (FontId)(i + 1);
@@ -130,6 +145,7 @@ FontId FontManager::findFont(const std::string &familyName) const {
 }
 
 TextFace *FontManager::getFace(FontId fid) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (fid == kInvalidFontId || fid > faces_.size()) return nullptr;
     return faces_[fid - 1].get();
 }
@@ -138,10 +154,12 @@ TextFace *FontManager::getFace(FontId fid) const {
 // 字体回退
 // ═══════════════════════════════════════════════════════════════════════════
 void FontManager::setFallback(FontId primary, FontId fallback) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     fallbackChain_[primary] = fallback;
 }
 
 FontId FontManager::resolveForCodepoint(FontId primary, std::uint32_t codepoint) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     // 链式回退：主字体无该字形 → 逐级找首个含字形的字体（hop 上限防环）
     FontId cur = primary;
     for (int hop = 0; hop < 8 && cur != kInvalidFontId; ++hop) {
@@ -155,6 +173,7 @@ FontId FontManager::resolveForCodepoint(FontId primary, std::uint32_t codepoint)
 }
 
 void FontManager::registerSystemFallbacks(FontId primary) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (primary == kInvalidFontId) return;
     // 系统回退链：emoji → 系统默认。候选缺失（平台无该字体）静默跳过，
     // 链为空时 shaper 行为同旧（无回退）
@@ -184,6 +203,7 @@ void FontManager::registerSystemFallbacks(FontId primary) {
 // 字体度量
 // ═══════════════════════════════════════════════════════════════════════════
 FontMetrics FontManager::getMetrics(FontId font, float fontSize) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto face = getFace(font);
     return face ? face->getMetrics(fontSize) : FontMetrics{};
 }

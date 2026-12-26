@@ -22,6 +22,7 @@ import kwik.render.command;
 import kwik.render.vulkan.context;
 import kwik.render.vulkan.clip_manager;    // SdfClip（0.2.10 SDF 裁剪）
 import kwik.render.text.types;
+import kwik.render.text.pipeline;
 
 
 export class GlyphRenderer {
@@ -33,6 +34,11 @@ public:
             VkRenderPass renderPass,
             VkBuffer vertexBuffer, VkBuffer indexBuffer);
     void destroy();
+
+    /** @brief 显式绑定所属窗口文本域（渲染线程初始化/销毁时经 VulkanBackend
+     *         转发；上传队列消费/重入队/回执只走绑定域，不依赖当前线程作用域） */
+    void bindTextPipeline(TextRenderPipeline *pipeline) { textPipeline_ = pipeline; }
+    TextRenderPipeline *textPipeline() const { return textPipeline_; }
 
     void uploadPendingGlyphs(const DeviceContext &dc);
     /** @brief 单字形绘制（0.2.10 SDF 裁剪：clip 为空 = 无圆角裁剪；非空时片元
@@ -54,4 +60,5 @@ private:
     VkImageView glyphAtlasView_ = VK_NULL_HANDLE;
     VkSampler glyphAtlasSampler_ = VK_NULL_HANDLE;
     VkImageLayout atlasLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;  // ← NEW: 跟踪图集 layout
+    TextRenderPipeline *textPipeline_ = nullptr;    // 所属窗口文本域（显式绑定）
 };

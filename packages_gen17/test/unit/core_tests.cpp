@@ -33,6 +33,8 @@
 #include "kwik/render/text/text_layout.h"
 #include "kwik/render/text/text_font_manager.h"
 #include "kwik/render/text/text_cache.h"
+#include "kwik/render/text/text_shaper.h"
+#include "kwik/render/text/text_render_pipeline.h"
 #include "kwik/element/view.h"
 #include "kwik/element/button.h"
 #include "kwik/element/text.h"
@@ -974,6 +976,248 @@ static void test_text_cache_unfittable_glyph_no_storm() {
     // 帧 3：稳态确认（无逐帧页淘汰引发的重复上传）
     cache.ensureGlyphs(result);
     CHECK(cache.consumeUploads().empty());
+}
+
+// ── 行为锁: 字形缓存/上传队列按文本域隔离 + DPI 缓存键共存 ──
+// 锁住 24 号核心缺陷：两个窗口缓存共享同一 FontManager 时，上传队列/图集/
+// DPI 状态互不串域；DPI 变化只切本域量化键，不清页、不丢旧 DPI 条目。
+static void test_text_cache_domain_isolation_and_dpi_key() {
+    FontManager fm;
+    FontId fid = fm.loadFont("../../resources/fonts/NotoSansSC-Regular");
+    if (fid == kInvalidFontId) {
+        kwik::println("[tests] skip text-cache domain lock: font not found");
+        return;
+    }
+    TextCache cacheA(fm), cacheB(fm);
+    auto makeResult = [&](float fs) {
+        TextLayoutResult r;
+        ShapedGlyph g{};
+        g.fontId = fid;
+        g.glyphIndex = 0;
+        g.fontSize = fs;
+        r.glyphs.push_back(g);
+        return r;
+    };
+
+    auto rA = makeResult(16.0f);
+    cacheA.ensureGlyphs(rA);
+    CHECK(rA.glyphs[0].width > 0.0f);
+    auto jobsA = cacheA.consumeUploads();
+    CHECK(jobsA.size() == 1);
+    CHECK(cacheA.pendingUploadBytes() == 0);
+
+    // 域 B 不被域 A 的消费/缓存影响：自身首次 ensure 仍产生上传
+    CHECK(cacheB.consumeUploads().empty());
+    auto rB = makeResult(16.0f);
+    cacheB.ensureGlyphs(rB);
+    auto jobsB = cacheB.consumeUploads();
+    CHECK(jobsB.size() == 1);
+    CHECK(cacheA.consumeUploads().empty());
+
+    // 域内命中不重复上传
+    cacheA.ensureGlyphs(rA);
+    CHECK(cacheA.consumeUploads().empty());
+
+    // DPI 键：2.0 产生独立条目/上传；切回 1.0 原条目仍有效（无全页失效）
+    cacheA.setDpiScale(2.0f);
+    CHECK(cacheA.dpiKey() != kDefaultTextDpiKey);
+    auto rA2 = makeResult(16.0f);
+    cacheA.ensureGlyphs(rA2);
+    CHECK(rA2.glyphs[0].width > 0.0f);
+    CHECK(cacheA.consumeUploads().size() == 1);
+    cacheA.ensureGlyphs(rA2);
+    CHECK(cacheA.consumeUploads().empty());
+
+    cacheA.setDpiScale(1.0f);
+    auto rA1 = makeResult(16.0f);
+    cacheA.ensureGlyphs(rA1);
+    CHECK(cacheA.consumeUploads().empty());    // 1.0 条目在缓存中仍可命中
+
+    // 域 A 的 DPI 变化不影响域 B
+    CHECK(cacheB.dpiKey() == kDefaultTextDpiKey);
+}
+
+// ── 行为锁: 上传队列重入队队头优先 + 队列预算设界与消费恢复 ──
+static void test_text_cache_upload_queue_requeue_and_budget() {
+    FontManager fm;
+    FontId fid = fm.loadFont("../../resources/fonts/NotoSansSC-Regular");
+    if (fid == kInvalidFontId) {
+        kwik::println("[tests] skip upload-queue lock: font not found");
+        return;
+    }
+    auto makeResult = [&](float fs, std::uint32_t glyph = 0) {
+        TextLayoutResult r;
+        ShapedGlyph g{};
+        g.fontId = fid;
+        g.glyphIndex = glyph;
+        g.fontSize = fs;
+        r.glyphs.push_back(g);
+        return r;
+    };
+
+    // 重入队插队头：旧批次先于下一帧新任务被消费
+    {
+        TextCache cache(fm);
+        auto r1 = makeResult(16.0f);
+        cache.ensureGlyphs(r1);
+        auto batch1 = cache.consumeUploads();
+        CHECK(batch1.size() == 1);
+        auto r2 = makeResult(18.0f);
+        cache.ensureGlyphs(r2);
+        CHECK(cache.pendingUploadJobs() == 1);
+        cache.requeueUploads(batch1);
+        CHECK(batch1.empty());
+        CHECK(cache.pendingUploadJobs() == 2);
+        auto merged = cache.consumeUploads();
+        CHECK(merged.size() == 2);
+        CHECK(merged.size() == 2 && merged[0].keyFontSize == 16.0f && merged[1].keyFontSize == 18.0f);
+        CHECK(cache.pendingUploadBytes() == 0);
+    }
+
+    // 队列预算：持续入队大量大字形（触发页 LRU 淘汰/清理）仍保持队列有界；
+    // 消费后预算归零，新字形可继续打包上传
+    {
+        TextCache cache(fm);
+        for (int i = 0; i < 40; ++i) {
+            const float fs = 500.0f + static_cast<float>(i);
+            auto r = makeResult(fs);
+            cache.ensureGlyphs(r);
+            CHECK(cache.pendingUploadBytes() <= TextCache::kMaxPendingUploadBytes);
+            CHECK(cache.pendingUploadJobs() <= TextCache::kMaxPendingUploadJobs);
+        }
+        CHECK(cache.pendingUploadBytes() > 0);
+        auto jobs = cache.consumeUploads();
+        CHECK(!jobs.empty());
+        std::uint64_t consumedBytes = 0;
+        for (const auto &j : jobs) consumedBytes += j.pixels.size();
+        CHECK(consumedBytes <= TextCache::kMaxPendingUploadBytes);
+        CHECK(cache.pendingUploadBytes() == 0);
+        auto again = makeResult(600.0f);
+        cache.ensureGlyphs(again);
+        CHECK(!cache.consumeUploads().empty());
+    }
+
+    // 重入队严格受队列预算约束：超限尾部丢弃，队列内字节/任务不越界
+    {
+        TextCache cache(fm);
+        std::vector<UploadJob> big;
+        for (int i = 0; i < 6; ++i) {
+            UploadJob j;
+            j.pixels.assign(1024 * 1024, 0);    // 各 1MiB，6 个超 5MiB 预算
+            big.push_back(std::move(j));
+        }
+        cache.requeueUploads(big);
+        CHECK(big.empty());
+        CHECK(cache.pendingUploadJobs() == 5);
+        CHECK(cache.pendingUploadBytes() == TextCache::kMaxPendingUploadBytes);
+        auto taken = cache.consumeUploads();
+        CHECK(taken.size() == 5);
+        CHECK(cache.pendingUploadBytes() == 0);
+        CHECK(cache.pendingUploadJobs() == 0);
+    }
+}
+
+// ── 行为锁: unfittable 条目设界（LRU 淘汰，避免超限条目无限驻留）──
+static void test_text_cache_unfittable_entries_bounded() {
+    FontManager fm;
+    FontId fid = fm.loadFont("../../resources/fonts/NotoSansSC-Regular");
+    if (fid == kInvalidFontId) {
+        kwik::println("[tests] skip unfittable-bound lock: font not found");
+        return;
+    }
+    TextCache cache(fm);
+    const std::size_t total = TextCache::kMaxUnfittableEntries + 6;
+    for (std::size_t i = 0; i < total; ++i) {
+        TextLayoutResult r;
+        ShapedGlyph g{};
+        g.fontId = fid;
+        g.glyphIndex = 0;
+        g.fontSize = 1200.0f + static_cast<float>(i);    // 超大字号 → 恒不可打包
+        r.glyphs.push_back(g);
+        cache.ensureGlyphs(r);
+        CHECK(r.glyphs[0].width == 0.0f && r.glyphs[0].height == 0.0f);
+    }
+    CHECK(cache.unfittableCount() <= TextCache::kMaxUnfittableEntries);
+    CHECK(cache.unfittableCount() == TextCache::kMaxUnfittableEntries);
+    CHECK(cache.consumeUploads().empty());
+}
+
+// ── 行为锁: 文本域作用域解析 + 域内 epoch/DPI 互不串扰 ──
+static void test_text_pipeline_domain_contexts() {
+    TextRenderPipeline pA, pB;
+    FontId fid = pA.loadFont("../../resources/fonts/NotoSansSC-Regular");
+    if (fid == kInvalidFontId) {
+        kwik::println("[tests] skip pipeline-domain lock: font not found");
+        return;
+    }
+    // 共享 FontManager：不同窗口域加载同一字体返回同一 FontId（不重复加载）
+    CHECK(pB.loadFont("../../resources/fonts/NotoSansSC-Regular") == fid);
+
+    TextLayoutConfig cfg;
+    std::shared_ptr<TextLayoutResult> rA, rB;
+    {
+        TextRenderPipeline::Scope sa(pA);
+        CHECK(&TextRenderPipeline::instance() == &pA);
+        pA.setDpiScale(1.0f);
+        rA = pA.layoutText("Hi", fid, 16.0f, cfg);
+        CHECK(rA && rA->matchesKey("Hi", fid, 16.0f, cfg));
+        CHECK(rA->dpiKey == pA.dpiKey());
+    }
+    {
+        TextRenderPipeline::Scope sb(pB);
+        CHECK(&TextRenderPipeline::instance() == &pB);
+        pB.setDpiScale(1.25f);
+        rB = pB.layoutText("Hi", fid, 16.0f, cfg);
+        CHECK(rB && rB->matchesKey("Hi", fid, 16.0f, cfg));
+        // A 域结果跨到 B 域上下文不匹配（epoch/DPI 快照按域隔离）
+        CHECK(!rA->matchesKey("Hi", fid, 16.0f, cfg));
+
+        // B 域 DPI 变更只失效 B 自己的排版缓存
+        pB.setDpiScale(2.0f);
+        CHECK(!rB->matchesKey("Hi", fid, 16.0f, cfg));
+        CHECK(pB.dpiScale() == 2.0f);
+    }
+    {
+        TextRenderPipeline::Scope sa(pA);
+        CHECK(rA->matchesKey("Hi", fid, 16.0f, cfg));    // A 不受 B DPI 变更影响
+        CHECK(pA.dpiScale() == 1.0f);
+    }
+}
+
+// ── 行为锁: 共享 FontManager/Face 跨线程塑形+栅格化并发安全（无死锁/竞态）──
+static void test_shared_font_manager_concurrent_shape_raster() {
+    FontManager fm;
+    FontId fid = fm.loadFont("../../resources/fonts/NotoSansSC-Regular");
+    if (fid == kInvalidFontId) {
+        kwik::println("[tests] skip shared-face concurrency lock: font not found");
+        return;
+    }
+    TextShaper shaper(fm);
+    TextCache cache(fm);
+    std::atomic<int> shapedOk{0};
+    std::thread worker([&]() {
+        for (int i = 0; i < 60; ++i) {
+            const float scale = 1.0f + 0.5f * static_cast<float>(i % 2);
+            auto glyphs = shaper.shapeText(fid, "Hello 你好", 16.0f, scale);
+            if (!glyphs.empty()) shapedOk.fetch_add(1, std::memory_order_relaxed);
+            auto m = fm.getMetrics(fid, 14.0f + static_cast<float>(i % 3));
+            (void)m;
+        }
+    });
+    // 与塑形线程共用同一 FT_Face：主线程栅格化/packing 走 face 互斥锁
+    for (int i = 0; i < 40; ++i) {
+        TextLayoutResult r;
+        ShapedGlyph g{};
+        g.fontId = fid;
+        g.glyphIndex = 0;
+        g.fontSize = 16.0f + static_cast<float>(i % 5);
+        r.glyphs.push_back(g);
+        cache.ensureGlyphs(r);
+        auto jobs = cache.consumeUploads();
+        (void)jobs;
+    }
+    worker.join();
+    CHECK(shapedOk.load() > 0);
 }
 
 // ── 行为锁: 动画帧路由与 shadow 总线写入 ──
@@ -9423,6 +9667,11 @@ int main() {
     test_texture_manager_domain_isolation();
     test_texture_manager_budget_eviction();
     test_text_cache_unfittable_glyph_no_storm();
+    test_text_cache_domain_isolation_and_dpi_key();
+    test_text_cache_upload_queue_requeue_and_budget();
+    test_text_cache_unfittable_entries_bounded();
+    test_text_pipeline_domain_contexts();
+    test_shared_font_manager_concurrent_shape_raster();
     test_animation_frame_and_shadow_write();
     test_b2_width_pct_and_aliases();
     test_b2b_numeric_entries();

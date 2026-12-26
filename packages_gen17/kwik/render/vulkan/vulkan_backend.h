@@ -77,6 +77,11 @@ public:
      *        当前无跨帧缓存，保留接点）。原 resetFrameCache 经 dynamic_cast 调用已收口为虚方法。 */
     void invalidateCaches() override {}
 
+    /** @brief 绑定本窗口文本域 → GlyphRenderer 显式持有（仅本域队列消费/重入队） */
+    void bindTextDomain(TextRenderPipeline *pipeline) override;
+    /** @brief 解绑本窗口文本域（渲染线程停机/后端销毁前调用） */
+    void unbindTextDomain() override;
+
 private:
     /** @brief 帧首预处理（经 VulkanContext::setPrePassHook 注册）：资源通道 drain
      *         + 流纹理上传录制——主 render pass 开始之前的 transfer 窗口 */

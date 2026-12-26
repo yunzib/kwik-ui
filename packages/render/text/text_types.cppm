@@ -9,17 +9,52 @@ export module kwik.render.text.types;
 import kwik.core.types;
 import std;
 export {
-    // 排版版本号：DPI 等影响坐标准确性的输入变化时递增，
-    // 所有 TextLayoutResult 缓存据其失效（matchesKey 内部比对）
-    inline std::uint64_t &textLayoutEpochRef() {    // 内部存储（单例，跨 TU 唯一）
-        static std::uint64_t epoch = 0;
-        return epoch;
+    // ═══════════════════════════════════════════════════════════════════════════
+    // 文本域上下文（DPI 缓存键 + 域内排版 epoch）
+    //
+    // 多窗口下每个窗口一个 TextRenderPipeline 文本域：排版 epoch 与 DPI 键
+    // 按域独立维护，经线程局部“当前域上下文”解析（KwikRuntime / Application
+    // 入口设 RAII 作用域）。无作用域时回落到默认上下文（单测 / 默认单例）。
+    // ═══════════════════════════════════════════════════════════════════════════
+    inline constexpr float kTextDpiKeyScale = 256.0f;    // DPI 量化精度 1/256
+    inline constexpr std::uint32_t kDefaultTextDpiKey = 256;    // 1.0 * 256
+
+    /** @brief DPI 缩放比例 → 量化缓存键（非法值归一为 1.0） */
+    inline std::uint32_t quantizeTextDpiKey(float dpi) {
+        if (!(dpi > 0.0f) || !std::isfinite(dpi)) dpi = 1.0f;
+        dpi = std::clamp(dpi, 0.01f, 64.0f);
+        return static_cast<std::uint32_t>(std::lround(dpi * kTextDpiKeyScale));
     }
+
+    /** @brief 文本域上下文：每个文本域一份（默认上下文线程局部） */
+    struct TextDomainContext {
+        std::uint64_t layoutEpoch = 0;                 ///< 域内排版版本（DPI 变递增）
+        std::uint32_t dpiKey = kDefaultTextDpiKey;     ///< 域内当前量化 DPI 键
+    };
+
+    /** @brief 无线程作用域时的回落上下文（默认单例 / 独立单测使用） */
+    inline TextDomainContext &fallbackTextDomainContext() {
+        thread_local TextDomainContext ctx;
+        return ctx;
+    }
+
+    /** @brief 线程局部当前文本域上下文指针（nullptr = 使用回落上下文） */
+    inline TextDomainContext *&currentTextDomainContextPtr() {
+        thread_local TextDomainContext *ctx = nullptr;
+        return ctx;
+    }
+
+    inline TextDomainContext &currentTextDomainContext() {
+        if (auto *p = currentTextDomainContextPtr()) return *p;
+        return fallbackTextDomainContext();
+    }
+
     inline std::uint64_t currentTextLayoutEpoch() {
-        return textLayoutEpochRef();
+        return currentTextDomainContext().layoutEpoch;
     }
-    inline void bumpTextLayoutEpoch() {
-        ++textLayoutEpochRef();
+
+    inline std::uint32_t currentTextDpiKey() {
+        return currentTextDomainContext().dpiKey;
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -130,13 +165,14 @@ export {
         int maxLines = 0;
         int fontWeight = 3;
         int fontStyle = 0;
-        std::uint64_t layoutEpoch = 0;    // 排版时版本快照（pipeline.layoutText 回填）
-
+        std::uint64_t layoutEpoch = 0;    // 排版时版本快照（pipeline.layoutText 回填，域内）
+        std::uint32_t dpiKey = kDefaultTextDpiKey;    // 排版时量化 DPI 键（域内，参与 matchesKey）
         bool matchesKey(const std::string &text, FontId fid, float fs, const TextLayoutConfig &cfg) const {
-            return layoutEpoch == currentTextLayoutEpoch() && textHash == std::hash<std::string>{}(text)
-                   && fontId == fid && fontSize == fs && maxWidth == cfg.maxWidth && wrap == cfg.wrap
-                   && align == cfg.align && lineSpacing == cfg.lineSpacing && lineHeight == cfg.lineHeight
-                   && maxLines == cfg.maxLines && fontWeight == cfg.fontWeight && fontStyle == cfg.fontStyle;
+            return layoutEpoch == currentTextLayoutEpoch() && dpiKey == currentTextDpiKey()
+                   && textHash == std::hash<std::string>{}(text) && fontId == fid && fontSize == fs
+                   && maxWidth == cfg.maxWidth && wrap == cfg.wrap && align == cfg.align
+                   && lineSpacing == cfg.lineSpacing && lineHeight == cfg.lineHeight && maxLines == cfg.maxLines
+                   && fontWeight == cfg.fontWeight && fontStyle == cfg.fontStyle;
         }
     };
 
@@ -156,10 +192,16 @@ export {
      * @brief 图集上传任务（每帧被后端消费）
      */
     struct UploadJob {
-        std::vector<std::uint8_t> pixels;    ///< RGBA 像素数据
+        std::vector<std::uint8_t> pixels;    ///< 字形像素数据（R8 灰度，与图集一致）
         std::uint32_t pageIndex = 0;         ///< 目标页索引
         std::uint32_t dstX = 0, dstY = 0;    ///< 在图集中的位置
         std::uint32_t w = 0, h = 0;          ///< 尺寸
+        // 对应字形缓存键（重入队超预算被丢弃时回投失效队列，UI 端下帧重打包）
+        FontId fontId = kInvalidFontId;
+        std::uint32_t glyphIndex = 0;
+        float keyFontSize = 0.0f;
+        std::uint32_t dpiKey = kDefaultTextDpiKey;
+        bool italic = false;
     };
 
     /**

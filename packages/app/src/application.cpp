@@ -17,6 +17,7 @@ import kwik.core.log;
 import kwik.core.scheduler;
 import kwik.core.timer;
 import kwik.app.crash_reporter;
+import kwik.render.text.pipeline;    // TextRenderPipeline::Scope（事件回调按窗口文本域）
 
 import std;
 
@@ -91,6 +92,7 @@ int Application::run() {
         // 其余平台等价点关闭按钮，走各自 CloseWindow 生命周期）
         rtPtr->eventRouter().setBackUnconsumedHandler([rtPtr]() { rtPtr->window().CloseWindow(); });
         rt->window().SetRawEventCallback([this, rtPtr](const RawEvent &rawEvent) {
+            TextRenderPipeline::Scope textScope(rtPtr->textPipeline());
             if (rawEvent.device == RawEvent::Device::Window) {
                 if (rawEvent.action == RawEvent::Action::WindowClose) {
                     // 置标志（重活由 ~KwikRuntime 按契约顺序执行，不在
@@ -218,9 +220,14 @@ int Application::run() {
             for (auto &rt : runtimes_) { rt->window().PollEvents(); }
         }
 #endif
-        for (auto &rt : runtimes_) { rt->eventRouter().poll(); }
+        for (auto &rt : runtimes_) {
+            // 事件派发可能触发元素/JS 回调 → 绑定当前窗口文本域
+            TextRenderPipeline::Scope textScope(rt->textPipeline());
+            rt->eventRouter().poll();
+        }
 
-        // 消费跨线程任务（协程恢复、respond 回调；进程级）
+        // 消费跨线程任务（协程恢复、respond 回调；进程级）。KwikRuntime 投递的
+        // 任务体内部各自绑定所属窗口文本域作用域，这里无需也不能指定单窗口域
         mainThreadTaskQueue_.flush();
 
         // 逐树一帧（Channel flush → 微任务 → 定时器 → 动画 → 布局 → 渲染）
