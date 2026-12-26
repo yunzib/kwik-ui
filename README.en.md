@@ -23,145 +23,93 @@
 - IDE: VSCode
     - Plugins: clangd, CMake, CMake Tools
 - OS: Windows 11
-- Compiler: GCC 16.2.0 (niXman x86_64-16.2.0-release-posix-seh-ucrt-rt_v14-rev1)
+- Compiler (multiple toolchains supported):
+    - GCC 16.2.0: cxx26 mainline (Windows niXman x86_64-16.2.0-release-posix-seh-ucrt-rt_v14-rev1 / Linux GCC 16.2); also supports the cxx17 compatibility line
+    - Clang 23 (llvm-mingw, libc++): cxx17 compatibility line
+    - Cross toolchains: Android NDK r27c (Clang), HarmonyOS NDK (Clang), Linux ARM aarch64 Buildroot toolchain
 - Build system: CMake 4.3.2
 - Build tool: Ninja 1.13.2
 
 # 3. Showcase
 ## 3.1 Code Example
-```
-import { View, Text, Button, Input, TextArea, Checkbox, Flex, State, Root, ref, getProp, setProp } from 'kwikui';
 
-const profile = new State({
-    name: "张三",
-    bio: "",
-    agree: false
+Core skeleton of the default showcase [`test/ui/showcase.js`](test/ui/showcase.js) — theme tokens, reactive State, Flex layout, card selection, and two-way `ref` binding. Run `./example.exe showcase` for the full implementation:
+
+```js
+import { Root, Flex, Text, Button, Switch, State, ThemeProvider, theme, ref } from 'kwikui';
+
+// Light / dark themes: component colors use @tokens and re-resolve in place through ThemeProvider
+const light = theme({
+    colors: { primary: '#1F2937', onPrimary: '#FFFFFF', surface: '#FFFFFF', onSurface: '#1F2937',
+              surfaceVariant: '#F8F5F0', onSurfaceVariant: '#7A746C', outline: '#EAE4DC' },
+    shape: { borderRadius: 12 },
+});
+const dark = theme({
+    mode: 'dark',
+    colors: { primary: '#F3F4F6', onPrimary: '#17181C', surface: '#1D1D25', onSurface: '#F3F4F6',
+              surfaceVariant: '#141419', onSurfaceVariant: '#9B9BA7', outline: '#2D2D38' },
+    shape: { borderRadius: 12 },
 });
 
-export default () => Root(
-    View({
-        background: "#f5f5f5",
-        padding: 24
-    }, [
-        Text({ text: "用户信息", fontSize: 24, color: "#333", margin: [0, 0, 24, 0] }),
-        Text({ text: `姓名: ${profile.name}`, fontSize: 16, color: "#666" }),
-        Input({
-            id: "inputName",
-            value: ref(profile, "name"),
-            placeholder: "请输入姓名",
-            width: 320, height: 40,
-            margin: [0, 0, 20, 0]
-        }),
+const ui = new State({ dark: false, selected: 0, autoScan: true });
+const devices = [
+    { name: 'Assembly Arm', cat: 'Controller', tint: '#F3D9D5' },
+    { name: 'Greenhouse Hub', cat: 'Sensors', tint: '#F6E7C7' },
+    { name: 'Cleanroom HVAC', cat: 'Controller', tint: '#D8EAE4' },
+];
 
-        Text({ text: `简介: ${profile.bio || "(空)"}`, fontSize: 16, color: "#666" }),
-        TextArea({
-            id: "inputBio",
-            value: ref(profile, "bio"),
-            placeholder: "请输入个人简介",
-            rows: 3, width: 320,
-            margin: [0, 0, 20, 0]
-        }),
-
-        Checkbox({ id: "chkAgree", text: "同意用户协议", checked: ref(profile, "agree") }),
-        Text({
-            text: `协议: ${profile.agree ? "✓ 已同意" : "✗ 未同意"}`,
-            fontSize: 14, color: "#999",
-            margin: [0, 0, 24, 0]
-        }),
-
-        Flex({ direction: "row", gap: 12, margin: [0, 0, 12, 0] }, [
-            Button({
-                text: "打印姓名", width: 100, height: 36,
-                onClick: () => console.log("profile.name:", profile.name)
-            }),
-            Button({
-                text: "打印简介", width: 100, height: 36,
-                onClick: () => console.log("profile.bio:", profile.bio)
-            }),
-            Button({
-                text: "打印协议", width: 100, height: 36,
-                onClick: () => console.log("profile.agree:", profile.agree)
-            }),
-            Button({
-                text: "清空", width: 100, height: 36, background: "#ff9800",
-                onClick: () => { profile.name = ""; profile.bio = ""; profile.agree = false; }
-            }),
-            Button({
-                text: "快速填写", width: 120, height: 36, background: "#34a853",
-                onClick: () => { profile.name = "李四"; profile.bio = "C++ 全栈开发\n5 年经验"; profile.agree = true; }
-            }),
+export default () => Root(ThemeProvider({ theme: ui.dark ? dark : light },
+    Flex({ direction: 'row', width: 1280, height: 800, padding: 16, gap: 16, background: '@surfaceVariant' }, [
+        Flex({ direction: 'column', flexGrow: 1, padding: 10, gap: 16 }, [
+            Text({ text: 'A clearer view of every device.', fontSize: 42, fontWeight: 'bold', color: '@onSurface' }),
+            Flex({ direction: 'row', flexWrap: 'wrap', gap: 14 }, [
+                ...devices.map((d, i) => Flex({
+                    direction: 'column', justifyContent: 'space-between',
+                    width: 360, height: 190, padding: 20, borderRadius: 24,
+                    background: d.tint, cursor: 'pointer',
+                    borderWidth: i === ui.selected ? 2 : 0, borderColor: '@onSurface',
+                    onClick: () => { ui.selected = i; },
+                }, [
+                    Text({ text: d.cat, fontSize: 13, color: '@onSurface' }),
+                    Text({ text: d.name, fontSize: 23, fontWeight: 'semibold', color: '@onSurface' }),
+                ])),
+            ]),
         ]),
-
-        Flex({ direction: "row", gap: 12 }, [
-            Button({
-                text: "get 姓名", width: 100, height: 36, background: "#4285f4",
-                onClick: () => console.log("getProp name:", getProp("inputName", "value"))
-            }),
-            Button({
-                text: "get 简介", width: 100, height: 36, background: "#4285f4",
-                onClick: () => console.log("getProp bio:", getProp("inputBio", "value"))
-            }),
-            Button({
-                text: "get 协议", width: 100, height: 36, background: "#4285f4",
-                onClick: () => console.log("getProp agree:", getProp("chkAgree", "checked"))
-            }),
-            Button({
-                text: "set 姓名→王五", width: 140, height: 36, background: "#9c27b0",
-                onClick: () => setProp("inputName", "value", "王五")
-            }),
-            Button({
-                text: "set 简介→测试", width: 140, height: 36, background: "#9c27b0",
-                onClick: () => setProp("inputBio", "value", "测试内容\n第二行")
-            }),
+        Flex({ direction: 'column', width: 340, padding: 20, gap: 12, borderRadius: 24,
+               background: '@surface', borderWidth: 1, borderColor: '@outline' }, [
+            Button({ text: ui.dark ? 'Light mode' : 'Dark mode', height: 32, borderRadius: 16,
+                     background: '@surface', color: '@onSurface', borderWidth: 1, borderColor: '@outline',
+                     onClick: () => { ui.dark = !ui.dark; } }),
+            Text({ text: devices[ui.selected].name, fontSize: 24, fontWeight: 'bold', color: '@onSurface' }),
+            Switch({ checked: ref(ui, 'autoScan'), thumbColor: '@onPrimary' }),
         ]),
-    ])
-);
+    ])));
 ```
+
+The complete demo (filter pills, self-drawn icons, 7-day bar chart, auto-scan switch) is in [`test/ui/showcase.js`](test/ui/showcase.js).
 
 ## 3.2 Screenshots
 
+**KwiK Studio — `./example.exe showcase`**: live light/dark theme switching, reactive State filtering and selection, pastel card layout, and declarative self-drawn icons (source: [`test/ui/showcase.js`](test/ui/showcase.js)).
+
 <table>
   <tr>
-    <td><img src="docs/image/button1.png" alt="Button demo" width="100%"></td>
-    <td><img src="docs/image/input1.png" alt="Input demo" width="100%"></td>
+    <td><img src="docs/image/showcase-light.png" alt="KwiK Studio light theme" width="100%"></td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <td><img src="docs/image/nav.png" alt="Navigation demo" width="100%"></td>
-    <td><img src="docs/image/music.png" alt="Music app demo" width="100%"></td>
+    <td width="50%"><img src="docs/image/showcase-dark.png" alt="KwiK Studio dark theme" width="100%"></td>
+    <td width="50%"><img src="docs/image/car.png" alt="Car HMI demo" width="100%"></td>
   </tr>
-</table>
-
-<table>
   <tr>
-    <td><img src="docs/image/climate.png" alt="Climate demo" width="100%"></td>
-    <td><img src="docs/image/car.png" alt="Car HMI demo" width="100%"></td>
+    <td width="50%"><img src="docs/image/dataplane.png" alt="Four-channel data plane (Chart / Table / LazyList / Channel)" width="100%"></td>
+    <td width="50%"><img src="docs/image/docsite.png" alt="Interactive documentation site" width="100%"></td>
   </tr>
 </table>
 
-<table>
-  <tr>
-    <td><img src="docs/image/phone.png" alt="Phone demo" width="100%"></td>
-    <td><img src="docs/image/setting.png" alt="Settings demo" width="100%"></td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td><img src="docs/image/glass.png" alt="Liquid glass demo" width="100%"></td>
-    <td><img src="docs/image/chart.png" alt="Chart components" width="100%"></td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td><img src="docs/image/scop.png" alt="Oscilloscope / spectrum analyzer benchmark" width="100%"></td>
-  </tr>
-</table>
-
-- New serial assistant demo: [https://gitcode.com/metarealm/kwik-serial](https://gitcode.com/metarealm/kwik-serial)
+- Serial assistant demo: [https://gitcode.com/metarealm/kwik-serial](https://gitcode.com/metarealm/kwik-serial)
 <table>
   <tr>
     <td><img src="docs/image/serial.png" alt="Serial assistant demo" width="100%"></td>
@@ -182,14 +130,9 @@ export default () => Root(
   </tr>
 </table>
 
-- More examples: [examples/](examples/)
+- More demos: `test/ui/` and [docs/0. 快速上手.md](docs/0.%20快速上手.md) (Chinese)
 - Component reference: [docs/1.kwik-ui 组件.md](docs/1.kwik-ui%20组件.md) (Chinese)
-- Doc site examples: [test/docsite](test/docsite), as shown below:
-<table>
-  <tr>
-    <td><img src="docs/image/docsite.png" alt="Doc site demo" width="50%"></td>
-  </tr>
-</table>
+- Documentation site source: `test/docsite/`
 
 ## 3.3 Channel Communication Example
 

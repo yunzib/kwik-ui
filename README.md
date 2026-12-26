@@ -21,150 +21,98 @@
 
 # 2. 开发环境
 - IDE: VSCODE
-    - 插件： clangd, CMake, CMake Tools
+    - 插件： clangd, CMake Tools, CodeAtlas C++
 - 操作系统： Windows11
-- 编译器： GCC 16.2.0（niXman x86_64-16.2.0-release-posix-seh-ucrt-rt_v14-rev1）
+- 编译器（多工具链支持）：
+    - GCC 16.2.0：cxx26 主线（Windows niXman x86_64-16.2.0-release-posix-seh-ucrt-rt_v14-rev1 / Linux GCC 16.2），也支持 cxx17 兼容线
+    - Clang 23（llvm-mingw，libc++）：cxx17 兼容线
+    - 交叉工具链：Android NDK r27c（Clang）、HarmonyOS NDK（Clang）、Linux ARM aarch64 Buildroot 工具链
 - 构建系统： cmake 4.3.2
 - 构建工具： ninja 1.13.2
 
 # 3. 项目效果展示
 ## 3.1 代码示例
-```
-import { View, Text, Button, Input, TextArea, Checkbox, Flex, State, Root, ref, getProp, setProp } from 'kwikui';
 
-const profile = new State({
-    name: "张三",
-    bio: "",
-    agree: false
+默认示例 [`test/ui/showcase.js`](test/ui/showcase.js) 的核心骨架——主题 token、State 响应式、Flex 布局、卡片选中与 `ref` 双向绑定。完整实现运行 `./example.exe showcase` 查看：
+
+```js
+import { Root, Flex, Text, Button, Switch, State, ThemeProvider, theme, ref } from 'kwikui';
+
+// 亮 / 暗两套主题：组件颜色写 @token，ThemeProvider 切换时原位重解析
+const light = theme({
+    colors: { primary: '#1F2937', onPrimary: '#FFFFFF', surface: '#FFFFFF', onSurface: '#1F2937',
+              surfaceVariant: '#F8F5F0', onSurfaceVariant: '#7A746C', outline: '#EAE4DC' },
+    shape: { borderRadius: 12 },
+});
+const dark = theme({
+    mode: 'dark',
+    colors: { primary: '#F3F4F6', onPrimary: '#17181C', surface: '#1D1D25', onSurface: '#F3F4F6',
+              surfaceVariant: '#141419', onSurfaceVariant: '#9B9BA7', outline: '#2D2D38' },
+    shape: { borderRadius: 12 },
 });
 
-export default () => Root(
-    View({
-        background: "#f5f5f5",
-        padding: 24
-    }, [
-        Text({ text: "用户信息", fontSize: 24, color: "#333", margin: [0, 0, 24, 0] }),
-        Text({ text: `姓名: ${profile.name}`, fontSize: 16, color: "#666" }),
-        Input({
-            id: "inputName",
-            value: ref(profile, "name"),
-            placeholder: "请输入姓名",
-            width: 320, height: 40,
-            margin: [0, 0, 20, 0]
-        }),
+const ui = new State({ dark: false, selected: 0, autoScan: true });
+const devices = [
+    { name: '装配机械臂', cat: '控制器', tint: '#F3D9D5' },
+    { name: '温室环境站', cat: '传感器', tint: '#F6E7C7' },
+    { name: '洁净室空调', cat: '控制器', tint: '#D8EAE4' },
+];
 
-        Text({ text: `简介: ${profile.bio || "(空)"}`, fontSize: 16, color: "#666" }),
-        TextArea({
-            id: "inputBio",
-            value: ref(profile, "bio"),
-            placeholder: "请输入个人简介",
-            rows: 3, width: 320,
-            margin: [0, 0, 20, 0]
-        }),
-
-        Checkbox({ id: "chkAgree", text: "同意用户协议", checked: ref(profile, "agree") }),
-        Text({
-            text: `协议: ${profile.agree ? "✓ 已同意" : "✗ 未同意"}`,
-            fontSize: 14, color: "#999",
-            margin: [0, 0, 24, 0]
-        }),
-
-        Flex({ direction: "row", gap: 12, margin: [0, 0, 12, 0] }, [
-            Button({
-                text: "打印姓名", width: 100, height: 36,
-                onClick: () => console.log("profile.name:", profile.name)
-            }),
-            Button({
-                text: "打印简介", width: 100, height: 36,
-                onClick: () => console.log("profile.bio:", profile.bio)
-            }),
-            Button({
-                text: "打印协议", width: 100, height: 36,
-                onClick: () => console.log("profile.agree:", profile.agree)
-            }),
-            Button({
-                text: "清空", width: 100, height: 36, background: "#ff9800",
-                onClick: () => { profile.name = ""; profile.bio = ""; profile.agree = false; }
-            }),
-            Button({
-                text: "快速填写", width: 120, height: 36, background: "#34a853",
-                onClick: () => { profile.name = "李四"; profile.bio = "C++ 全栈开发\n5 年经验"; profile.agree = true; }
-            }),
+export default () => Root(ThemeProvider({ theme: ui.dark ? dark : light },
+    Flex({ direction: 'row', width: 1280, height: 800, padding: 16, gap: 16, background: '@surfaceVariant' }, [
+        Flex({ direction: 'column', flexGrow: 1, padding: 10, gap: 16 }, [
+            Text({ text: '让设备运行，一目了然。', fontSize: 46, fontWeight: 'bold', color: '@onSurface' }),
+            Flex({ direction: 'row', flexWrap: 'wrap', gap: 14 }, [
+                ...devices.map((d, i) => Flex({
+                    direction: 'column', justifyContent: 'space-between',
+                    width: 360, height: 190, padding: 20, borderRadius: 24,
+                    background: d.tint, cursor: 'pointer',
+                    borderWidth: i === ui.selected ? 2 : 0, borderColor: '@onSurface',
+                    onClick: () => { ui.selected = i; },
+                }, [
+                    Text({ text: d.cat, fontSize: 13, color: '@onSurface' }),
+                    Text({ text: d.name, fontSize: 23, fontWeight: 'semibold', color: '@onSurface' }),
+                ])),
+            ]),
         ]),
-
-        Flex({ direction: "row", gap: 12 }, [
-            Button({
-                text: "get 姓名", width: 100, height: 36, background: "#4285f4",
-                onClick: () => console.log("getProp name:", getProp("inputName", "value"))
-            }),
-            Button({
-                text: "get 简介", width: 100, height: 36, background: "#4285f4",
-                onClick: () => console.log("getProp bio:", getProp("inputBio", "value"))
-            }),
-            Button({
-                text: "get 协议", width: 100, height: 36, background: "#4285f4",
-                onClick: () => console.log("getProp agree:", getProp("chkAgree", "checked"))
-            }),
-            Button({
-                text: "set 姓名→王五", width: 140, height: 36, background: "#9c27b0",
-                onClick: () => setProp("inputName", "value", "王五")
-            }),
-            Button({
-                text: "set 简介→测试", width: 140, height: 36, background: "#9c27b0",
-                onClick: () => setProp("inputBio", "value", "测试内容\n第二行")
-            }),
+        Flex({ direction: 'column', width: 340, padding: 20, gap: 12, borderRadius: 24,
+               background: '@surface', borderWidth: 1, borderColor: '@outline' }, [
+            Button({ text: ui.dark ? '浅色模式' : '深色模式', height: 32, borderRadius: 16,
+                     background: '@surface', color: '@onSurface', borderWidth: 1, borderColor: '@outline',
+                     onClick: () => { ui.dark = !ui.dark; } }),
+            Text({ text: devices[ui.selected].name, fontSize: 24, fontWeight: 'bold', color: '@onSurface' }),
+            Switch({ checked: ref(ui, 'autoScan'), thumbColor: '@onPrimary' }),
         ]),
-    ])
-);
+    ])));
 ```
+
+完整示例（含筛选胶囊、自绘图标、7 日柱状图与自动巡检）见 [`test/ui/showcase.js`](test/ui/showcase.js)。
+
 ## 3.2 效果示例
 
+**KwiK Studio — `./example.exe showcase`**：亮 / 暗主题实时切换、State 筛选与选中、粉彩卡片布局与声明式自绘图标（源码 [`test/ui/showcase.js`](test/ui/showcase.js)）。
+
 <table>
   <tr>
-    <td><img src="docs/image/button1.png" alt="图片描述1" width="100%"></td>
-    <td><img src="docs/image/input1.png" alt="图片描述2" width="100%"></td>
+    <td><img src="docs/image/showcase-light.png" alt="KwiK Studio 亮色主题" width="100%"></td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <td><img src="docs/image/nav.png" alt="图片描述1" width="100%"></td>
-    <td><img src="docs/image/music.png" alt="图片描述2" width="100%"></td>
+    <td width="50%"><img src="docs/image/showcase-dark.png" alt="KwiK Studio 深色主题" width="100%"></td>
+    <td width="50%"><img src="docs/image/car.png" alt="车载 HMI 示例" width="100%"></td>
   </tr>
-</table>
-
-<table>
   <tr>
-    <td><img src="docs/image/climate.png" alt="图片描述1" width="100%"></td>
-    <td><img src="docs/image/car.png" alt="图片描述2" width="100%"></td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td><img src="docs/image/phone.png" alt="图片描述1" width="100%"></td>
-    <td><img src="docs/image/setting.png" alt="图片描述2" width="100%"></td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td><img src="docs/image/glass.png" alt="图片描述1" width="100%"></td>
-    <td><img src="docs/image/chart.png" alt="图表组件" width="100%"></td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td><img src="docs/image/scop.png" alt="图片描述1" width="100%"></td>
-    
+    <td width="50%"><img src="docs/image/dataplane.png" alt="四通道数据面（Chart / Table / LazyList / Channel）" width="100%"></td>
+    <td width="50%"><img src="docs/image/docsite.png" alt="交互式文档站" width="100%"></td>
   </tr>
 </table>
 
 - 新增串口助手示例，地址： [https://gitcode.com/metarealm/kwik-serial](https://gitcode.com/metarealm/kwik-serial)
 <table>
   <tr>
-    <td><img src="docs/image/serial.png" alt="图片描述1" width="100%"></td>
+    <td><img src="docs/image/serial.png" alt="串口助手示例" width="100%"></td>
   </tr>
 </table>
 
@@ -182,15 +130,9 @@ export default () => Root(
   </tr>
 </table>
 
-- 更多示例可参考:  test/
-- 更多组件相关参考:  [docs/0. 快速上手.md](docs/0.%20快速上手.md)
-- 文档示例参考：test/docsite， 示例如下：
-<table>
-  <tr>
-    <td><img src="docs/image/docsite.png" alt="图片描述1" width="50%"></td>
-  </tr>
-</table>
-
+- 更多示例可参考：`test/ui/` 与 [docs/0. 快速上手.md](docs/0.%20快速上手.md)
+- 组件属性与用法参考：[docs/1.kwik-ui 组件.md](docs/1.kwik-ui%20组件.md)
+- 文档站源码：`test/docsite/`
 
 ## 3.3 Channel 通信示例
 

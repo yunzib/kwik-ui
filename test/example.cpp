@@ -517,6 +517,7 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "input") return "../../test/ui/input.js";
         if (arg == "bench") return "../../test/ui/bench.js";
         if (arg == "example") return "../../test/ui/example.js";
+        if (arg == "showcase") return "../../test/ui/showcase.js";    // KwiK Studio 原创展示面板（主题/State/粉彩卡片）
         if (arg == "radiobutton") return "../../test/ui/radiobutton.js";
         if (arg == "checkbox") return "../../test/ui/checkbox.js";
         if (arg == "textarea") return "../../test/ui/textarea.js";
