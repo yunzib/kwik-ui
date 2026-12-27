@@ -220,6 +220,8 @@ private:
     std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> groups_;
     // groupId → 完成回调
     std::unordered_map<std::uint64_t, AnimationCallback> groupCallbacks_;
+    // groupId → 是否全部成员自然完成（任一被 stop/打断即 false）
+    std::unordered_map<std::uint64_t, bool> groupAllCompleted_;
     // animId → groupId（反向索引，O(1) 查找组）
     std::unordered_map<std::uint64_t, std::uint64_t> animToGroup_;
 };

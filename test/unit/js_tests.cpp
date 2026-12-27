@@ -60,6 +60,7 @@ import kwik.bridge.g2d;             // registerG2DElement（G2D 句柄存活校�
 import kwik.element.expansion;      // Expansion（可展开容器三锁直驱）
 import kwik.bridge.expansion;       // registerExpansionElement（spec 自注册首例）
 import kwik.core.props;             // DropdownProps / KeyboardProps
+import kwik.core.prop_meta;          // propKeyOf（153 动画引擎行为锁）
 import kwik.core.theme;             // ThemeData::defaultTheme（@token 期望值同源求取）
 import kwik.core.constraints;       // Constraints（Keyboard 布局驱动）
 import kwik.render.graphics;         // Graphics（复现探针绘制相位：headless 命令录制）
@@ -2113,7 +2114,9 @@ export default null;
         callGlobalVoid(c, "__g2dSetW152", 1, &num);
         JS_FreeValue(c, num);
         CHECK(v && v->props.width.has_value() && *v->props.width == 180.0f);
-        // 树销毁后旧 JS 对象调用方法安全 no-op（不崩溃）
+        // 树销毁后旧 JS 对象调用方法安全 no-op（不崩溃）；先解绑再销毁，
+        // 免 BindingRegistry 残留悬空 View*（测试手工持有树，无 reconcile 代劳）
+        reg.unbindSubtree(tree.get());
         tree.reset();
         CHECK(eval_module("g2d_stale_152.mjs",
                           "globalThis.__g2dNode152.fillRect(0, 0, 1, 1);\nexport default null;\n"));
@@ -2211,6 +2214,7 @@ export default null;
         callGlobalVoid(c, "__g3dSetW152", 1, &num);
         JS_FreeValue(c, num);
         CHECK(v && v->props.width.has_value() && *v->props.width == 190.0f);
+        reg.unbindSubtree(tree.get());
         tree.reset();
         CHECK(eval_module("g3d_stale_152.mjs",
                           "globalThis.__g3dNode152.addBox(1);\nexport default null;\n"));
@@ -4024,6 +4028,118 @@ anim.then((r) => { globalThis.__animDone = r.completed ? 1 : 0; }, () => { globa
     callGlobalVoid(c, "__animPause");
     callGlobalVoid(c, "__animResume");
     CHECK(true);
+
+    root->setTreeService(View::kSvcAnimEngine, nullptr);
+    g_ctx->setUserPointer(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 153 AnimationEngine 控制面生命周期/重入 ──
+// ① 同目标同属性打断：旧动画走 stop 收口 → onComplete(completed=false) 触发，
+//    旧 animate() Promise 立即 settle（不再永久悬挂）；
+// ② update() 同步 onComplete 回调内 start() 扩容 animations_ 不再使迭代器失效；
+// ③ stopAllGroup 快照组内 id 后再 stop，组完成回调内重入 startMulti 不 UAF，
+//    且被 stop 打断的组结果为 completed=false。
+static void test_animation_engine_lifecycle_153() {
+    reset_callbacks();
+    auto root = std::make_unique<View>();
+    auto child = std::make_unique<View>();
+    View *target = child.get();
+    child->props.id = "a153";
+    child->props.opacity = 1.0f;
+    root->addChild(std::move(child));
+    g_ctx->setUserPointer(root.get());
+
+    AnimationEngine engine;
+    root->setTreeService(View::kSvcAnimEngine, &engine);
+    JSContext *c = g_ctx->getPtr();
+    const PropId opacity = propKeyOf("opacity");
+    const PropId width = propKeyOf("width");
+    auto nowSec = []() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+
+    // ① 同目标同属性打断：旧 Promise resolve {completed:false}，新 Promise 正常完成
+    CHECK(eval_module("anim_interrupt_153.mjs", R"JS(
+import { animate } from 'kwikui';
+globalThis.__a153 = { old: -1, next: -1 };
+const pOld = animate('a153', { opacity: 0.0 }, { duration: 10 });
+pOld.then((r) => { __a153.old = r.completed ? 1 : 0; }, () => { __a153.old = 2; });
+const pNew = animate('a153', { opacity: 0.5 }, { duration: 10 });
+pNew.then((r) => { __a153.next = r.completed ? 1 : 0; }, () => { __a153.next = 2; });
+export default null;
+)JS"));
+    g_ctx->processMicrotasks();
+    CHECK(globalIntField(c, "__a153", "old") == 0);     // 被打断：旧 Promise 立即 settle false
+    CHECK(globalIntField(c, "__a153", "next") == -1);   // 新 Promise 仍 pending
+    CHECK(engine.hasActiveAnimation("a153", opacity));
+    engine.update(nowSec() + 100.0, root.get());
+    g_ctx->processMicrotasks();
+    CHECK(globalIntField(c, "__a153", "next") == 1);    // 新动画自然完成 true
+    CHECK(globalIntField(c, "__a153", "old") == 0);
+
+    // ② update() 同步回调中 start() 重入：新动画入表、旧动画清理均安全
+    {
+        AnimationEngine eng;
+        const double base = nowSec();
+        int started = 0;
+        std::uint64_t newAnimId = 0;
+        AnimationDesc d;
+        d.viewId = "r153";
+        d.prop = opacity;
+        d.from = TypedProp{1.0};
+        d.to = TypedProp{0.0};
+        d.duration = 0.1f;
+        auto g = eng.startMulti(
+            {d},
+            [&](const AnimationResult &res) {
+                CHECK(res.completed == true);
+                ++started;
+                AnimationDesc d2 = d;
+                d2.duration = 5.0f;
+                newAnimId = eng.start("r153", d2, nullptr).id;    // 回调内扩容 animations_
+            },
+            nullptr);
+        CHECK(g.id != 0);
+        eng.update(base + 1.0, nullptr);
+        CHECK(started == 1);
+        CHECK(newAnimId != 0 && eng.isActive(newAnimId));
+        CHECK(eng.hasActiveAnimation("r153", opacity));
+    }
+
+    // ③ stopAllGroup 快照迭代 + 组回调重入 startMulti
+    {
+        AnimationEngine eng;
+        int calls = 0;
+        bool completed = true;
+        std::uint64_t newGroup = 0;
+        AnimationDesc d1;
+        d1.viewId = "g153";
+        d1.prop = opacity;
+        d1.duration = 10.0f;
+        AnimationDesc d2;
+        d2.viewId = "g153";
+        d2.prop = width;
+        d2.duration = 10.0f;
+        auto g = eng.startMulti(
+            {d1, d2},
+            [&](const AnimationResult &res) {
+                ++calls;
+                completed = res.completed;
+                AnimationDesc d3;
+                d3.viewId = "g153b";
+                d3.prop = opacity;
+                d3.duration = 10.0f;
+                newGroup = eng.startMulti({d3}, [](const AnimationResult &) {}, nullptr).id;
+            },
+            nullptr);
+        eng.stopAllGroup(g.id);
+        CHECK(calls == 1);
+        CHECK(!completed);    // 被 stop 打断 → 组结果 completed=false
+        CHECK(newGroup != 0 && eng.groupRunning(newGroup));
+        CHECK(!eng.groupRunning(g.id));
+        eng.stopAllGroup(newGroup);
+    }
 
     root->setTreeService(View::kSvcAnimEngine, nullptr);
     g_ctx->setUserPointer(nullptr);
@@ -8064,6 +8180,7 @@ int main() {
     test_layer_view_dtor_unregisters();
     test_view_dtor_stops_animations();
     test_animation_control_js_export();
+    test_animation_engine_lifecycle_153();    // 153 动画打断/stopAllGroup/update 重入
     test_component_state_machine_guards();
     test_scrollview_ensure_visible();     // ScrollView ensureVisible 最小位移/边界收口（纯几何，无 VM）
     test_incremental_ref_raw_wire();
