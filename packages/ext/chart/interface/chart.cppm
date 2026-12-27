@@ -327,9 +327,9 @@ export float chartLabelWidth(const std::string &text, float fontSize);
 /**
  * @brief 数值格式化 — 轴刻度/柱标签/仪表刻度共用
  * @param value  数值
- * @param format style.valueFormat（printf 规格；空 = 沿用 legacy 旧格式）
+ * @param format style.valueFormat（严格单浮点 printf 规格，可选尾随 "%%"；空/非法回退 legacy）
  * @param legacy 各调用点的历史格式串（如 "%g" / "%.0f"）
- * @return 格式化文本；format 末字符不在 "feEgGaA%" 白名单内时回退 legacy（防误配崩溃）
+ * @return 格式化文本；非法规格（%s、%n、星号宽度、长度修饰等）回退 legacy，负零归 0
  */
 export std::string chartFormatValue(float value, const std::string &format, const char *legacy);
 

@@ -100,7 +100,7 @@ style 子对象（集中样式覆写；全部缺省 = 原视觉。字符串值�
     "barWidthRatio": 0.72,                         // 柱宽占槽内均分宽比例
     "dotDiameter": 6,                              // 折线数据点直径
 
-    "valueFormat": "",                             // 数值 printf 规格（如 "%.1f"；空=各处旧格式 %g/%.0f）
+    "valueFormat": "",                             // 数值 printf 规格（严格单浮点规格如 "%.1f"，可尾随 "%%"；空/非法回退各处旧格式 %g/%.0f）
     "lineAreaOpacity": 0,                          // 折线面积填充透明度 0..1（0=不填充）
     "lineCurve": false                             // true=平滑曲线（Catmull-Rom 过点，SDF 胶囊管线）
 }

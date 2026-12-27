@@ -7783,13 +7783,28 @@ static void test_dump_tree_observability() {
     teardown_callbacks();
 }
 
-// ── 行为锁: chartFormatValue 白名单 ──
-// 误配规格（如 "%s"）回退调用点历史格式，防 printf 未定义行为
+// ── 行为锁: chartFormatValue 严格浮点规格白名单 ──
+// 旧实现只看末字符：`%s%f`/`%n%f` 会被送 snprintf（double 当指针/写指针 UB）。
+// 现严格解析单个浮点转换（可选尾随 %%），非法回退 legacy；负零归一 0。
 static void test_chart_format_value() {
     CHECK(chartFormatValue(3.14159f, "%.1f", "%g") == "3.1");
-    CHECK(chartFormatValue(3.14159f, "%s", "%g") == "3.14159");    // 白名单外 → legacy
+    CHECK(chartFormatValue(3.14159f, "%g", "%g") == "3.14159");
     CHECK(chartFormatValue(3.14159f, "", "%g") == "3.14159");      // 空 = legacy（旧行为）
-    CHECK(chartFormatValue(50.0f, "%.0f%%", "%g") == "50%");       // 字面 %% 尾合法
+    CHECK(chartFormatValue(50.0f, "%.0f%%", "%g") == "50%");       // 尾随字面 %% 合法
+    CHECK(chartFormatValue(50.0f, "%.0f%%%%", "%g") == "50%%");    // 多组 %% 合法
+    // 严格拒绝非浮点转换/星号/长度修饰/多余 %：回退 legacy
+    CHECK(chartFormatValue(3.14159f, "%s%f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%n%f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%s", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%*f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%ld", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%.f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%f%f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%010.2f", "%g") == "0000003.14");    // flags/width/precision 合法
+    CHECK(chartFormatValue(3.14159f, "%s%f", nullptr) == "3.14159");       // 非法 legacy 兜底 %g
+    CHECK(chartFormatValue(-0.0f, "%.2f", "%g") == "0.00");                // 负零归 0
+    CHECK(chartFormatValue(-1e-12f, "%.2f", "%g") == "0.00");
 }
 #endif
 
