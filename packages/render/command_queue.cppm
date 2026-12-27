@@ -133,6 +133,12 @@ public:
     /** @brief 唤醒阻塞的线程 */
     void wake();
 
+    /** @brief 渲染线程重启前复位队列（清除停止/中断标志与读写游标）
+     *
+     * 仅在渲染线程已完全停止、无并发提交/消费时调用；避免错误退出后
+     * stopping_ 残留导致再次启动的渲染线程无法消费新帧。 */
+    void reset();
+
     /** @brief 唤醒阻塞的 acquire()，但不停止队列、不产生帧
      *
      * 用于 surface 挂起/重建等线程级请求：渲染线程须立即回到主循环处理
@@ -147,18 +153,18 @@ private:
 
     std::atomic<std::size_t> writeIdx_{0};   /**< 主线程独占递增 */
     std::atomic<std::size_t> readIdx_{0};    /**< 渲染线程独占递增 */
-    WaitAtomic<std::size_t> releaseIdx_{0};  /**< 渲染线程独占递增（等待字：cxx26 atomic / cxx17 CV 组合） */
+    WaitAtomic<std::size_t> releaseIdx_{0};  /**< 渲染线程独占递增（槽位释放进度，不作等待字） */
 
     /**
-     * @brief 唤醒序号 — submit() 与 wake() 各自递增并 notify
+     * @brief 唤醒序号 — submit()/releaseGPU()/interrupt()/wake() 递增并 notify
      *
-     * 不能直接用 writeIdx_ 当等待字：stop() 只置 stopping_ 而不产生帧，
-     * 若 notify 落在“检查 stopping_”与 wait 之间，等待字未变会永久丢唤醒
-     * （Windows WaitOnAddress 上曾命中）。独立序号让停止与提交都能改变
-     * 等待字；acquire(true) 醒来后重新检查 stopping_/readIdx_，不会把
-     * 唤醒误当帧。
+     * 不能直接用 writeIdx_/releaseIdx_ 当等待字：stop() 只置 stopping_ 而不
+     * 产生帧也不释放槽位，若 notify 落在“检查 stopping_/槽位”与 wait 之间，
+     * 等待字未变会永久丢唤醒（Windows WaitOnAddress 上曾命中）。独立序号
+     * 同时服务 acquire(true) 与写端背压等待（waitWritable/submit）：停止、
+     * 提交、槽位释放都会推进等待字，醒来后重新检查条件。
      */
-    WaitAtomic<std::uint64_t> wakeSeq_{0};   /**< 唤醒序号（等待字：同 releaseIdx_ 形态） */
+    WaitAtomic<std::uint64_t> wakeSeq_{0};   /**< 统一唤醒序号（等待字：cxx26 atomic / cxx17 CV 组合） */
     std::atomic<bool> interrupted_{false};   /**< acquire 中断请求（surface 挂起/重建） */
 
     std::size_t pendingIdx_ = 0;

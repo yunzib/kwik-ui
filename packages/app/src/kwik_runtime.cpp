@@ -339,7 +339,8 @@ bool KwikRuntime::init() {
     }
     auto tWait = std::chrono::steady_clock::now();
     if (!renderThread_.waitForRunning(5000)) {
-        Log::error("渲染线程启动超时");
+        Log::error("渲染线程启动失败或超时");
+        renderThread_.stop(true);    // 失败快速返回路径同步回收渲染线程与队列
         return false;
     }
     Log::info("[startup] wait_render_ready = {} ms",

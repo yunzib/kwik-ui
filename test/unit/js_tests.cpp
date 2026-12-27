@@ -66,7 +66,8 @@ import kwik.core.constraints;       // Constraints（Keyboard 布局驱动）
 import kwik.render.graphics;         // Graphics（复现探针绘制相位：headless 命令录制）
 import kwik.render.command;          // FillRoundedRectCmd（按钮存活判据命令型）
 import kwik.render.command_buffer;   // DisplayList（复合清单遍历）
-import kwik.render.render_thread;    // RenderThread（frameStats 扩展字段行为锁）
+import kwik.render.backend;          // BackendType（157 RenderThread 失败路径行为锁）
+import kwik.render.render_thread;    // RenderThread（frameStats 扩展字段 / 157 生命周期行为锁）
 import kwik.render.text.pipeline;   // TextRenderPipeline（字形墨迹定位锁：真字体塑形）
 import kwik.render.text.types;      // TextLayoutConfig / ShapedGlyph（TextView 墨迹偏移行为锁）
 import kwik.element.typed_prop;    // TypedPropMap / PropEntry / PropType
@@ -4808,6 +4809,98 @@ static void test_window_viewport_surface() {
     teardown_callbacks();
 }
 
+// ── 行为锁: RenderThread 退出/错误恢复（157）──
+// 未实现后端（Software）启动失败：waitForRunning 快速返回 false（不白等超时），
+// 终态保留 Error（不被覆盖为 Stopped）；onError 在状态锁外调用（回调内可查
+// state()）；队列同步停用拒绝提交；Error/Stopped 后 stop(false)/重启不因残留
+// joinable std::thread 触发 std::terminate；回调抛异常不逃逸出线程函数。
+static void test_render_thread_lifecycle_157() {
+    StubWindow win;
+    RenderThreadConfig cfg;
+    cfg.backendType = BackendType::Software;
+
+    std::atomic<int> errorCount{0};
+    std::atomic<int> stopCount{0};
+    std::atomic<bool> stateReentrant{false};
+    std::string errorText;
+    std::thread stateProbe;
+    RenderThread *rtPtr = nullptr;
+
+    cfg.callbacks.onError = [&](const std::string &msg) {
+        errorText = msg;
+        const int n = errorCount.fetch_add(1) + 1;
+        if (n == 1) {
+            std::atomic<bool> done{false};
+            stateProbe = std::thread([&] {
+                (void)rtPtr->state();    // 旧实现持 stateMutex_ 调 onError 会在此阻塞
+                done.store(true, std::memory_order_release);
+            });
+            for (int i = 0; i < 200 && !done.load(std::memory_order_acquire); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            stateReentrant.store(done.load(std::memory_order_acquire));
+        }
+    };
+    cfg.callbacks.onStopped = [&] { stopCount.fetch_add(1); };
+
+    RenderThread rt(win, cfg);
+    rtPtr = &rt;
+    CHECK(rt.state() == RenderThreadState::Stopped);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(rt.start());
+    CHECK(!rt.waitForRunning(1500));    // 启动失败立即失败返回
+    const auto waitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0).count();
+    CHECK(waitMs < 750);    // 旧实现白等满 1500ms
+    for (int i = 0; i < 1000 && stopCount.load(std::memory_order_acquire) == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (stateProbe.joinable()) stateProbe.join();
+
+    CHECK(rt.state() == RenderThreadState::Error);    // 旧实现被终态覆盖为 Stopped
+    CHECK(errorCount.load() == 1);
+    CHECK(!errorText.empty());
+    CHECK(stateReentrant.load());    // onError 锁外回调
+    CHECK(stopCount.load() == 1);
+
+    // 渲染线程退出已停用命令队列：UI 提交被拒绝，不再有背压阻塞风险
+    CHECK(!rt.commandQueue().submit());
+
+    // Error 终态下 stop(false) 回收句柄；随后 start() 不触发 joinable 赋值 terminate
+    rt.stop(false);
+    CHECK(rt.start());
+    CHECK(!rt.waitForRunning(1500));
+    for (int i = 0; i < 1000 && stopCount.load(std::memory_order_acquire) < 2; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(rt.state() == RenderThreadState::Error);
+    CHECK(errorCount.load() == 2);
+    CHECK(stopCount.load() == 2);
+    rt.stop(false);
+    CHECK(rt.state() == RenderThreadState::Error);
+
+    // 回调自身抛异常必须被线程边界吞掉并记日志，不能让异常逃逸触发 terminate
+    {
+        RenderThreadConfig badCfg;
+        badCfg.backendType = BackendType::Software;
+        std::atomic<int> badStops{0};
+        badCfg.callbacks.onError = [](const std::string &) { throw std::runtime_error("onError boom"); };
+        badCfg.callbacks.onStopped = [&] {
+            badStops.fetch_add(1);
+            throw std::runtime_error("onStopped boom");
+        };
+        RenderThread rt2(win, badCfg);
+        CHECK(rt2.start());
+        CHECK(!rt2.waitForRunning(1500));
+        for (int i = 0; i < 1000 && badStops.load(std::memory_order_acquire) == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(rt2.state() == RenderThreadState::Error);
+        CHECK(badStops.load() == 1);
+    }
+}
+
 // ── 行为锁: frameStats 扩展字段（阶段耗时/数据延迟/队列/GC）──
 // 未挂统计源返回 undefined；挂上 RenderThread 后各字段按写入值透出，
 // jsRender/reconcile/layout/paint/dataLatency/gc/queue 字段完整且可读。
@@ -8205,6 +8298,7 @@ int main() {
     test_gesture_wheel_js_surface();
     test_clipboard_js_roundtrip();
     test_window_viewport_surface();
+    test_render_thread_lifecycle_157();    // 157 渲染线程错误终态/等待/锁外回调/重启
     test_frame_stats_extension();
     test_safe_area_surface();
     test_pointer_cursor_parse();

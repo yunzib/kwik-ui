@@ -60,17 +60,38 @@ RenderThread::~RenderThread() {
 }
 
 bool RenderThread::start() {
-    std::lock_guard<std::mutex> lock(stateMutex_);
+    std::thread previous;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        if (state_ != RenderThreadState::Stopped && state_ != RenderThreadState::Error) { return false; }
+        previous = std::move(thread_);
+    }
 
+    // 上一轮线程即使已进入 Stopped/Error 也可能仍 joinable（如仅调用过
+    // stop(false)）。先回收再赋值新 std::thread，否则移动赋值 joinable
+    // 线程会触发 std::terminate。
+    if (previous.joinable()) {
+        if (previous.get_id() == std::this_thread::get_id()) {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            thread_ = std::move(previous);
+            return false;    // 不允许从渲染线程自身回调里重启
+        }
+        previous.join();
+    }
+
+    std::lock_guard<std::mutex> lock(stateMutex_);
     if (state_ != RenderThreadState::Stopped && state_ != RenderThreadState::Error) { return false; }
 
     state_ = RenderThreadState::Starting;
+    lastError_.clear();
+    commandQueue_.reset();    // 清除上一轮错误/停止残留，保证重启后可继续消费帧
 
     try {
         thread_ = std::thread(&RenderThread::threadMain, this);
     } catch (const std::exception &e) {
         state_ = RenderThreadState::Error;
         lastError_ = e.what();
+        stateCv_.notify_all();
         return false;
     }
 
@@ -78,18 +99,27 @@ bool RenderThread::start() {
 }
 
 void RenderThread::stop(bool wait) {
+    bool terminal = false;
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
-        if (state_ != RenderThreadState::Stopped && state_ != RenderThreadState::Error) {
+        terminal = state_ == RenderThreadState::Stopped || state_ == RenderThreadState::Error;
+        if (!terminal) {
             state_ = RenderThreadState::Stopping;
             stateCv_.notify_all();
         }
     }
 
-    commandQueue_.wake();    // 唤醒阻塞在 acquire() 的渲染线程
-    // 若线程已自然结束（init 失败/异常退出）仍须 join，避免 thread_ 析构 terminate；
-    // 自线程回调内调用 stop 时跳过自 join 防死锁
-    if (wait && thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) { thread_.join(); }
+    // 正常停止与异常退出统一停用队列，唤醒可能阻塞在 acquire() 的渲染线程
+    // 以及阻塞在 currentFrame()/submit() 的 UI 线程。
+    commandQueue_.wake();
+
+    if (!thread_.joinable()) return;
+    if (thread_.get_id() == std::this_thread::get_id()) return;    // 回调内自停：跳过自 join
+
+    // 运行中且 wait=false：仅发出停止请求即返回（由析构或后续 stop/start 回收）。
+    // 已处于终态时线程正在/已经收尾，无论 wait 都回收 joinable 句柄，避免析构
+    // 或重启赋值触发 std::terminate。
+    if (wait || terminal) { thread_.join(); }
 }
 
 CommandQueue &RenderThread::commandQueue() {
@@ -103,8 +133,11 @@ RenderThreadState RenderThread::state() const {
 
 bool RenderThread::waitForRunning(int timeoutMs) {
     std::unique_lock<std::mutex> lock(stateMutex_);
-    return stateCv_.wait_for(lock, std::chrono::milliseconds(timeoutMs),
-                             [this] { return state_ == RenderThreadState::Running; });
+    // 离开 Starting 即出结果：Running 返回 true，启动失败/被停止/异常退出返回
+    // false（不再白等满超时）。
+    stateCv_.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+                      [this] { return state_ != RenderThreadState::Starting; });
+    return state_ == RenderThreadState::Running;
 }
 
 BackendType RenderThread::backendType() const {
@@ -200,10 +233,16 @@ void RenderThread::threadMain() {
     SetThreadDescription(GetCurrentThread(), L"kwik-render-thread");
 #endif
 
+    bool failed = false;
+    std::string failure;
+
     try {
         // Log::debug("渲染线程主函数开始\n");
-        // 初始化后端
-        if (!initBackend()) { throw std::runtime_error("Failed to initialize render backend"); }
+        // 初始化后端（保留 initBackend 记录的具体失败原因）
+        if (!initBackend()) {
+            failure = lastError_.empty() ? "Failed to initialize render backend" : lastError_;
+            throw std::runtime_error(failure);
+        }
         // Log::debug("渲染后端初始化成功\n");
         // 标记为运行状态
         {
@@ -288,30 +327,57 @@ void RenderThread::threadMain() {
         }
 
     } catch (const std::exception &e) {
-        // 记录错误
-        std::lock_guard<std::mutex> lock(stateMutex_);
-        state_ = RenderThreadState::Error;
-        lastError_ = e.what();
-
-        // 通知错误回调
-        if (config_.callbacks.onError) { config_.callbacks.onError(e.what()); }
-
-        std::cerr << "Render thread error: " << e.what() << std::endl;
+        failed = true;
+        failure = e.what();
+    } catch (...) {
+        failed = true;
+        failure = "unknown render thread error";
     }
+
+    // 渲染线程无论正常停止还是异常退出，都先停用命令队列并唤醒 UI：
+    // 否则 UI 在 3 槽占满后会永久阻塞在 currentFrame()/waitWritable()。
+    commandQueue_.wake();
 
     // 停机清理路径：解绑本窗口文本域并销毁渲染后端（在后端所属渲染线程
     // 内收口，避免 UI 线程后续经悬空后端指针访问）；cleanup 幂等。
     cleanup();
 
-    // 标记为停止状态
+    // 发布终态并唤醒 waitForRunning 状态等待者（回调一律在锁外执行）
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
-        state_ = RenderThreadState::Stopped;
+        if (failed) {
+            state_ = RenderThreadState::Error;
+            lastError_ = failure;
+        } else {
+            state_ = RenderThreadState::Stopped;
+        }
         stateCv_.notify_all();
     }
 
-    // 通知停止回调
-    if (config_.callbacks.onStopped) { config_.callbacks.onStopped(); }
+    if (failed) {
+        std::cerr << "Render thread error: " << failure << std::endl;
+        // 错误回调在锁外调用：回调内查询 state()/stop() 不会与状态锁死锁
+        if (config_.callbacks.onError) {
+            try {
+                config_.callbacks.onError(failure);
+            } catch (const std::exception &e) {
+                std::cerr << "Render thread onError callback failed: " << e.what() << std::endl;
+            } catch (...) {
+                std::cerr << "Render thread onError callback failed" << std::endl;
+            }
+        }
+    }
+
+    // 通知停止回调；异常退出保留 Error 终态（不再无条件覆盖为 Stopped）
+    if (config_.callbacks.onStopped) {
+        try {
+            config_.callbacks.onStopped();
+        } catch (const std::exception &e) {
+            std::cerr << "Render thread onStopped callback failed: " << e.what() << std::endl;
+        } catch (...) {
+            std::cerr << "Render thread onStopped callback failed" << std::endl;
+        }
+    }
 }
 
 bool RenderThread::initBackend() {

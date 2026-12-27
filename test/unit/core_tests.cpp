@@ -9482,7 +9482,9 @@ static void test_video_texture_plan() {
 
 // ── 行为锁: CommandQueue 唤醒协议（提交 / 停止都不丢唤醒）──
 // ① acquire(true) 空队列阻塞后，submit() 必须唤醒并取到该帧；
-// ② 空队列阻塞后，wake() 必须仅凭唤醒序号返回 false（不产生帧）。
+// ② 空队列阻塞后，wake() 必须仅凭唤醒序号返回 false（不产生帧）；
+// ③ 3 槽占满阻塞 currentFrame()/waitWritable() 时，渲染线程退出路径调用
+//    wake() 必须解除写端阻塞并拒绝后续 submit()；reset() 后队列可重启。
 // 旧实现等 writeIdx_：stop 的 notify 落在“检查 stopping_”与 wait 之间会
 // 永久挂起（Windows WaitOnAddress 历史问题）。失败分支 detach + 泄漏队列，
 // 避免回归时整个测试进程挂死；正常路径 join 并释放。
@@ -9536,6 +9538,38 @@ static void test_command_queue_wake_protocol() {
         } else {
             t.join();
             CHECK(!acquired);
+        }
+    }
+
+    // ③ 渲染线程异常退出后的写端背压解除 + 队列复位重启
+    {
+        auto q = std::make_unique<CommandQueue>();
+        for (int i = 0; i < 3; ++i) {
+            q->currentFrame().frameId = static_cast<std::uint64_t>(i + 1);
+            CHECK(q->submit());
+        }
+        CHECK(q->depth() == 3);
+        std::atomic<bool> finished{false};
+        std::thread t([&] {
+            q->currentFrame();    // 3 槽占满：阻塞在 waitWritable()
+            finished.store(true, std::memory_order_release);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        q->wake();    // 渲染线程退出必须停用队列并唤醒写端
+        for (int i = 0; i < 1000 && !finished.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!finished.load(std::memory_order_acquire)) {
+            q.release();
+            t.detach();
+            CHECK(false);
+        } else {
+            t.join();
+            CHECK(finished.load());
+            CHECK(!q->submit());    // 已停止：即使有空槽也不得再产生帧
+            q->reset();             // 重启前复位：清除 stopping/游标
+            CHECK(q->submit());
+            CHECK(q->depth() == 1);
         }
     }
 }
