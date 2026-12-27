@@ -70,6 +70,9 @@ public:
                 VkBuffer indexBuffer);
     void destroy();
 
+    /** @brief 离屏目标帧槽数（= VulkanContext::kMaxFramesInFlight，防跨帧 WAR 的契约） */
+    static constexpr std::uint32_t frameSlotCount() { return kSlots; }
+
     /** 帧内拦截：捕获 + 离屏模糊（canvas 须处于 TRANSFER_SRC 且主 pass 已结束）。
      *  目标固定为 canvas/4 尺寸（换画布才重建，帧内零重分配）；cap 为本元素捕获盒
      *  （已 ∩ 画布/scissor，物理 px），blit 到纹理内对应子区域；sigmaScreen 为屏幕空间高斯 σ。

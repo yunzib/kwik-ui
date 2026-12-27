@@ -5,5 +5,4 @@ target_link_libraries(compile_js_bundle PRIVATE qjs qjs-libc)
 
 # ── 安装到库的 bin/ 目录 ──
 install(TARGETS compile_js_bundle
-        EXPORT kwik-ui-targets
         RUNTIME DESTINATION bin)

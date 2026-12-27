@@ -83,6 +83,14 @@ if(KWIK_BUILD_TESTS)
         kwik_element kwik_core kwik_event kwik_render
         qjs qjs-libc      # quickjs.h 头与库（engine 亦为 PRIVATE 链接）
     )
+    # Vulkan 同步/生命周期契约行为锁（158/161）：有 Vulkan 后端时导入 context/backdrop 模块
+    if(KWIK_RENDER_VULKAN)
+        find_package(Vulkan QUIET)
+        if(TARGET Vulkan::Vulkan)
+            target_link_libraries(kwik_js_tests PRIVATE Vulkan::Vulkan)
+            target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_VULKAN)
+        endif()
+    endif()
     # Video 扩展开启时补链并启用其行为锁（KWIK_ENABLE_VIDEO=OFF 时跳过，不破构建）
     if(TARGET kwik_ext_video)
         target_link_libraries(kwik_js_tests PRIVATE kwik_ext_video)

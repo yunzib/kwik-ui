@@ -25,8 +25,8 @@ DEMOS = [
     "chart", "datepicker", "car", "g2d", "g3d", "example", "selectable",
     "docs", "expansion", "video_stream", "video_media", "dataplane", "trend", "scope",
 ]
-# 已知不稳定(退出段错误,非确定性): image —— 退出竞态待查(可用 llvm-mingw 的 lldb 取栈),
-# 修复前不进默认集,详见 TODO.md §七
+# 说明：image 曾登记退出竞态（原注释称不进默认集），现已稳定并保留在
+# DEMOS 默认集中；如个别环境再遇退出段错误可用 --exclude image 局部排除。
 ERROR_PAT = re.compile(r"\[Error\]|failed: -4|Assertion|DEVICE_LOST")
 ANSI_PAT = re.compile(r"\[[0-9;]*m")
 

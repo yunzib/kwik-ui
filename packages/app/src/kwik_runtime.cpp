@@ -90,8 +90,7 @@ public:
     }
     bool setText(const std::string &text) override {
         if (text.empty()) return false;    // 空文本写入=清空剪贴板，组件层无此需求
-        window_->SetClipboardText(text);
-        return true;
+        return window_->SetClipboardText(text);    // 平台不支持/打开失败时如实返回 false
     }
     bool setRuns(const std::vector<TextRun> &runs, const std::string &plainFallback) override {
         // 顺序约定：先纯文本（内部 EmptyClipboard），再追加自定义格式——

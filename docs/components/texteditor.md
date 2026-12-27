@@ -24,6 +24,8 @@ docsite: 无（待同步）
 cmake -B build -DKWIK_ENABLE_RICHTEXT=ON
 cmake --build build --target example
 ./build/test/example.exe texteditor
+# 可选：冒烟验证（OFF 默认构建不生成该扩展目标）
+cd build/test && python ../../test/tools/smoke.py texteditor --offscreen
 ```
 
 ```js

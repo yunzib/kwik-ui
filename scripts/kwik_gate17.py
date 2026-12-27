@@ -12,11 +12,11 @@
   5 cxx26 build+ctest  主线回归
   6 smoke offscreen    双 std 各一套；cxx17 侧 g3d/docs/video_stream/
                        video_media 为已登记 deferred ext（video/g3d 三方
-                       链未接入），白名单跳过
-  7 install diff       HEAD 基线 worktree vs 工作区，各 install 一棵树，
-                       比对 SDK 文本面（modules/** + include/kwik + config）：
-                       导出声明面 removed/changed 必须为零；added 列出
-                       供登记（纯增量允许）。类体成员级变化由 ctest
+                       链未接入），白名单跳过；--validation 透传验证层开关
+  7 install diff       HEAD 基线 worktree vs 工作区，cxx26/cxx17 各 install
+                       一棵树，比对 SDK 文本面（modules/** + include/kwik +
+                       config）：导出声明面 removed/changed 必须为零；added
+                       列出供登记（纯增量允许）。类体成员级变化由 ctest
                        消费面（example/五测试 import 全模块）兜底。
 
 构建树缺失时自动 `cmake -B <dir> -G Ninja` 配置（cxx17 树附加
@@ -28,6 +28,7 @@
 """
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -143,12 +144,21 @@ def step_build_ctest(builddir, label, is_cxx17=False, step=""):
     print(f"  ✓ {tail[0].strip() if tail else 'ctest 全绿'}")
 
 
-def step_smoke(builddir, label, is_cxx17):
+def step_smoke(builddir, label, is_cxx17, validation=False):
     print(f"\n== 6/7 {label}: smoke offscreen（窗口不弹出，渲染照常）")
-    exe_dir = builddir / "test" if (builddir / "test/example.exe").exists() \
-        else builddir
+    # 可执行名按平台区分（Windows=example.exe / Linux=example）；优先
+    # <build>/test（两套 CMake 的输出目录），再回退 <build>。
+    exe_name = "example.exe" if os.name == "nt" else "example"
+    exe_candidates = [builddir / "test" / exe_name, builddir / exe_name]
+    exe_path = next((p for p in exe_candidates if p.is_file()), None)
+    if exe_path is not None:
+        exe_dir = exe_path.parent
+    else:
+        exe_dir = builddir / "test" if (builddir / "test").is_dir() else builddir
     argv = [sys.executable, "-I", str(ROOT / "test/tools/smoke.py"),
             "--offscreen"]
+    if validation:
+        argv.append("--validation")
     if is_cxx17 and CXX17_SMOKE_DEFERRED:
         argv += ["--exclude", ",".join(sorted(CXX17_SMOKE_DEFERRED))]
     rc, out = run(argv, cwd=exe_dir)
@@ -157,8 +167,58 @@ def step_smoke(builddir, label, is_cxx17):
         fail(f"{label} smoke 未全绿（详见上方清单）")
 
 
+def diff_sdk_tree(label, base_tree, cur_tree):
+    """比对单套 SDK install 树（cxx26/cxx17 同口径）。"""
+    base_inv = collect_inventory(base_tree)
+    cur_inv = collect_inventory(cur_tree)
+    removed = sorted(set(base_inv) - set(cur_inv))
+    added = sorted(set(cur_inv) - set(base_inv))
+    changed = sorted(r for r in set(base_inv) & set(cur_inv)
+                     if base_inv[r] != cur_inv[r])
+
+    if removed:
+        fail(f"{label} SDK 面文件 removed 非零（install 规则漏装/改名）:\n  "
+             + "\n  ".join(removed))
+    if added:
+        print(f"  [{label}] SDK 面文件新增 {len(added)}（登记项，不阻断）：")
+        for rel in added:
+            print(f"    + {rel}")
+    if changed:
+        # 内容变化须归属本次工作区改动（git 修改集，basename 宽松交）；
+        # 生成文件映射回源模板名；超集 = 源未改而 SDK 面漂移，阻断
+        rc, out = run(["git", "-C", ROOT, "status", "--porcelain"])
+        dirty_paths = {l[3:].replace("\\", "/").strip()
+                       for l in out.splitlines() if l[3:].strip()}
+        dirty = {p.rsplit("/", 1)[-1] for p in dirty_paths}
+
+        def changed_allowed(rel):
+            bn = rel.rsplit("/", 1)[-1]
+            if bn in dirty:
+                return True
+            if bn == "kwik-uiConfig.cmake" and (
+                    "cmake/KwiKUIConfig.cmake.in" in dirty_paths
+                    or "cmake/KwiKUIConfig17.cmake.in" in dirty_paths):
+                return True
+            if bn == "kwik-uiConfigVersion.cmake" and "CMakeLists.txt" in dirty_paths:
+                return True
+            if bn == "Bytecode.cmake" and "cmake/Bytecode.cmake" in dirty_paths:
+                return True
+            return False
+
+        stray = [r for r in changed if not changed_allowed(r)]
+        print(f"  [{label}] SDK 面内容变化 {len(changed)} 文件（兼容性随本次提交"
+              f" diff review，消费面 ctest 兜底）")
+        if stray:
+            fail(f"{label} SDK 面漂移超出本次改动集（源未改而安装内容变化）:\n  "
+                 + "\n  ".join(stray))
+    if not (removed or changed or added):
+        print(f"  [{label}] SDK 面清单逐字节一致 ✓")
+    else:
+        print(f"  [{label}] ✓ removed=0：install 清单完整，无漏装/改名")
+
+
 def step_install_diff(args):
-    print("\n== 7/7 install diff（cxx26 SDK 导出面，基线 = HEAD worktree）")
+    print("\n== 7/7 install diff（cxx26 + cxx17 SDK 导出面，基线 = HEAD worktree）")
     # 基线 worktree 与 build 持久保留：reset --hard 归零源文件，clean -fd
     # 不碰 ignored 的 build/——HEAD 变更后 build 增量重编，秒级收敛
     if not BASELINE.exists():
@@ -171,57 +231,68 @@ def step_install_diff(args):
         run(["git", "-C", BASELINE, "clean", "-fd"])
     if args.fresh_worktree:
         shutil.rmtree(BASELINE / "build", ignore_errors=True)
+        shutil.rmtree(BASELINE / "build-cxx17", ignore_errors=True)
 
     tmp = Path(tempfile.mkdtemp(prefix="kwik-install-"))
-    base_tree, cur_tree = tmp / "base", tmp / "cur"
+    base26, cur26 = tmp / "base-cxx26", tmp / "cur-cxx26"
+    base17, cur17 = tmp / "base-cxx17", tmp / "cur-cxx17"
     try:
+        # ── cxx26 ──
         rc, out = run(["cmake", "-G", "Ninja", "-B", BASELINE / "build",
                        "-DCMAKE_BUILD_TYPE=Debug", "-DKWIK_BUILD_EXAMPLES=OFF",
                        "-DKWIK_BUILD_TESTS=OFF"],
                       cwd=BASELINE)
         if rc != 0:
-            fail(f"基线 configure 失败\n{out[-1000:]}")
+            fail(f"cxx26 基线 configure 失败\n{out[-1000:]}")
         rc, out = run(["cmake", "--build", BASELINE / "build"], cwd=BASELINE)
         if rc != 0:
-            fail(f"基线 build 失败\n{out[-2000:]}")
+            fail(f"cxx26 基线 build 失败\n{out[-2000:]}")
         rc, out = run(["cmake", "--install", BASELINE / "build",
-                       "--prefix", base_tree])
+                       "--prefix", base26])
         if rc != 0:
-            fail(f"基线 install 失败\n{out[-500:]}")
-        rc, out = run(["cmake", "--install", CXX26_BUILD, "--prefix", cur_tree])
+            fail(f"cxx26 基线 install 失败\n{out[-500:]}")
+        rc, out = run(["cmake", "--install", CXX26_BUILD, "--prefix", cur26])
         if rc != 0:
-            fail(f"工作区 install 失败\n{out[-500:]}")
+            fail(f"cxx26 工作区 install 失败\n{out[-500:]}")
+        diff_sdk_tree("cxx26", base26, cur26)
 
-        base_inv = collect_inventory(base_tree)
-        cur_inv = collect_inventory(cur_tree)
-        removed = sorted(set(base_inv) - set(cur_inv))
-        added = sorted(set(cur_inv) - set(base_inv))
-        changed = sorted(r for r in set(base_inv) & set(cur_inv)
-                         if base_inv[r] != cur_inv[r])
+        # ── cxx17（快照 SDK 同口径；基线跳过新鲜度校验与例程/单测）──
+        rc, out = run(["cmake", "-G", "Ninja", "-B", BASELINE / "build-cxx17",
+                       "-DCMAKE_BUILD_TYPE=Debug", "-DKWIK_BUILD_STD=cxx17",
+                       "-DKWIK_CXX17_VERIFY=OFF", "-DKWIK_CXX17_TESTS=OFF",
+                       "-DKWIK_ENABLE_VIDEO=OFF", "-DKWIK_VIDEO_FFMPEG=OFF"],
+                      cwd=BASELINE)
+        if rc != 0:
+            fail(f"cxx17 基线 configure 失败\n{out[-1000:]}")
+        rc, out = run(["cmake", "--build", BASELINE / "build-cxx17"], cwd=BASELINE)
+        if rc != 0:
+            fail(f"cxx17 基线 build 失败\n{out[-2000:]}")
+        rc, out = run(["cmake", "--install", BASELINE / "build-cxx17",
+                       "--prefix", base17])
+        if rc != 0:
+            fail(f"cxx17 基线 install 失败\n{out[-500:]}")
+        ensure_configured(CXX17_BUILD, "cxx17", is_cxx17=True)
+        rc, out = run(["cmake", "--build", CXX17_BUILD])
+        if rc != 0:
+            fail(f"cxx17 工作区 build 失败\n{out[-2000:]}")
+        rc, out = run(["cmake", "--install", CXX17_BUILD, "--prefix", cur17])
+        if rc != 0:
+            fail(f"cxx17 工作区 install 失败\n{out[-500:]}")
+        diff_sdk_tree("cxx17", base17, cur17)
 
-        if removed:
-            fail("SDK 面文件 removed 非零（install 规则漏装/改名）:\n  "
-                 + "\n  ".join(removed))
-        if added:
-            print(f"  SDK 面文件新增 {len(added)}（登记项，不阻断）：")
-            for rel in added:
-                print(f"    + {rel}")
-        if changed:
-            # 内容变化须归属本次工作区改动（git 修改集，basename 宽松交）；
-            # 超集 = 源未改而 SDK 面漂移（install/生成器问题），阻断
-            rc, out = run(["git", "-C", ROOT, "status", "--porcelain"])
-            dirty = {l[3:].replace("\\", "/").split("/")[-1]
-                     for l in out.splitlines() if l[3:].strip()}
-            stray = [r for r in changed if r.split("/")[-1] not in dirty]
-            print(f"  SDK 面内容变化 {len(changed)} 文件（兼容性随本次提交"
-                  f" diff review，消费面 ctest 兜底）")
-            if stray:
-                fail("SDK 面漂移超出本次改动集（源未改而安装内容变化）:\n  "
-                     + "\n  ".join(stray))
-        if not (removed or changed or added):
-            print("  SDK 面清单逐字节一致 ✓")
-        else:
-            print("  ✓ removed=0：install 清单完整，无漏装/改名")
+        # 交付必需面存在性（新增公共头 + cxx17/26 compile_js_bundle）
+        required_headers = ["c_bridge.h", "kwikui_exports.h", "compat.h", "std_umbrella.h"]
+        for tree_label, tree in (("cxx26", cur26), ("cxx17", cur17)):
+            for h in required_headers:
+                if not (tree / "include/kwik" / h).is_file():
+                    fail(f"{tree_label} SDK 缺少公共头 include/kwik/{h}")
+            tool = tree / "bin" / ("compile_js_bundle.exe" if os.name == "nt"
+                                   else "compile_js_bundle")
+            if not tool.is_file():
+                fail(f"{tree_label} SDK 缺少 bin/{tool.name}")
+            if not (tree / "share/cmake/kwik-ui/Bytecode.cmake").is_file():
+                fail(f"{tree_label} SDK 缺少 share/cmake/kwik-ui/Bytecode.cmake")
+            print(f"  [{tree_label}] 公共头 / compile_js_bundle / Bytecode.cmake 齐全 ✓")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         if args.cleanup_worktree:
@@ -237,6 +308,8 @@ def main():
     ap.add_argument("--only-hygiene", action="store_true",
                     help="只跑 1-3 步：发布一致性 + 转译自测 + 快照校验（CI 同口径）")
     ap.add_argument("--skip-smoke", action="store_true")
+    ap.add_argument("--validation", action="store_true",
+                    help="smoke 透传 --validation（开启 Vulkan 验证层）")
     ap.add_argument("--skip-install-diff", action="store_true",
                     help="跳过 install diff（本地快速回归）")
     ap.add_argument("--cleanup-worktree", action="store_true",
@@ -262,19 +335,24 @@ def main():
         if clang_tree.exists():
             step_build_ctest(clang_tree, "cxx17-clang", is_cxx17=True)
         if not args.skip_smoke:
-            step_smoke(CXX17_BUILD, "cxx17", is_cxx17=True)
-            step_smoke(CXX26_BUILD, "cxx26", is_cxx17=False)
-            if clang_tree.exists() and (clang_tree / "test/example.exe").exists():
-                step_smoke(clang_tree, "cxx17-clang", is_cxx17=True)
+            step_smoke(CXX17_BUILD, "cxx17", is_cxx17=True,
+                       validation=args.validation)
+            step_smoke(CXX26_BUILD, "cxx26", is_cxx17=False,
+                       validation=args.validation)
+            if clang_tree.exists() and (
+                    (clang_tree / "test/example.exe").exists()
+                    or (clang_tree / "test/example").exists()):
+                step_smoke(clang_tree, "cxx17-clang", is_cxx17=True,
+                           validation=args.validation)
     if not args.skip_install_diff:
         step_install_diff(args)
     if args.only_install_diff:
-        summary = "install 导出面零破坏"
+        summary = "双 std install 导出面零破坏"
     else:
         parts = ["发布卫生", "双 std build/ctest"]
         if not args.skip_smoke:
             parts.append("smoke")
-        parts.append("install 导出面零破坏" if not args.skip_install_diff else "install diff 已跳过")
+        parts.append("双 std install 导出面零破坏" if not args.skip_install_diff else "install diff 已跳过")
         summary = " + ".join(parts)
     print(f"\n===== 门禁全绿：{summary} =====")
 

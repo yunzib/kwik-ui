@@ -68,6 +68,10 @@ import kwik.render.command;          // FillRoundedRectCmd（按钮存活判据�
 import kwik.render.command_buffer;   // DisplayList（复合清单遍历）
 import kwik.render.backend;          // BackendType（157 RenderThread 失败路径行为锁）
 import kwik.render.render_thread;    // RenderThread（frameStats 扩展字段 / 157 生命周期行为锁）
+#if defined(KWIK_TEST_VULKAN)
+import kwik.render.vulkan.context;           // VulkanContext（158/161 帧槽/生命周期契约）
+import kwik.render.vulkan.backdrop_renderer; // BackdropRenderer（3 帧槽离屏目标 WAR 契约）
+#endif
 import kwik.render.text.pipeline;   // TextRenderPipeline（字形墨迹定位锁：真字体塑形）
 import kwik.render.text.types;      // TextLayoutConfig / ShapedGlyph（TextView 墨迹偏移行为锁）
 import kwik.element.typed_prop;    // TypedPropMap / PropEntry / PropType
@@ -4901,6 +4905,22 @@ static void test_render_thread_lifecycle_157() {
     }
 }
 
+// ── 行为锁: Vulkan 同步/生命周期契约（158/161）──
+// 3 帧在飞 = 3 套 backdrop 离屏目标（跨帧 WAR 修复契约）；无设备路径
+// resize/release/rebind/shutdown 安全失败且 shutdown 幂等。
+static void test_vulkan_sync_contract_161() {
+#if defined(KWIK_TEST_VULKAN)
+    CHECK(VulkanContext::kMaxFramesInFlight == 3);
+    CHECK(BackdropRenderer::frameSlotCount() == VulkanContext::kMaxFramesInFlight);
+    VulkanContext ctx;
+    CHECK(!ctx.resize(640, 480));            // 未初始化：无 surface/device，安全失败
+    ctx.releaseSurface();                    // 未初始化释放幂等
+    CHECK(!ctx.rebindSurface(nullptr, 640, 480));
+    ctx.shutdown();
+    ctx.shutdown();                          // 二次 shutdown 幂等
+#endif
+}
+
 // ── 行为锁: frameStats 扩展字段（阶段耗时/数据延迟/队列/GC）──
 // 未挂统计源返回 undefined；挂上 RenderThread 后各字段按写入值透出，
 // jsRender/reconcile/layout/paint/dataLatency/gc/queue 字段完整且可读。
@@ -8299,6 +8319,7 @@ int main() {
     test_clipboard_js_roundtrip();
     test_window_viewport_surface();
     test_render_thread_lifecycle_157();    // 157 渲染线程错误终态/等待/锁外回调/重启
+    test_vulkan_sync_contract_161();       // 158/161 Vulkan 帧槽 WAR 与生命周期契约
     test_frame_stats_extension();
     test_safe_area_surface();
     test_pointer_cursor_parse();

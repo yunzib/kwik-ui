@@ -38,25 +38,49 @@ set(KWIK_INC
 find_package(Threads REQUIRED)
 target_link_libraries(kwik-ui::kwik INTERFACE Threads::Threads)
 
-# ── 框架静态库（glob 兼容 Debug 后缀；SORT 后 ext_ 排在核心层之后）──
-file(GLOB _kwik_libs "${PACKAGE_PREFIX_DIR}/lib/libkwik_*.a")
-list(SORT _kwik_libs)
-# ── 三方静态库：quickjs / freetype / harfbuzz / nanosvg / TernMath ──
-# 命名 glob 兼容平台差异；依赖方向由追加序表达（被依赖者在后）
-file(GLOB _qjs_libs "${PACKAGE_PREFIX_DIR}/lib/libqjs*.a")
-file(GLOB _ft_libs "${PACKAGE_PREFIX_DIR}/lib/libfreetype*.a")
+# ── 框架静态库显式依赖序（GNU ld / lld 单遍：依赖者在前）──
+# ext_* → app → bridge → element → render → engine → platform → event →
+# core → utils / TernMath；不能按文件名字母序 sort（依赖倒置）。
+set(_kwik_libs "")
+foreach(_name IN ITEMS
+    kwik_ext_video kwik_ext_chart kwik_ext_gauge kwik_ext_g3d kwik_ext_trend
+    kwik_ext_codeeditor kwik_ext_richtext
+    kwik_app kwik_bridge kwik_element kwik_render kwik_engine kwik_platform
+    kwik_event kwik_core kwik_utils TernMath)
+    file(GLOB _one "${PACKAGE_PREFIX_DIR}/lib/lib${_name}*.a")
+    list(APPEND _kwik_libs ${_one})
+endforeach()
+# 三方静态库：quickjs / harfbuzz / freetype / nanosvg / fastgltf / simdjson / FFmpeg
+file(GLOB _qjs_libc_libs "${PACKAGE_PREFIX_DIR}/lib/libqjs-libc*.a")
+file(GLOB _qjs_all "${PACKAGE_PREFIX_DIR}/lib/libqjs*.a")
+list(REMOVE_ITEM _qjs_all ${_qjs_libc_libs})
 file(GLOB _hb_libs "${PACKAGE_PREFIX_DIR}/lib/libharfbuzz*.a")
+file(GLOB _ft_libs "${PACKAGE_PREFIX_DIR}/lib/libfreetype*.a")
+file(GLOB _svgrast_libs "${PACKAGE_PREFIX_DIR}/lib/libnanosvgrast*.a")
 file(GLOB _svg_libs "${PACKAGE_PREFIX_DIR}/lib/libnanosvg*.a")
-file(GLOB _tern_libs "${PACKAGE_PREFIX_DIR}/lib/libTernMath*.a")
-
-target_link_libraries(kwik-ui::kwik INTERFACE
-    ${_kwik_libs} ${_qjs_libs} ${_ft_libs} ${_hb_libs} ${_svg_libs} ${_tern_libs})
+list(REMOVE_ITEM _svg_libs ${_svgrast_libs})
+file(GLOB _gltf_libs "${PACKAGE_PREFIX_DIR}/lib/libfastgltf*.a")
+file(GLOB _simdjson_libs "${PACKAGE_PREFIX_DIR}/lib/libsimdjson*.a")
+set(_ff_libs "")
+foreach(_ff IN ITEMS avformat avcodec swscale swresample avutil)
+    file(GLOB _ff_one "${PACKAGE_PREFIX_DIR}/lib/lib${_ff}*.a")
+    list(APPEND _ff_libs ${_ff_one})
+endforeach()
+list(APPEND _kwik_libs ${_qjs_libc_libs} ${_qjs_all} ${_hb_libs} ${_ft_libs}
+     ${_svgrast_libs} ${_svg_libs} ${_gltf_libs} ${_simdjson_libs} ${_ff_libs})
+target_link_libraries(kwik-ui::kwik INTERFACE ${_kwik_libs})
 unset(_kwik_libs)
-unset(_qjs_libs)
-unset(_ft_libs)
+unset(_one)
+unset(_qjs_libc_libs)
+unset(_qjs_all)
 unset(_hb_libs)
+unset(_ft_libs)
+unset(_svgrast_libs)
 unset(_svg_libs)
-unset(_tern_libs)
+unset(_gltf_libs)
+unset(_simdjson_libs)
+unset(_ff_libs)
+unset(_ff_one)
 
 # ── Vulkan（渲染后端）：找不到时留 stub（纯逻辑消费方可不用）──
 find_package(Vulkan QUIET)
@@ -65,6 +89,11 @@ if(Vulkan_FOUND)
   target_link_libraries(kwik-ui::kwik INTERFACE Vulkan::Vulkan)
 else()
   kwik_stub_tgt(Vulkan::Vulkan)
+endif()
+
+# Windows 平台/FFmpeg 静态依赖
+if(WIN32)
+  target_link_libraries(kwik-ui::kwik INTERFACE gdi32 user32 ws2_32 bcrypt ole32)
 endif()
 
 # ── Linux 显示栈：按 SDK 构建后端带依赖 ──
@@ -88,6 +117,12 @@ unset(KWIK_INC)
 
 # 快照线是 C++17 经典 TU：消费方按 cxx_std_17 编译即可
 target_compile_features(kwik-ui::kwik INTERFACE cxx_std_17)
+
+# ── compile_js_bundle 工具（用户通过 kwik_js() 调用；与 cxx26 同口径）──
+add_executable(kwik-ui::compile_js_bundle IMPORTED)
+set_target_properties(kwik-ui::compile_js_bundle PROPERTIES
+    IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/bin/compile_js_bundle${CMAKE_EXECUTABLE_SUFFIX}")
+include("${CMAKE_CURRENT_LIST_DIR}/Bytecode.cmake")
 
 set(kwik-ui_LIBRARIES kwik-ui::kwik)
 check_required_components(kwik-ui)

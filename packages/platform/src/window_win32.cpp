@@ -153,8 +153,8 @@ bool PlatformWindowWin32::Create(const std::string &title, int width, int height
         }
     }
 
-    // 注册窗口类（图标在窗口创建后按 options.iconPath 应用——类可能已被
-    // 前一个窗口注册，SetClassLongPtrW 是可靠路径；此处只建类）
+    // 注册窗口类（图标在窗口创建后按 options.iconPath 用每窗 WM_SETICON
+    // 应用——不写共享类图标，避免多窗口互相覆盖/释放后类指向悬空句柄）
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(WNDCLASSEXW);
     wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -261,8 +261,8 @@ void PlatformWindowWin32::Destroy() {
         g_windowMap.erase(hwnd_);
         hwnd_ = nullptr;
     }
-    // 图标句柄随窗口销毁后释放（SetClassLongPtr 的类图标指向本窗口句柄，
-    // 下一个窗口创建时会重新设置；类注册图标不能早于窗口销毁释放）
+    // 图标仅经 WM_SETICON 挂在各窗口上：窗口销毁后即可安全释放本窗句柄，
+    // 不触碰全局窗口类图标（多窗口互不影响）。
     auto freeIcon = [](HICON &h) {
         if (h) {
             DestroyIcon(h);
@@ -439,7 +439,7 @@ void PlatformWindowWin32::CloseWindow() {
 
 bool PlatformWindowWin32::SetWindowIcon(const std::string &path) { return ApplyIconPath(path); }
 
-// 加载 .ico 并应用到窗口 + 窗口类（任务栏/Alt-Tab 走类图标，标题栏走窗口图标）
+// 加载 .ico 并应用到本窗口（每窗 WM_SETICON；任务栏/Alt-Tab 读取本窗大/小图标）
 bool PlatformWindowWin32::ApplyIconPath(const std::string &path) {
     if (!hwnd_ || path.empty()) return false;
     std::wstring wpath = Utf8ToWide(path);
@@ -471,21 +471,16 @@ bool PlatformWindowWin32::ApplyIconResource(int id) {
     return ApplyIconHandles(big, small);
 }
 
-// 应用图标句柄对：替换成员 → WM_SETICON + 类图标 → 释放旧句柄
-// （窗口/类不能指向已销毁图标，先应用后释放；文件/资源两路径共用）
+// 应用图标句柄对：替换成员 → 仅本窗 WM_SETICON → 释放旧句柄
+// （不写共享窗口类图标：多窗口各自持有一对 HICON，互不覆盖，析构时
+//   本窗销毁后释放也不会令类图标悬空；先应用后释放旧句柄）
 bool PlatformWindowWin32::ApplyIconHandles(HICON big, HICON small) {
     if (!big && !small) return false;
     HICON oldBig = hIconLarge_, oldSmall = hIconSmall_;
     hIconLarge_ = big;
     hIconSmall_ = small;
-    if (big) {
-        SendMessageW(hwnd_, WM_SETICON, ICON_BIG, (LPARAM)big);
-        SetClassLongPtrW(hwnd_, GCLP_HICON, (LONG_PTR)big);
-    }
-    if (small) {
-        SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, (LPARAM)small);
-        SetClassLongPtrW(hwnd_, GCLP_HICONSM, (LONG_PTR)small);
-    }
+    if (big) SendMessageW(hwnd_, WM_SETICON, ICON_BIG, (LPARAM)big);
+    if (small) SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, (LPARAM)small);
     if (oldBig && oldBig != big) DestroyIcon(oldBig);
     if (oldSmall && oldSmall != small) DestroyIcon(oldSmall);
     return true;
@@ -1274,8 +1269,9 @@ bool PlatformWindowWin32::GetClipboardText(std::string &out) {
     return true;
 }
 
-void PlatformWindowWin32::SetClipboardText(const std::string &text) {
-    if (!OpenClipboard(hwnd_)) return;
+bool PlatformWindowWin32::SetClipboardText(const std::string &text) {
+    if (!OpenClipboard(hwnd_)) return false;
+    bool ok = false;
     // 先分配/编码/锁定全部就绪，再清空贴入——任一步失败旧剪贴板原样保留
     int wlen = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
     if (wlen > 0) {
@@ -1284,17 +1280,22 @@ void PlatformWindowWin32::SetClipboardText(const std::string &text) {
                 MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, w, wlen);
                 GlobalUnlock(h);
                 EmptyClipboard();
-                if (!SetClipboardData(CF_UNICODETEXT, h)) GlobalFree(h);    // 贴入失败：系统不接管，自行释放
-                CloseClipboard();
-                return;
+                if (SetClipboardData(CF_UNICODETEXT, h)) {
+                    ok = true;
+                } else {
+                    GlobalFree(h);    // 贴入失败：系统不接管，自行释放
+                }
+            } else {
+                GlobalFree(h);    // 锁失败：释放内存，剪贴板原样保留
             }
-            GlobalFree(h);    // 锁失败：释放内存，剪贴板原样保留
         }
     }
     CloseClipboard();
+    return ok;
 }
 
 bool PlatformWindowWin32::GetClipboardCustom(const char *fmtName, std::string &out) {
+    if (!fmtName || !*fmtName) return false;
     UINT f = RegisterClipboardFormatA(fmtName);
     if (!f || !OpenClipboard(hwnd_)) return false;
     HANDLE h = GetClipboardData(f);
@@ -1313,21 +1314,26 @@ bool PlatformWindowWin32::GetClipboardCustom(const char *fmtName, std::string &o
 }
 
 bool PlatformWindowWin32::SetClipboardCustom(const char *fmtName, const std::string &bytes) {
+    if (!fmtName || !*fmtName) return false;
     UINT f = RegisterClipboardFormatA(fmtName);
     if (!f || bytes.empty() || !OpenClipboard(hwnd_)) return false;
+    bool ok = false;
     // 不 EmptyClipboard：向当前剪贴板追加格式（调用方先写 CF_UNICODETEXT 再追加本格式）
     if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes.size())) {
         if (void *p = GlobalLock(h)) {
             memcpy(p, bytes.data(), bytes.size());
             GlobalUnlock(h);
-            if (!SetClipboardData(f, h)) GlobalFree(h);    // 贴入失败：系统不接管，自行释放
-            CloseClipboard();
-            return true;
+            if (SetClipboardData(f, h)) {
+                ok = true;
+            } else {
+                GlobalFree(h);    // 贴入失败：系统不接管，自行释放
+            }
+        } else {
+            GlobalFree(h);
         }
-        GlobalFree(h);
     }
     CloseClipboard();
-    return false;
+    return ok;
 }
 
 void PlatformWindowWin32::SetRawEventCallback(PlatformWindow::RawEventCallback callback) {

@@ -29,46 +29,52 @@ set(KWIK_INC
 find_package(Threads REQUIRED)
 target_link_libraries(kwik-ui::kwik INTERFACE Threads::Threads)
 
-# SDK 静态库先挂接（必须在 Vulkan 之前）——顺序纪律：GNU ld 单遍处理归档，
-# vulkan-1.lib 若在前，读到它时 vk* 尚无未定义引用，其成员不会被拉取，
-# 随后 libkwik_render.a 产生的 vk* 引用将落空。主构建 CMake 能按静态库
-# 依赖重排（INTERFACE 目标挂到静态库之后），此处无重排待遇，靠调用序保序
-file(GLOB _kwik_libs "${PACKAGE_PREFIX_DIR}/lib/libkwik_*.a")
-list(SORT _kwik_libs)
-# 三方依赖按库族 glob：Debug 构建会带 d 后缀（如 libfreetyped.a），
-# 硬编码单一文件名在 Debug/Release 间必有一侧链接失败
-file(GLOB _qjs_libs "${PACKAGE_PREFIX_DIR}/lib/libqjs*.a")
-file(GLOB _ft_libs "${PACKAGE_PREFIX_DIR}/lib/libfreetype*.a")
+# SDK 静态库显式依赖序（GNU ld / lld 单遍扫描依赖者在前）：
+#   ext_*（最终使用方）→ app → bridge → element → render → engine →
+#   platform → event → core → utils / TernMath → 三方库。
+# 不能按文件名字母序 glob sort：字母序会把扩展/核心层依赖关系倒置。
+# 同时必须排在 Vulkan 之前，否则 vk* 引用无人拉取（历史归档顺序缺陷）。
+set(_kwik_libs "")
+foreach(_name IN ITEMS
+    kwik_ext_video kwik_ext_chart kwik_ext_gauge kwik_ext_g3d kwik_ext_trend
+    kwik_ext_codeeditor kwik_ext_richtext
+    kwik_app kwik_bridge kwik_element kwik_render kwik_engine kwik_platform
+    kwik_event kwik_core kwik_utils TernMath)
+    file(GLOB _one "${PACKAGE_PREFIX_DIR}/lib/lib${_name}*.a")
+    list(APPEND _kwik_libs ${_one})
+endforeach()
+# 三方依赖按库族 glob 兼容 Debug d 后缀；依赖者必须排在提供者之前
+file(GLOB _qjs_libc_libs "${PACKAGE_PREFIX_DIR}/lib/libqjs-libc*.a")
+file(GLOB _qjs_all "${PACKAGE_PREFIX_DIR}/lib/libqjs*.a")
+list(REMOVE_ITEM _qjs_all ${_qjs_libc_libs})
 file(GLOB _hb_libs "${PACKAGE_PREFIX_DIR}/lib/libharfbuzz*.a")
+file(GLOB _ft_libs "${PACKAGE_PREFIX_DIR}/lib/libfreetype*.a")
+file(GLOB _svgrast_libs "${PACKAGE_PREFIX_DIR}/lib/libnanosvgrast*.a")
 file(GLOB _svg_libs "${PACKAGE_PREFIX_DIR}/lib/libnanosvg*.a")
-# 扩展三方（Extension.cmake 随扩展安装；TernMath 为 Chart/G3D 数学依赖，
-# 归档已装但此前不进链接行——装扩展后消费者必炸）
-file(GLOB _tern_libs "${PACKAGE_PREFIX_DIR}/lib/libTernMath*.a")
-# fastgltf 在前、simdjson 殿后（fastgltf 用 simdjson 符号，单遍序依赖者在后）
-file(GLOB _gltf_libs "${PACKAGE_PREFIX_DIR}/lib/libfastgltf*.a"
-                     "${PACKAGE_PREFIX_DIR}/lib/libsimdjson*.a")
-# FFmpeg 五件套显式保序（字母序 = avcodec 在 avformat 前 = 倒置）：
-# avformat → avcodec → swscale → swresample → avutil（Extension.cmake:16 同款注释）
+list(REMOVE_ITEM _svg_libs ${_svgrast_libs})
+file(GLOB _gltf_libs "${PACKAGE_PREFIX_DIR}/lib/libfastgltf*.a")
+file(GLOB _simdjson_libs "${PACKAGE_PREFIX_DIR}/lib/libsimdjson*.a")
+# FFmpeg 五件套显式保序：avformat → avcodec → swscale → swresample → avutil
 set(_ff_libs "")
 foreach(_ff IN ITEMS avformat avcodec swscale swresample avutil)
-    if(EXISTS "${PACKAGE_PREFIX_DIR}/lib/lib${_ff}.a")
-        list(APPEND _ff_libs "${PACKAGE_PREFIX_DIR}/lib/lib${_ff}.a")
-    endif()
+    file(GLOB _ff_one "${PACKAGE_PREFIX_DIR}/lib/lib${_ff}*.a")
+    list(APPEND _ff_libs ${_ff_one})
 endforeach()
-list(APPEND _kwik_libs ${_qjs_libs} ${_ft_libs} ${_hb_libs} ${_svg_libs}
-     ${_tern_libs} ${_gltf_libs} ${_ff_libs})
-# 顺序纪律：SDK 静态库先挂接（必须在 Vulkan 之前）——GNU ld 单遍处理归档，
-# vulkan-1.lib 若在前，读到它时 vk* 尚无未定义引用，其成员不会被拉取，
-# 随后 libkwik_render.a 产生的 vk* 引用将落空。主构建 CMake 能按静态库
-# 依赖重排（INTERFACE 目标挂到静态库之后），此处无重排待遇，靠调用序保序。
-# 追加序同为"依赖者在后"：扩展归档在 libkwik_* glob 内（SORT 后 ext_ 排在
-# 核心层之后），TernMath/fastgltf/simdjson/ffmpeg 均为其被依赖方殿后
+list(APPEND _kwik_libs ${_qjs_libc_libs} ${_qjs_all} ${_hb_libs} ${_ft_libs}
+     ${_svgrast_libs} ${_svg_libs} ${_gltf_libs} ${_simdjson_libs} ${_ff_libs})
 target_link_libraries(kwik-ui::kwik INTERFACE ${_kwik_libs})
 unset(_kwik_libs)
-unset(_qjs_libs)
-unset(_ft_libs)
+unset(_one)
+unset(_qjs_libc_libs)
+unset(_qjs_all)
 unset(_hb_libs)
+unset(_ft_libs)
+unset(_svgrast_libs)
 unset(_svg_libs)
+unset(_gltf_libs)
+unset(_simdjson_libs)
+unset(_ff_libs)
+unset(_ff_one)
 
 find_package(Vulkan QUIET)
 if(Vulkan_FOUND)
@@ -78,19 +84,21 @@ else()
   kwik_stub_tgt(Vulkan::Vulkan)
 endif()
 
+# Windows 平台/FFmpeg 静态依赖（MinGW 消费者同样需要）
+if(WIN32)
+  target_link_libraries(kwik-ui::kwik INTERFACE gdi32 user32 ws2_32 bcrypt ole32)
+endif()
+
 target_include_directories(kwik-ui::kwik INTERFACE ${KWIK_INC})
 unset(KWIK_INC)
 
 target_compile_features(kwik-ui::kwik INTERFACE cxx_std_26)
 
-# ── GCC 链接口径（主构建 add_link_options 同款，消费者无法继承目录属性）──
-# -static：GCC 运行时三件套内嵌（libstdc++-6/libgcc_s_seh/libwinpthread-1），
-#          单 exe 分发；系统 DLL 与 vulkan-1 等导入库不受影响
-# --allow-multiple-definition：GCC16 模块+PE：模块接口的 inline 函数局部
-#          静态（shared_ptr __tag / textLayoutEpochRef 等）在消费者重编译的
-#          .cppm.obj 与 SDK 库成员中重复实例化为强符号。同一实体语义安全，
-#          先放行（根因跟踪挂主构建任务清单）
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+# ── MinGW GCC 链接口径（仅 MinGW；Linux GCC 不可 -static，否则
+#    libvulkan.so/libwayland-client.so 动态库链接失败）──
+# -static：GCC 运行时三件套内嵌（libstdc++-6/libgcc_s_seh/libwinpthread-1）
+# --allow-multiple-definition：GCC16 模块+PE inline 局部静态重复实例化
+if(MINGW)
     add_link_options(-static -Wl,--allow-multiple-definition
                      "$<$<CONFIG:Release>:-Wl,--gc-sections>")
 endif()

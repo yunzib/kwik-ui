@@ -262,6 +262,7 @@ if(PROJECT_IS_TOP_LEVEL)
     install(FILES
         "${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfig.cmake"
         "${CMAKE_CURRENT_BINARY_DIR}/kwik-uiConfigVersion.cmake"
+        "${PROJECT_SOURCE_DIR}/cmake/Bytecode.cmake"
         DESTINATION share/cmake/kwik-ui)
 endif()
 

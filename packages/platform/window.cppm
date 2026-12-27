@@ -379,8 +379,12 @@ public:
 
     /**
      * @brief 写入剪贴板文本（UTF-8）
+     * @return true = 已写入；false = 平台不支持/打开或分配失败
      */
-    virtual void SetClipboardText(const std::string &text) {}
+    virtual bool SetClipboardText(const std::string &text) {
+        (void)text;
+        return false;
+    }
 
     /**
      * @brief 读取剪贴板自定义格式数据（应用注册格式，字节序列）

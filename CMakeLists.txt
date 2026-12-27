@@ -44,9 +44,17 @@ endif()
 #   "Release"     — O3 + LTO + gc-sections (~3-4 MB)
 #   "MinSizeRel"  — Os + LTO + gc-sections (~2-3 MB)
 # ============================================================================
-set(KWIK_BUILD_TYPE "Debug" CACHE STRING "Debug | Release | MinSizeRel")
-set_property(CACHE KWIK_BUILD_TYPE PROPERTY STRINGS Debug Release MinSizeRel)
-set(CMAKE_BUILD_TYPE "${KWIK_BUILD_TYPE}" CACHE STRING "" FORCE)
+# 兼容两套入口：显式 -DKWIK_BUILD_TYPE=... 优先；未指定时沿用显式
+# -DCMAKE_BUILD_TYPE=...（不再被默认 Debug 覆盖）；两者都未给才默认 Debug。
+set(KWIK_BUILD_TYPE "" CACHE STRING "Debug | Release | MinSizeRel（空 = 跟随 CMAKE_BUILD_TYPE，默认 Debug）")
+set_property(CACHE KWIK_BUILD_TYPE PROPERTY STRINGS "" Debug Release MinSizeRel)
+if(KWIK_BUILD_TYPE STREQUAL "")
+    if(NOT CMAKE_BUILD_TYPE)
+        set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Debug | Release | MinSizeRel" FORCE)
+    endif()
+else()
+    set(CMAKE_BUILD_TYPE "${KWIK_BUILD_TYPE}" CACHE STRING "" FORCE)
+endif()
 # ── Debug flags ──────────────────────────────────────────
 set(CMAKE_CXX_FLAGS_DEBUG   "-g -Og"       CACHE STRING "")
 set(CMAKE_C_FLAGS_DEBUG     "-g -Og"       CACHE STRING "")
@@ -156,6 +164,11 @@ if(KWIK_BUILD_STD STREQUAL "cxx17")
     endif()
     # 三方依赖（与主线同一入口；vendored 纯 CMake，与构建标准无关）
     include(cmake/Dependencies.cmake)
+    # 消费侧 JS 字节码工具（kwik_js / compile_js_bundle）——cxx17 SDK 同等交付
+    include(cmake/Bytecode.cmake)
+    if(PROJECT_IS_TOP_LEVEL)
+        add_subdirectory(tools)
+    endif()
     # 全包构建（快照 TU → 分层库 + chart/gauge 扩展 + 聚合 + 例程/单测）
     include(cmake/KwikCxx17Packages.cmake)
     message(STATUS "========================================")
@@ -304,6 +317,10 @@ install(FILES
 install(FILES
     include/kwik/app_js.h
     include/kwik/bytecode_module.h
+    include/kwik/c_bridge.h
+    include/kwik/kwikui_exports.h
+    include/kwik/compat.h
+    include/kwik/std_umbrella.h
     DESTINATION include/kwik
 )
 
