@@ -1339,6 +1339,78 @@ static void test_source_registry_and_writers() {
     registry.clear();
 }
 
+// ── 行为锁: 151 SourceRegistry 通知生命周期 ──
+// ① dispatch 丢任务/抛异常时 pending 必须释放（否则同名源后续通知永久被吞）；
+// ② refresh 逐个按 token 校验存活：前一个回调 detach/销毁后续 owner 后不得
+//    再调用已快照的悬空 capture-this 回调。
+static void test_source_registry_lifecycle_151() {
+    // ① dispatch 直接丢弃任务
+    {
+        SourceRegistry reg;
+        int dispatched = 0;
+        reg.setDispatch([&](std::function<void()>) { ++dispatched; });
+        int refreshed = 0;
+        reg.attach("drop151", [&]() { ++refreshed; });
+        auto w = reg.value("drop151");
+        CHECK(w.set(DataValue(1)));
+        CHECK(dispatched == 1);
+        CHECK(w.set(DataValue(2)));    // 修复前 pending 残留 → dispatched 仍 1
+        CHECK(dispatched == 2);
+        CHECK(refreshed == 0);
+        std::vector<std::function<void()>> tasks;
+        reg.setDispatch([&](std::function<void()> t) { tasks.push_back(std::move(t)); });
+        CHECK(w.set(DataValue(3)));
+        CHECK(tasks.size() == 1);
+        if (!tasks.empty()) tasks[0]();
+        CHECK(refreshed == 1);
+    }
+    // ② dispatch 抛 C++ 异常：不穿透、pending 清理后可继续投递
+    {
+        SourceRegistry reg;
+        int attempts = 0;
+        reg.setDispatch([&](std::function<void()>) {
+            ++attempts;
+            throw std::runtime_error("dispatch fail");
+        });
+        auto w = reg.value("throw151");
+        bool threw = false;
+        try {
+            w.set(DataValue(1));
+        } catch (...) {
+            threw = true;
+        }
+        CHECK(!threw);
+        CHECK(attempts == 1);
+        try {
+            w.set(DataValue(2));
+        } catch (...) {
+            threw = true;
+        }
+        CHECK(!threw);
+        CHECK(attempts == 2);
+    }
+    // ③ refresh 期间 detach 后续 owner：不得调用已失效回调
+    {
+        SourceRegistry reg;
+        std::vector<std::function<void()>> tasks;
+        reg.setDispatch([&](std::function<void()> t) { tasks.push_back(std::move(t)); });
+        bool first = false, second = false;
+        std::uint64_t token2 = 0;
+        const auto token1 = reg.attach("snap151", [&]() {
+            first = true;
+            reg.detach(token2);    // 模拟第一个 refresh 触发树重建销毁后续 owner
+        });
+        token2 = reg.attach("snap151", [&]() { second = true; });
+        auto w = reg.value("snap151");
+        CHECK(w.set(DataValue(1)));
+        CHECK(tasks.size() == 1);
+        if (!tasks.empty()) tasks[0]();
+        CHECK(first);
+        CHECK(!second);    // 修复前快照已拷贝 std::function → 仍调用已 detach 回调
+        reg.detach(token1);
+    }
+}
+
 // ── Native Source：Table/LazyList/Chart 适配 + JS 只读快照 ──
 static void test_native_sources_in_components() {
     JSContext *c = g_ctx->getPtr();
@@ -1695,6 +1767,120 @@ globalThis.__viewNoChild = () => ({ type: 'View', props: { id: 'v' } });
         }
     }
 
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 151 reconcile 异常边界 + 事件键移除清理 ──
+// ① 非法数值串抛异常不得穿出 reconcile（旧 View 保留/树不被半更新/绑定不断）；
+// ② parseViewProps 的 std::stof 换非抛出解析（非法 width/transform 忽略）；
+// ③ reconcile 移除 onClick 等事件键时旧 lambda/JSValue 必须清空。
+static void test_reconcile_exception_and_handlers_151() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    CHECK(eval_module("reconcile_151_fixture.mjs", R"JS(
+import { Root, View, Button, State, ref } from 'kwikui';
+const s = new State({ w: 120 });
+globalThis.__setW151 = (v) => { s.w = v; };
+globalThis.__clicks151 = 0;
+globalThis.__tree151 = () => Root(View({ id: 'root', width: 300, height: 200 }, [
+  View({ id: 'target', width: ref(s, 'w'), height: 20 }),
+  Button({ id: 'btn', text: 'go', onClick: () => { __clicks151++; } }),
+]));
+globalThis.__treeBadShadow151 = () => Root(View({ id: 'root', width: 300, height: 200 }, [
+  View({ id: 'target', width: ref(s, 'w'), height: 20, shadow: '0 0 abc' }),
+  Button({ id: 'btn', text: 'go' }),
+]));
+globalThis.__treeBadScalar151 = () => Root(View({ id: 'root', width: 300, height: 200 }, [
+  View({ id: 'target', width: 'abc', height: '1x', transform: 'bad,1' }),
+  Button({ id: 'btn', text: 'go' }),
+]));
+export default null;
+)JS"));
+
+    JSValue d1 = callGlobalValue(c, "__tree151");
+    CHECK(!JS_IsException(d1));
+    JSValueRef n1(c, d1);    // 接管 d1
+    auto root = ElementParser::parseNode(n1);
+    CHECK(root != nullptr);
+    View *rootPtr = root.get();
+    View *target = root ? root->findById("target") : nullptr;
+    auto *btn = root ? dynamic_cast<Button *>(root->findById("btn")) : nullptr;
+    CHECK(target && btn);
+    CHECK(target && target->props.width.has_value() && *target->props.width == 120.0f);
+    CHECK(btn && btn->handlers.onClick);
+    if (btn && btn->handlers.onClick) btn->handlers.onClick(PointerArgs{});
+    CHECK(globalInt(c, "__clicks151") == 1);
+
+    // ① parseShadow 抛 C++ 异常：reconcile 节点边界收场，保留旧树/旧节点
+    JSValue d2 = callGlobalValue(c, "__treeBadShadow151");
+    CHECK(!JS_IsException(d2));
+    auto root2 = ElementParser::reconcile(c, d2, std::move(root));
+    JS_FreeValue(c, d2);
+    CHECK(root2 != nullptr && root2.get() == rootPtr);
+    View *target2 = root2 ? root2->findById("target") : nullptr;
+    auto *btn2 = root2 ? dynamic_cast<Button *>(root2->findById("btn")) : nullptr;
+    CHECK(target2 == target && btn2 == btn);
+    CHECK(target2 && target2->props.width.has_value() && *target2->props.width == 120.0f);
+    // 异常前未解绑：State→View 增量绑定仍有效（旧 BindingRegistry 条目未悬空）
+    {
+        JSValue num = JS_NewInt32(c, 140);
+        callGlobalVoid(c, "__setW151", 1, &num);
+        JS_FreeValue(c, num);
+        CHECK(target2 && target2->props.width.has_value() && *target2->props.width == 140.0f);
+    }
+    // ② 同一轮里后续节点照常 reconcile：onClick 已移除 → 旧 handler 清空
+    CHECK(btn2 && !btn2->handlers.onClick);
+
+    // ③ 非抛出解析：非法 width/height/transform 忽略，不崩溃且节点复用
+    JSValue d3 = callGlobalValue(c, "__treeBadScalar151");
+    CHECK(!JS_IsException(d3));
+    auto root3 = ElementParser::reconcile(c, d3, std::move(root2));
+    JS_FreeValue(c, d3);
+    CHECK(root3 != nullptr && root3.get() == rootPtr);
+    View *target3 = root3 ? root3->findById("target") : nullptr;
+    CHECK(target3 == target);
+    CHECK(target3 && !target3->props.width.has_value());
+    CHECK(target3 && !target3->props.height.has_value());
+    CHECK(target3 && !target3->props.transform.has_value());
+
+    // ④ 事件键部分移除：保留键仍有回调，移除键为空；全移除后清空
+    CHECK(eval_module("handler_rebind_151.mjs", R"JS(
+import { View } from 'kwikui';
+globalThis.__hClicks = 0;
+globalThis.__nodeFull = () => View({ id: 'h', onClick: () => { __hClicks++; }, onLongPress: () => true, onHoverEnter: () => true });
+globalThis.__nodePartial = () => View({ id: 'h', onLongPress: () => true });
+globalThis.__nodeEmpty = () => View({ id: 'h' });
+export default null;
+)JS"));
+    JSValue h1 = callGlobalValue(c, "__nodeFull");
+    JSValueRef hn1(c, h1);
+    auto hView = ElementParser::parseNode(hn1);
+    CHECK(hView != nullptr);
+    View *hPtr = hView.get();
+    CHECK(hView && hView->handlers.onClick && hView->handlers.onLongPress && hView->handlers.onHoverEnter);
+    if (hView && hView->handlers.onClick) hView->handlers.onClick(PointerArgs{});
+    CHECK(globalInt(c, "__hClicks") == 1);
+
+    JSValue h2 = callGlobalValue(c, "__nodePartial");
+    auto hView2 = ElementParser::reconcile(c, h2, std::move(hView));
+    JS_FreeValue(c, h2);
+    CHECK(hView2 != nullptr && hView2.get() == hPtr);
+    CHECK(hView2 && !hView2->handlers.onClick);
+    CHECK(hView2 && !hView2->handlers.onHoverEnter);
+    CHECK(hView2 && hView2->handlers.onLongPress);
+
+    JSValue h3 = callGlobalValue(c, "__nodeEmpty");
+    auto hView3 = ElementParser::reconcile(c, h3, std::move(hView2));
+    JS_FreeValue(c, h3);
+    CHECK(hView3 != nullptr && hView3.get() == hPtr);
+    CHECK(hView3 && !hView3->handlers.onClick && !hView3->handlers.onLongPress && !hView3->handlers.onHoverEnter);
+
+    root3.reset();
+    hView3.reset();
     setRegisteredRegistry(nullptr);
     teardown_callbacks();
 }
@@ -3030,6 +3216,140 @@ static void test_bytecode_module_loader_150() {
     bc.registerBytecodeModules(modules, 2);
     CHECK(bc.evalBytecodeModule("entry.mjs"));
     CHECK(globalInt(bc.getPtr(), "__bcValue") == 42);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 151 HostState GC root + 同名替换/清理安全 ──
+// HostState 对象在 JS 侧无强引用时不得被 GC finalizer 释放（否则宿主裸
+// StateData* 写入 UAF）；clear 先移表再释放根引用避免 finalizer 重入。
+static void test_host_state_lifecycle_151() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    CHECK(eval_module("host_state_151.mjs", R"JS(
+import { HostState } from 'kwikui';
+globalThis.__makeRooted = () => {
+  const h = new HostState('rooted151', { v: 1 });
+  globalThis.__rootedWeak = new WeakRef(h);
+};
+globalThis.__readRooted = () => {
+  const h = globalThis.__rootedWeak && globalThis.__rootedWeak.deref();
+  return h ? Number(h.v) : -999;
+};
+globalThis.__replaceDup = () => { globalThis.__dupHolder = new HostState('dup151', { v: 1 }); };
+export default null;
+)JS"));
+    callGlobalVoid(c, "__makeRooted");
+    JS_RunGC(JS_GetRuntime(c));
+    CHECK(HostStateRegistry::has(c, "rooted151"));    // GC root 钉住：无 JS 强引用仍存活
+    CHECK(HostStateRegistry::setNumber(c, "rooted151", "v", 7));
+    CHECK(callGlobalInt(c, "__readRooted") == 7);
+
+    // 同名替换：释放旧根不损坏新登记
+    callGlobalVoid(c, "__replaceDup");
+    CHECK(HostStateRegistry::has(c, "dup151"));
+    callGlobalVoid(c, "__replaceDup");
+    JS_RunGC(JS_GetRuntime(c));
+    CHECK(HostStateRegistry::has(c, "dup151"));
+    CHECK(HostStateRegistry::setNumber(c, "dup151", "v", 9));
+
+    HostStateRegistry::clear(c);
+    CHECK(!HostStateRegistry::has(c, "rooted151"));
+    CHECK(!HostStateRegistry::has(c, "dup151"));
+    JS_RunGC(JS_GetRuntime(c));    // 根释放后 finalizer 正常回收，无重入崩溃
+    teardown_callbacks();
+}
+
+// ── 行为锁: 151 Channel 生命周期（jsSend 快照/异常、HMR 旧 ctx 丢弃、投递锁）──
+static void test_channel_lifecycle_151() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    // ① jsSend：C++ on handler 表快照迭代（重入注册不失效）+ 异常不穿透
+    auto hits = std::make_shared<int>(0);
+    auto reentrantHits = std::make_shared<int>(0);
+    Channel::on("e4:cpp151", [hits, reentrantHits](const Channel::Data &) {
+        ++(*hits);
+        Channel::on("e4:cpp151", [reentrantHits](const Channel::Data &) { ++(*reentrantHits); });
+        throw std::runtime_error("cpp handler boom");
+    });
+    Channel::on("e4:cpp151", [hits](const Channel::Data &) { ++(*hits); });
+    CHECK(eval_module("channel_cpp_151.mjs", R"JS(
+import { channel } from 'kwikui';
+channel.send('e4:cpp151', 1);
+channel.send('e4:cpp151', 2);
+export default null;
+)JS"));
+    CHECK(!JS_HasException(c));
+    CHECK(*hits == 4);              // 两轮 × 原有两个 handler；抛异常后后续照常调用
+    CHECK(*reentrantHits == 1);     // 第二轮快照含第一轮重入注册者（不含当轮新注册）
+
+    // ② HMR 世代：旧 ctx 的迟到异步 responder 不再投递任务
+    auto savedResponder = std::make_shared<Channel::Responder>();
+    Channel::handle("e4:async_stale_151", [savedResponder](const Channel::Data &, Channel::Responder respond) {
+        *savedResponder = std::move(respond);
+    });
+    CHECK(eval_module("channel_async_stale_151.mjs", R"JS(
+import { channel } from 'kwikui';
+channel.call('e4:async_stale_151', 'x').then(() => {}, () => {});
+export default null;
+)JS"));
+    CHECK(static_cast<bool>(*savedResponder));
+    Channel::shutdown(c);
+    int posts = 0;
+    std::vector<std::function<void()>> tasks;
+    Channel::init(c, [&](std::function<void()> task) {
+        ++posts;
+        tasks.push_back(std::move(task));
+    }, nullptr);
+    (*savedResponder)(Channel::Data(std::string("late")));
+    CHECK(posts == 0);    // 旧世代 responder 直接丢弃（修复前会投递旧 ctx 任务）
+
+    // 当前世代异步 responder 正常投递 + resolve
+    auto liveResponder = std::make_shared<Channel::Responder>();
+    Channel::handle("e4:async_live_151", [liveResponder](const Channel::Data &, Channel::Responder respond) {
+        *liveResponder = std::move(respond);
+    });
+    CHECK(eval_module("channel_async_live_151.mjs", R"JS(
+import { channel } from 'kwikui';
+globalThis.__live151 = 0;
+channel.call('e4:async_live_151', 'y').then((v) => { __live151 = (v === 'ok') ? 1 : 2; });
+export default null;
+)JS"));
+    CHECK(static_cast<bool>(*liveResponder));
+    (*liveResponder)(Channel::Data(std::string("ok")));
+    CHECK(posts == 1);
+    if (!tasks.empty()) tasks[0]();
+    tasks.clear();
+    g_ctx->processMicrotasks();
+    CHECK(globalInt(c, "__live151") == 1);
+
+    // ③ 跨线程 postToMain 与 init/shutdown 并发：锁保护下无崩溃/无死锁
+    std::atomic<int> safePosts{0};
+    Channel::init(c, [&](std::function<void()> task) {
+        if (task) {
+            ++safePosts;
+            task();
+        }
+    }, nullptr);
+    std::thread worker([&]() {
+        for (int i = 0; i < 2000; ++i) Channel::postToMain([] {});
+    });
+    for (int i = 0; i < 100; ++i) {
+        if (i % 5 == 0) {
+            Channel::shutdown(c);
+        } else {
+            Channel::init(c, [&](std::function<void()> task) {
+                if (task) {
+                    ++safePosts;
+                    task();
+                }
+            }, nullptr);
+        }
+        Channel::postToMain([] {});
+    }
+    worker.join();
+    Channel::shutdown(c);
+    CHECK(safePosts.load() >= 0);    // 主要锁：并发访问无 data race/崩溃
     teardown_callbacks();
 }
 
@@ -7343,8 +7663,10 @@ int main() {
     test_expr_children_slots();                  // children expr 槽位局部 reconcile
     test_expr_element_fallback();                // 元素级 expr 兜底局部 reconcile
     test_source_registry_and_writers();
+    test_source_registry_lifecycle_151();    // 151 SourceRegistry pending/dispatch/owner 生命周期
     test_native_sources_in_components();
     test_reconcile_layout_cleanup();     // 151/152 List/LazyList header/footer/源与 children 清理
+    test_reconcile_exception_and_handlers_151();    // 151 reconcile 异常边界 + 事件键移除清理 + 非抛出解析
     test_channel_command_to_source_writer();
     test_expansion_uncontrolled_state();    // 同上（Expansion ①：defaultOpen 不回灌 + 保活隐藏；纯解析无 storm 面）
     test_expansion_controlled_and_mutex();  // 同上（Expansion ②③：受控 onToggle 通报专用无固写 + 互斥规约）
@@ -7377,6 +7699,8 @@ int main() {
 #endif
     test_graphics_batch_primitives();    // Graphics 批量折线/三角形单命令输出
     test_microtask_budget();
+    test_host_state_lifecycle_151();     // 151 HostState GC root/替换/清理
+    test_channel_lifecycle_151();        // 151 Channel 快照/异常/旧 ctx/投递锁
     test_channel_e4_hygiene();           // Channel 单例持 JSValue，shutdown 已清
 #if __cplusplus >= 202002L
     test_channel_shutdown_cancels_timeout();    // shutdown 显式取消挂起 timeout 协程

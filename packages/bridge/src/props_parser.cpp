@@ -165,6 +165,47 @@ std::string trimPropsString(std::string s) {
     while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
     return s.substr(b, e - b);
 }
+
+// 非抛出数值解析：完整消费 + 有限值才成功。parseViewProps 在 reconcile 正常
+// 路径上执行，不能像 std::stof 那样对非法串抛 C++ 异常（旧实现旧 View 已
+// 析构但 BindingRegistry 未解绑、树半更新）；非法值按未提供处理。
+bool parsePropsFloat(std::string s, float &out, bool allowPx = false) {
+    s = trimPropsString(std::move(s));
+    if (allowPx && s.size() > 2) {
+        std::string suffix = s.substr(s.size() - 2);
+        for (char &c : suffix) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (suffix == "px") s = trimPropsString(s.substr(0, s.size() - 2));
+    }
+    if (s.empty()) return false;
+    char *end = nullptr;
+    double d = std::strtod(s.c_str(), &end);
+    if (end == s.c_str() || *end != '\0' || !std::isfinite(d)) return false;
+    out = static_cast<float>(d);
+    return true;
+}
+
+// "tx,ty" / "tx,ty,rot" / "tx,ty,rot,scale" 非抛出解析（空段/非法数整串拒绝）
+bool parseTransformStringSafe(const std::string &s, Transform &out) {
+    float vals[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    int count = 0;
+    std::size_t start = 0;
+    for (;;) {
+        std::size_t comma = s.find(',', start);
+        std::string part = comma == std::string::npos ? s.substr(start) : s.substr(start, comma - start);
+        if (count >= 4 || !parsePropsFloat(part, vals[count])) return false;
+        ++count;
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    if (count < 1) return false;
+    Transform t;
+    t.translateX = vals[0];
+    if (count >= 2) t.translateY = vals[1];
+    if (count >= 3) t.rotate = vals[2];
+    if (count >= 4) t.scale = vals[3];
+    out = t;
+    return true;
+}
 // 解析单个边距值：数字/数字串 → px；"10%" → pct=0.1；非法值保持 0
 void parseEdgeSide(const JSValueRef &v, float &px, float &pct) {
     if (v.isNull() || v.isUndefined()) return;
@@ -312,13 +353,14 @@ ViewProps parseViewProps(PropsExtractor &ex) {
         if (ex.has("width")) {
             auto v = ex.raw().getProperty("width");
             if (v.isString()) {
-                std::string s = v.toString();
+                std::string s = trimPropsString(v.toString());
                 if (s.size() > 1 && s.back() == '%') {
-                    float pct = std::stof(s.substr(0, s.size() - 1)) / 100.0f;    // "50%" → 0.5
-                    if (std::isfinite(pct)) result.widthPct = pct;    // "nan%" 串拒绝
+                    float pct = 0;
+                    if (parsePropsFloat(s.substr(0, s.size() - 1), pct, false))
+                        result.widthPct = pct / 100.0f;    // "50%" → 0.5；非法串忽略
                 } else {
-                    float px = std::stof(s);    // 非百分比字符串按 px 数字解析
-                    if (std::isfinite(px)) result.width = px;    // "nan"/"inf" 串拒绝
+                    float px = 0;
+                    if (parsePropsFloat(s, px, true)) result.width = px;    // 非百分比字符串按 px 数字解析
                 }
             } else if (v.isNumber()) {
                 float f = v.toFloat();
@@ -331,13 +373,14 @@ ViewProps parseViewProps(PropsExtractor &ex) {
         if (ex.has("height")) {
             auto v = ex.raw().getProperty("height");
             if (v.isString()) {
-                std::string s = v.toString();
+                std::string s = trimPropsString(v.toString());
                 if (s.size() > 1 && s.back() == '%') {
-                    float pct = std::stof(s.substr(0, s.size() - 1)) / 100.0f;
-                    if (std::isfinite(pct)) result.heightPct = pct;
+                    float pct = 0;
+                    if (parsePropsFloat(s.substr(0, s.size() - 1), pct, false))
+                        result.heightPct = pct / 100.0f;
                 } else {
-                    float px = std::stof(s);
-                    if (std::isfinite(px)) result.height = px;
+                    float px = 0;
+                    if (parsePropsFloat(s, px, true)) result.height = px;
                 }
             } else if (v.isNumber()) {
                 float f = v.toFloat();
@@ -433,32 +476,11 @@ ViewProps parseViewProps(PropsExtractor &ex) {
     }
 
     if (ex.has("transform")) {
-        // transform 序列化为 "tx,ty,rot,scale"（逗号分隔，向后兼容 "tx,ty"）
+        // transform 序列化为 "tx,ty,rot,scale"（逗号分隔，向后兼容 "tx,ty"）；
+        // 非抛出解析，非法串整串拒绝
         std::string s = ex.raw().getProperty("transform").toString();
         Transform t;
-        std::size_t c1 = s.find(',');
-        if (c1 == std::string::npos) {
-            t.translateX = std::stof(s);
-        } else {
-            t.translateX = std::stof(s.substr(0, c1));
-            std::size_t c2 = s.find(',', c1 + 1);
-            if (c2 == std::string::npos) {
-                t.translateY = std::stof(s.substr(c1 + 1));
-            } else {
-                t.translateY = std::stof(s.substr(c1 + 1, c2 - c1 - 1));
-                std::size_t c3 = s.find(',', c2 + 1);
-                if (c3 == std::string::npos) {
-                    t.rotate = std::stof(s.substr(c2 + 1));
-                } else {
-                    t.rotate = std::stof(s.substr(c2 + 1, c3 - c2 - 1));
-                    t.scale = std::stof(s.substr(c3 + 1));
-                }
-            }
-        }
-        // NaN/±Inf 拒绝（"nan" 串可被 stof 正常解析）：transform 会进
-        // AABB/命中数学，非有限值沿图形链传播
-        if (std::isfinite(t.translateX) && std::isfinite(t.translateY) && std::isfinite(t.rotate) && std::isfinite(t.scale))
-            result.transform = t;
+        if (parseTransformStringSafe(s, t)) result.transform = t;
     }
 
     if (ex.has("shadow")) result.shadow = parseShadow(ex.raw().getProperty("shadow").toString());

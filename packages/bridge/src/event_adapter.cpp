@@ -264,9 +264,56 @@ JsHandler dupHandler(JSContext *ctx, const JSValueRef &props, const char *name) 
     return std::make_shared<JSValueRef>(ctx, JS_DupValue(ctx, raw.raw()));
 }
 
+// 清空全部 JS 事件接线槽（覆盖式重绑）：props 移除事件键/非对象时旧
+// lambda 必须释放，否则旧 JSValue 继续触发且泄漏。
+void clearJsHandlers(ViewEventHandlers &h) {
+    h.onClick = nullptr;
+    h.onLongPress = nullptr;
+    h.onDoubleTap = nullptr;
+    h.onHoverEnter = nullptr;
+    h.onHoverMove = nullptr;
+    h.onHoverLeave = nullptr;
+    h.onPointerDown = nullptr;
+    h.onPointerMove = nullptr;
+    h.onPointerUp = nullptr;
+    h.onPointerCancel = nullptr;
+    h.onContextMenu = nullptr;
+    h.onPanBegin = nullptr;
+    h.onPanMove = nullptr;
+    h.onPanEnd = nullptr;
+    h.onPinchBegin = nullptr;
+    h.onPinchMove = nullptr;
+    h.onPinchEnd = nullptr;
+    h.onRotateBegin = nullptr;
+    h.onRotateMove = nullptr;
+    h.onRotateEnd = nullptr;
+    h.onWheel = nullptr;
+    h.onWindowResize = nullptr;
+    h.onWindowStateChange = nullptr;
+    h.onBack = nullptr;
+    h.onKeyDown = nullptr;
+    h.onKeyUp = nullptr;
+    h.onChange = nullptr;
+    h.onClose = nullptr;
+    h.onRowClick = nullptr;
+    h.onTreeExpand = nullptr;
+    h.onTreeSelect = nullptr;
+    h.onKey = nullptr;
+    h.onFocus = nullptr;
+    h.onBlur = nullptr;
+    h.onEnter = nullptr;
+    h.onLinkClick = nullptr;
+    h.onScroll = nullptr;
+    h.onReachEnd = nullptr;
+    h.onMount = nullptr;
+    h.onUnmount = nullptr;
+    h.onError = nullptr;
+}
+
 }    // namespace
 
 void attachJsHandlers(View &view, const JSValueRef &props) {
+    clearJsHandlers(view.handlers);
     if (!props.isObject()) return;
     JSContext *ctx = props.context();
     if (!ctx) return;

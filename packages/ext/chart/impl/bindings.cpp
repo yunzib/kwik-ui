@@ -220,6 +220,10 @@ static void chartAttachHandlers(View &view, const JSValueRef &props) {
 
 	auto *chart = dynamic_cast<Chart *>(&view);
 	if (!chart) return;
+	// 覆盖式重绑：旧点位回调随 props 移除而清空（防旧 JSValue 残留）
+	chart->onPointHover = nullptr;
+	chart->onPointClick = nullptr;
+	if (!props.isObject()) return;
 	JSContext *ctx = props.context();
 	if (!ctx) return;
 

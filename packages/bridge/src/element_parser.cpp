@@ -1247,8 +1247,10 @@ std::unique_ptr<View> ElementParser::parseNodeImpl(const JSValueRef &jsVal) {
  *  * 覆盖式重绑: 旧 std::function 析构自动释放其持有的 JSValue。
  */
 void ElementParser::rebindHandlers(View *view, const JSValueRef &propsVal) {
-    if (!view || !propsVal.isObject()) return;
-    // 扩展组件优先走 spec.attachHandlers, 否则内置 attachJsHandlers
+    if (!view) return;
+    // 扩展组件优先走 spec.attachHandlers, 否则内置 attachJsHandlers。
+    // props 非对象也必须进入（由接线方清掉旧事件键，防移除 props 后旧
+    // lambda/JSValue 仍存活继续触发）
     if (const ElementSpec *spec = ElementRegistry::instance().find(to_string(view->type()))) {
         if (spec->attachHandlers) {
             spec->attachHandlers(*view, propsVal);
@@ -1531,6 +1533,12 @@ void ElementParser::reconcileChildren(View *parent, const JSValueRef &childrenVa
  */
 std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std::unique_ptr<View> oldView) {
     if (!oldView) return parseNode(jsVal);
+    // 解析/应用阶段可能抛 C++ 异常（非法数值串沿 std::stof 等链传播）。
+    // 本函数是 reconcile 的公共节点入口：异常须在节点边界收场并保留旧
+    // View（或至少保证其仍被树持有、绑定不留悬空条目），不能穿过
+    // reconcileChildren/KwikRuntime 主循环造成旧 View 析构 + 树半更新。
+    bool bindingsCleared = false;
+    auto body = [&]() -> std::unique_ptr<View> {
 
     // ── 读 JS 节点信息 ──
     auto typeVal = jsVal.getProperty("type");
@@ -1549,6 +1557,7 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     // ── 类型不一致 → 销毁旧 View，创建新 View ──
     if (newType != oldType) {
         // 稳N1：整子树解绑（后代可能持绑定条目，单节点 unbind 悬空）
+        bindingsCleared = true;
         if (auto *reg = getRegisteredRegistry()) reg->unbindSubtree(oldView.get());
         notifyUnmountRecursive(oldView.get());    // 类型切换 = 旧组件卸载，析构前通知
         return parseNode(jsVal);
@@ -1858,6 +1867,7 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     }
 
     oldView->propMeta = std::move(meta);       // ← 更新 hasBinding 标记
+    bindingsCleared = true;
     // E9：重绑前先解绑本视图全部旧条目——否则换 key（旧键残留仍被 notify
     // 命中）与移除绑定（条目永久残留）两型残留查重修不掉
     if (auto *reg = getRegisteredRegistry()) reg->unbind(oldView.get());
@@ -1906,6 +1916,20 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     // ── 重新绑定事件处理器 ──
     rebindHandlers(oldView.get(), propsVal);
 
+    return std::move(oldView);
+    };
+    try {
+        return body();
+    } catch (const std::exception &e) {
+        Log::error("reconcile 异常收场（保留旧节点）: {}", e.what());
+    } catch (...) {
+        Log::error("reconcile 异常收场（保留旧节点）: 未知异常");
+    }
+    if (bindingsCleared) {
+        // 已解绑旧条目后中途失败：清掉可能半注册的新条目/反向绑定，避免悬空
+        if (auto *reg = getRegisteredRegistry()) reg->unbind(oldView.get());
+        oldView->clearBinding();
+    }
     return oldView;
 }
 

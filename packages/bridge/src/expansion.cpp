@@ -77,11 +77,12 @@ std::shared_ptr<JSValueRef> dupHandler(JSContext *ctx, const JSValueRef &props, 
 
 // ── onToggle 接线：spec.attachHandlers 落点（propsVal → Expansion 回调）──
 void attachToggleHandler(View &view, const JSValueRef &propsVal) {
+    auto *e = dynamic_cast<Expansion *>(&view);
+    if (!e) return;
+    e->setToggleCallback(nullptr);    // 覆盖式重绑：未配/移除 onToggle → 清旧（rebind 幂等）
     if (!propsVal.isObject()) return;
     JSContext *ctx = propsVal.context();
     if (!ctx) return;
-    auto *e = dynamic_cast<Expansion *>(&view);
-    if (!e) return;
 
     if (auto h = dupHandler(ctx, propsVal, "onToggle")) {
         // { open: bool } 形状（约定同 Checkbox/Switch 的 {checked} 族语义）
@@ -95,8 +96,6 @@ void attachToggleHandler(View &view, const JSValueRef &propsVal) {
             }
             JS_FreeValue(ctx, ret);
         });
-    } else {
-        e->setToggleCallback(nullptr);    // 未配 onToggle → 清旧（rebind 幂等）
     }
 }
 

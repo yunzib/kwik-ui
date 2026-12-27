@@ -193,7 +193,9 @@ public:
     template <typename F>
         requires std::same_as<std::invoke_result_t<F, const Data &>, CoroTask>
     static void handle(const std::string &topic, F &&handler) {
-        inst().asyncHandleHandlers_[topic] = [h = std::forward<F>(handler)](const Data &d, Responder respond) {
+        auto &ch = inst();
+        std::lock_guard lock(ch.handlerMutex_);
+        ch.asyncHandleHandlers_[topic] = [h = std::forward<F>(handler)](const Data &d, Responder respond) {
             auto task = h(d);
             auto handle = task.release();
             handle.promise().setResponder(std::move(respond));
@@ -262,7 +264,7 @@ public:
 
     /** @brief 主线程队列是否可用（headless / 无 Channel::init 时为 false——
      *         跨线程投递方据此跳过，而非解引用空指针） */
-    static bool hasMainThreadQueue() { return s_mainThreadQueue != nullptr; }
+    static bool hasMainThreadQueue();
 
     // ── JS native 入口 ──
     static void jsSend(JSContext *ctx, const char *topic, JSValueConst data);
@@ -340,9 +342,18 @@ private:
     // 存在的 id 不落 cancelledTimers_（否则集合无界增长）
     std::unordered_set<std::uint64_t> liveTimers_;
 
-    // 跨线程投递函数
+    // 跨线程投递状态（s_mainMutex 保护 s_postToMain / ctx / generation /
+    // queue 指针：worker 线程 postToMain 与主线程 init/shutdown 并发）
+    std::mutex handlerMutex_;    // 保护 C++/JS handler 表（快照后锁外调用）
+    static std::mutex s_mainMutex;
     static std::function<void(std::function<void()>)> s_postToMain;
     static TaskQueue *s_mainThreadQueue;
+    static JSContext *s_mainCtx;
+    static std::uint64_t s_mainGeneration;
+    /// 当前主线程投递世代（Channel::init/shutdown 递增；异步 responder 捕获后校验）
+    static std::uint64_t currentMainGeneration();
+    /// 捕获的 (generation, ctx) 是否仍是当前有效主线程上下文（HMR 后旧任务丢弃）
+    static bool isMainContextAlive(std::uint64_t generation, JSContext *ctx);
 
     Data jsToData(JSContext *ctx, JSValueConst v) const;
     JSValue dataToJS(JSContext *ctx, const Data &d) const;
