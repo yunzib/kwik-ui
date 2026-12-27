@@ -109,6 +109,12 @@ export default () => Root(ThemeProvider({ theme: ui.dark ? dark : light },
   </tr>
 </table>
 
+<table>
+  <tr>
+    <td><img src="docs/image/kwik-trend-test.png" alt="KwiK Trend 四通道示波器示例（Trend 多系列 + 应用层双 X/Y 测量光标）" width="100%"></td>
+  </tr>
+</table>
+
 - 新增串口助手示例，地址： [https://gitcode.com/metarealm/kwik-serial](https://gitcode.com/metarealm/kwik-serial)
 <table>
   <tr>

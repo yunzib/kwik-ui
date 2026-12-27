@@ -159,8 +159,8 @@ Trend({
   `min/max/last`；空桶保留用于断线（相邻非空列间隔 >2 空桶时断开折线），不跨间隙补带。
 - 绘制：每系列正常一帧 1 条 `FillTrianglesCmd`（min/max 带）+ 每段折线 1 条
   `DrawSegmentCmd`（SDF 胶囊，与 Chart 折线 / G2D stroke 同源；圆头关节无三角条带
-  断点），顶点/段数随可见列数增长而非环容量；不持有常驻 VBO，不新增 `DrawCommand`
-  类型。图例色块走圆角矩形命令，不增加三角形命令。
+  断点），顶点/段数随可见列数增长而非环容量；折线复用共享静态 SDF 胶囊 VBO（无逐段
+  顶点上传），不新增 `DrawCommand` 类型。图例色块走圆角矩形命令，不增加三角形命令。
 - 刷新：仅 `SourceRegistry` 通知到达时按各槽 revision/区间覆盖门增量重取对应系列
   窗口并 `markDirty`；历史查看期间忽略实时通知；`timeWindow` / 缩放 / 平移变更强制
   重取；无数据时以当前时间锚点画空网格。平滑滚动定时器追平后自停，空闲零帧。
@@ -171,7 +171,11 @@ Trend({
 
 - 历史回放边界 = 各 `TimedSeriesSource` 定长环当前保留的范围（更早样本已被覆盖后不可回放）。
 - `timeMode: "clock"` 仅支持 UTC 显示且要求时间戳为 Unix epoch ns（不自动换算本地时区）。
-- 十字线为单条纵向 crosshair + 最近样本读数；尚未提供双游标测量/区间选择、坐标轴拖拽缩放手柄。
+- **功能边界**：Trend 只做通用时间序列显示与查看交互；示波器测量光标（双 X/双 Y、
+  ΔX/1/ΔX/ΔY、单位）、触发系统、时基/采样控制、通道耦合与 V/div、自动测量、FFT、
+  余辉等仪器语义属于应用层或独立 `Scope` 扩展，不进 Trend。四通道 scope 示例的
+  双 X/双 Y 光标即由 `scope.js` 应用层用 `View`/`Text` 绝对定位覆盖层实现。
+- 十字线为单条纵向 crosshair + 最近样本读数；未提供双游标测量/区间选择、坐标轴拖拽缩放手柄。
 - 双轴以外不做每系列独立 y 缩放/偏移；不内置触发/时基等示波器语义（属应用层或
   独立 Scope 扩展）。
 
@@ -184,7 +188,8 @@ Trend({
   斜坡——写入 4 个定长环；Trend 四系列叠放 + 图例 + 4V 量程/8 分度网格 + 平滑滚动 /
   悬停十字线读数 / 滚轮缩放 / 拖动平移历史回放；侧栏通道卡片显隐切换、时基 −/+ 改
   `timeWindow`、Run/Stop 经 Channel 启停采集、HostState 5Hz 直写 4 通道 Vpp/RMS/频率
-  自动测量）
+  自动测量；双 X/双 Y 测量光标作为**应用层覆盖组件**在 scope.js 中用 View/Text 叠加，
+  不进入 Trend）
 - 行为锁：`test/unit/series_probe.cpp`（数据面与数学）、`test/unit/js_tests.cpp`
   （`test_trend_extension_parse`：legacy 解析 / 刷新 / 面积带 + SDF 折线命令 /
   reconcile / 换源；`test_trend_multi_series`：多系列 / 自动调色板 / 双轴解析 /

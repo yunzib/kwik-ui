@@ -109,6 +109,12 @@ The complete demo (filter pills, self-drawn icons, 7-day bar chart, auto-scan sw
   </tr>
 </table>
 
+<table>
+  <tr>
+    <td><img src="docs/image/kwik-trend-test.png" alt="KwiK Trend four-channel oscilloscope demo (multi-series Trend + app-layer X/Y measurement cursors)" width="100%"></td>
+  </tr>
+</table>
+
 - Serial assistant demo: [https://gitcode.com/metarealm/kwik-serial](https://gitcode.com/metarealm/kwik-serial)
 <table>
   <tr>
