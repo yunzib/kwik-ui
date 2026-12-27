@@ -236,12 +236,29 @@ public:
         static TargetLiveness l;
         return l;
     }
-    void add(const void *t) { alive_.insert(t); }
+    void add(const void *t) {
+        if (!t) return;
+        alive_[t] = ++nextToken_;
+    }
     void remove(const void *t) { alive_.erase(t); }
     bool isAlive(const void *t) const { return t != nullptr && alive_.count(t) > 0; }
+    /// 实例代际令牌：地址复用后旧令牌不再匹配（缓存裸指针防误认新实例）
+    std::uint64_t token(const void *t) const {
+        if (!t) return 0;
+        auto it = alive_.find(t);
+        return it == alive_.end() ? 0 : it->second;
+    }
+    bool isAlive(const void *t, std::uint64_t tok) const {
+        if (!t || tok == 0) return false;
+        auto it = alive_.find(t);
+        return it != alive_.end() && it->second == tok;
+    }
+    /// 当前存活对象数（观测/泄漏回归锁）
+    std::size_t size() const { return alive_.size(); }
 
 private:
-    std::unordered_set<const void *> alive_;    // UI 单线程，无锁
+    std::unordered_map<const void *, std::uint64_t> alive_;    // UI 单线程，无锁
+    std::uint64_t nextToken_ = 1;
 };
 
 export class EventTarget {

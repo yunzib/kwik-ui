@@ -184,12 +184,22 @@ static JSClassID ensureThemeDataClass(JSContext* ctx) {
         def.finalizer = themeDataFinalizer;
         defInit = true;
     }
+    bool freshId = false;
     if (!g_themeDataClassId) {
         // vendored quickjs：JS_NewClassID 需传 runtime（签名见 quickjs.h）
         JS_NewClassID(rt, &g_themeDataClassId);
+        freshId = true;
     }
     if (!JS_IsRegisteredClass(rt, g_themeDataClassId)) {
         if (JS_NewClass(rt, g_themeDataClassId, &def) != 0) return 0;
+        if (!freshId) {
+            // 新 runtime 复用固定 id：把自增分配游标推过该 id，防后续 class 撞号
+            for (;;) {
+                JSClassID probe = 0;
+                JS_NewClassID(rt, &probe);
+                if (probe >= g_themeDataClassId) break;
+            }
+        }
     }
     return g_themeDataClassId;
 }

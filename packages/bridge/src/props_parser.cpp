@@ -57,7 +57,7 @@ bool isReservedProp(const std::string &key) {
         return true;
     }
     if (key.size() > 2 && key[0] == 'o' && key[1] == 'n' && key[2] >= 'A' && key[2] <= 'Z') return true;
-    if (key.rfind("__", 0) == 0) return true;    // __bind_* / __g2d_ptr 等内部键
+    if (key.rfind("__", 0) == 0) return true;    // __bind_* / __g2d_owner / __g3d_owner 等内部键
     return false;
 }
 
@@ -468,6 +468,10 @@ ViewProps parseViewProps(PropsExtractor &ex) {
         if (ex.get("rotate", tmp) && std::isfinite(tmp)) {
             if (!result.transform) result.transform = Transform{};
             result.transform->rotate = tmp;
+        }
+        if (ex.get("translateX", tmp) && std::isfinite(tmp)) {
+            if (!result.transform) result.transform = Transform{};
+            result.transform->translateX = tmp;
         }
         if (ex.get("translateY", tmp) && std::isfinite(tmp)) {
             if (!result.transform) result.transform = Transform{};
@@ -883,10 +887,11 @@ InputProps parseInputProps(PropsExtractor &ex) {
         ip.isNumber   = (t == "number");
         if (!ip.isPassword && !ip.isNumber && t != "text") ex.warnEnum("type", t);
     }
-    // 数字模式约束 (optional, 未写则不生效)
-    if (ex.has("min"))  ip.min  = ex.raw().getProperty("min").toFloat();
-    if (ex.has("max"))  ip.max  = ex.raw().getProperty("max").toFloat();
-    if (ex.has("step")) ip.step = ex.raw().getProperty("step").toFloat();
+    // 数字模式约束 (optional, 未写则不生效)；走 get<float> 有限性拒绝（NaN/Inf 不落）
+    float num = 0;
+    if (ex.get("min", num)) ip.min = num;
+    if (ex.get("max", num)) ip.max = num;
+    if (ex.get("step", num)) ip.step = num;
     return ip;
 }
 
@@ -1408,9 +1413,10 @@ SpinBoxProps parseSpinBoxProps(PropsExtractor &ex) {
     ex.get("cursorColor", sp.cursorColor);
     ex.get("focusedBorderColor", sp.focusedBorderColor);
     ex.get("readOnly", sp.readOnly);
-    // min/max/step 为 optional, 用 ex.has 模式 (与 Input 数字模式一致)
-    if (ex.has("min"))  sp.min  = ex.raw().getProperty("min").toFloat();
-    if (ex.has("max"))  sp.max  = ex.raw().getProperty("max").toFloat();
-    if (ex.has("step")) sp.step = ex.raw().getProperty("step").toFloat();
+    // min/max/step 为 optional；get<float> 统一拒绝 NaN/Inf（与 Input 数字模式一致）
+    float num = 0;
+    if (ex.get("min", num)) sp.min = num;
+    if (ex.get("max", num)) sp.max = num;
+    if (ex.get("step", num)) sp.step = num;
     return sp;
 }

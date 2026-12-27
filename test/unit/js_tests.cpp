@@ -31,6 +31,7 @@ import kwik.animation.animator;     // ActiveAnimation（控制面计时/状态�
 import kwik.element.dropdown;       // Dropdown（选中索引夹紧行为锁）
 import kwik.element.text;           // Text（reconcile @token 解析行为锁直驱）
 import kwik.element.table;          // Table（Native Source 行/单元格适配 + 主题覆盖锁）
+import kwik.element.table_data_source;    // TableDataSource（152 onRowClick 自定义源锁）
 import kwik.element.line;           // Line（主题覆盖锁直驱）
 import kwik.element.tree_menu;      // TreeMenu（主题覆盖锁直驱）
 import kwik.element.progressring;   // ProgressRing（主题覆盖锁直驱）
@@ -89,6 +90,9 @@ import kwik.element.text_display;   // DisplaySpan / TextOverlay
 #endif
 #if defined(KWIK_TEST_RICHTEXT)
 import kwik.ext.richtext;           // TextEditor 扩展（RichSidecar/marks/查找/只读/撤销原子同步）
+#endif
+#if defined(KWIK_TEST_G3D)
+import kwik.ext.g3d;                // G3D 扩展（152 eager 生命周期/参数校验行为锁）
 #endif
 
 import std;
@@ -1885,6 +1889,347 @@ export default null;
     teardown_callbacks();
 }
 
+// ── 行为锁: 152 属性解析边界（translateX / 交互态 token / 数值有限性）──
+static void test_props_boundaries_152() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    // ① translateX 顶层属性并入 transform（此前漏解析）
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "translateX", JS_NewFloat64(c, 12));
+        JS_SetPropertyStr(c, props, "translateY", JS_NewFloat64(c, -4));
+        JS_SetPropertyStr(c, props, "rotate", JS_NewFloat64(c, 30));
+        JS_SetPropertyStr(c, props, "scale", JS_NewFloat64(c, 1.5));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ViewProps vp = parseViewProps(ex);
+        CHECK(vp.transform.has_value());
+        if (vp.transform) {
+            CHECK(vp.transform->translateX == 12.0f);
+            CHECK(vp.transform->translateY == -4.0f);
+            CHECK(vp.transform->rotate == 30.0f);
+            CHECK(vp.transform->scale == 1.5f);
+        }
+    }
+
+    // ② 嵌套 hover/pressed @token 记入 themeTokens 后由主题解析为实际颜色
+    CHECK(eval_module("props_tokens_152.mjs", R"JS(
+import { theme, ThemeProvider, View } from 'kwikui';
+const th = theme({ colors: { primary: '#112233', surfaceVariant: '#445566' } });
+globalThis.__t152 = ThemeProvider({ theme: th }, [
+  View({ id: 'hv', hover: { background: '@primary', borderColor: '@surfaceVariant' },
+         pressed: { background: '@surfaceVariant', borderColor: '@primary' } }),
+]);
+export default null;
+)JS"));
+    {
+        JSValue gv = JS_GetGlobalObject(c);
+        JSValue d = JS_GetPropertyStr(c, gv, "__t152");
+        JS_FreeValue(c, gv);
+        auto tree = ElementParser::parse(c, d);
+        JS_FreeValue(c, d);
+        CHECK(tree && tree->children.size() == 1);
+        View *box = tree && !tree->children.empty() ? tree->children[0].get() : nullptr;
+        CHECK(box != nullptr);
+        if (box) {
+            CHECK(box->props.hover.hasBackground && box->props.hover.background == Color(0x11, 0x22, 0x33, 255));
+            CHECK(box->props.hover.hasBorderColor
+                  && box->props.hover.borderColor == Color(0x44, 0x55, 0x66, 255));
+            CHECK(box->props.pressed.hasBackground
+                  && box->props.pressed.background == Color(0x44, 0x55, 0x66, 255));
+            CHECK(box->props.pressed.hasBorderColor
+                  && box->props.pressed.borderColor == Color(0x11, 0x22, 0x33, 255));
+        }
+    }
+
+    // ③ Input / SpinBox 的 min/max/step 拒绝 NaN/Inf（可选字段保持未设置）
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "type", JS_NewString(c, "number"));
+        JS_SetPropertyStr(c, props, "min", JS_NewFloat64(c, std::numeric_limits<double>::quiet_NaN()));
+        JS_SetPropertyStr(c, props, "max", JS_NewFloat64(c, std::numeric_limits<double>::infinity()));
+        JS_SetPropertyStr(c, props, "step", JS_NewFloat64(c, 0.5));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        InputProps ip = parseInputProps(ex);
+        CHECK(!ip.min.has_value());
+        CHECK(!ip.max.has_value());
+        CHECK(ip.step.has_value() && *ip.step == 0.5f);
+    }
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "min", JS_NewFloat64(c, -std::numeric_limits<double>::infinity()));
+        JS_SetPropertyStr(c, props, "max", JS_NewFloat64(c, 5));
+        JS_SetPropertyStr(c, props, "step", JS_NewFloat64(c, std::numeric_limits<double>::quiet_NaN()));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        SpinBoxProps sp = parseSpinBoxProps(ex);
+        CHECK(!sp.min.has_value());
+        CHECK(sp.max.has_value() && *sp.max == 5.0f);
+        CHECK(!sp.step.has_value());
+    }
+    teardown_callbacks();
+}
+
+// ── 行为锁: 152 Table onRowClick 支持 JS/Named(Value/Table)/自定义 TableDataSource ──
+static void test_table_rowclick_sources_152() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    SourceRegistry registry;
+    CHECK(registry.value("people152").set(DataValue::array({
+        DataValue::object({{"name", "alice"}, {"score", 1}}),
+        DataValue::object({{"name", "bob"}, {"score", 2}}),
+    })));
+    auto tableWriter = registry.table("alarms152");
+    CHECK(tableWriter.setColumns({"name", "level"}));
+    CHECK(tableWriter.setRows({{"pump1", "1"}, {"pump2", "2"}}));
+    setRegisteredSourceRegistry(&registry);
+
+    CHECK(eval_module("table_rowclick_152.mjs", R"JS(
+import { Root, Table } from 'kwikui';
+globalThis.__rc152 = { val: 0, tab: 0, cus: 0 };
+globalThis.__trees152 = Root([
+  Table({ id: 'tval', source: 'people152', width: 200, height: 100,
+          columns: [{ title: 'Name', key: 'name' }, { title: 'Score', key: 'score' }],
+          onRowClick: (e) => { __rc152.val = (e.index === 1 && e.row && e.row.name === 'bob' && e.row.score === 2) ? 1 : 0; } }),
+  Table({ id: 'ttab', source: 'alarms152', width: 200, height: 100,
+          columns: [{ title: 'Name', key: 'name' }, { title: 'Level', key: 'level' }],
+          onRowClick: (e) => { __rc152.tab = (e.index === 1 && e.row && e.row.name === 'pump2' && e.row.level === '2') ? 1 : 0; } }),
+  Table({ id: 'tcus', width: 200, height: 100,
+          columns: [{ title: 'ID', key: 'id' }],
+          onRowClick: (e) => { __rc152.cus = (e.index === 1 && e.row && e.row.id === 'id1') ? 1 : 0; } }),
+]);
+export default null;
+)JS"));
+
+    struct FixedTable152 : TableDataSource {
+        int rowCount() const override { return 2; }
+        std::string cellText(int row, const std::string &colKey) const override {
+            if (colKey == "id") return row == 0 ? "id0" : "id1";
+            return {};
+        }
+    };
+
+    JSValue gv = JS_GetGlobalObject(c);
+    JSValue node = JS_GetPropertyStr(c, gv, "__trees152");
+    JS_FreeValue(c, gv);
+    JSValueRef ref(c, node);
+    auto root = ElementParser::parseNode(ref);
+    CHECK(root != nullptr);
+    if (root) {
+        auto *tv = dynamic_cast<Table *>(root->findById("tval"));
+        auto *tt = dynamic_cast<Table *>(root->findById("ttab"));
+        auto *tc = dynamic_cast<Table *>(root->findById("tcus"));
+        CHECK(tv && tt && tc);
+        if (tv && tv->handlers.onRowClick) tv->handlers.onRowClick(RowArgs{1});
+        if (tt && tt->handlers.onRowClick) tt->handlers.onRowClick(RowArgs{1});
+        if (tc) {
+            tc->setDataSource(std::make_shared<FixedTable152>());
+            if (tc->handlers.onRowClick) tc->handlers.onRowClick(RowArgs{1});
+        }
+        CHECK(globalIntField(c, "__rc152", "val") == 1);
+        CHECK(globalIntField(c, "__rc152", "tab") == 1);
+        CHECK(globalIntField(c, "__rc152", "cus") == 1);
+    }
+    root.reset();
+    setRegisteredSourceRegistry(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 152 G2D eager 所有权/绑定/参数校验 ──
+// ① 未入树 JS GC 回收（TargetLiveness 计数回到基线，不泄漏）；
+// ② 入树认领后补 propMeta/applyBindings，State→View 增量有效；
+// ③ 树销毁后方法调用惰性失效缓存安全 no-op；同一描述符二次 parse 不重复释放；
+// ④ JS 方法缺参/非法数值/非法字符串转换统一抛 JS 异常，不残留 pending。
+static void test_g2d_152() {
+    reset_callbacks();
+    registerG2DElement();
+    JSContext *c = g_ctx->getPtr();
+
+    // ① GC 回收未入树 eager G2D
+    {
+        const std::size_t before = TargetLiveness::instance().size();
+        CHECK(eval_module("g2d_gc_152.mjs", R"JS(
+import { G2D } from 'kwikui';
+globalThis.__discardG2D152 = () => { G2D({ id: 'discard152' }); };
+export default null;
+)JS"));
+        callGlobalVoid(c, "__discardG2D152");
+        JS_RunGC(JS_GetRuntime(c));
+        CHECK(TargetLiveness::instance().size() == before);
+    }
+
+    // ②③④ 绑定/元数据/失效/二次 parse/参数校验
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+    CHECK(eval_module("g2d_152.mjs", R"JS(
+import { G2D, State, ref } from 'kwikui';
+globalThis.__g2dState152 = new State({ w: 120 });
+globalThis.__g2dSetW152 = (x) => { __g2dState152.w = x; };
+globalThis.__g2dNode152 = G2D({ id: 'g152', width: ref(__g2dState152, 'w'), height: 40 });
+globalThis.__g2dNode152.fillRect(0, 0, 5, 5);
+globalThis.__g2dBare152 = G2D();
+globalThis.__g2dArgsOk152 = 0;
+const ex = (fn) => { try { fn(); return false; } catch (e) { return true; } };
+let ok = 0;
+if (ex(() => __g2dBare152.fillRect())) ok++;
+if (ex(() => __g2dBare152.fillRect(0, 0, 'x', 1))) ok++;
+if (ex(() => __g2dBare152.fillText())) ok++;
+if (ex(() => __g2dBare152.setLineWidth())) ok++;
+if (ex(() => __g2dBare152.setLineWidth('abc'))) ok++;
+if (ex(() => __g2dBare152.setGlobalAlpha())) ok++;
+if (ex(() => __g2dBare152.setFillStyle())) ok++;
+if (ex(() => __g2dBare152.setStrokeStyle())) ok++;
+if (ex(() => __g2dBare152.createLinearGradient(0, 0, 1))) ok++;
+if (ex(() => __g2dBare152.createRadialGradient(0, 0))) ok++;
+if (ex(() => __g2dBare152.arc(0, 0, 1, 0))) ok++;
+if (ex(() => __g2dBare152.ellipse(0, 0, 1, 1, 0, 0))) ok++;
+if (ex(() => __g2dBare152.drawImage(0, 0, 0, 1))) ok++;
+if (ex(() => __g2dBare152.setFillStyle(Symbol('s')))) ok++;
+globalThis.__g2dArgsOk152 = (ok === 14) ? 1 : 0;
+export default null;
+)JS"));
+    CHECK(!JS_HasException(c));
+    CHECK(globalInt(c, "__g2dArgsOk152") == 1);
+
+    auto parseG2DNode = [&]() {
+        JSValue gv = JS_GetGlobalObject(c);
+        JSValue node = JS_GetPropertyStr(c, gv, "__g2dNode152");
+        JS_FreeValue(c, gv);
+        JSValueRef ref(c, node);
+        return ElementParser::parseNode(ref);
+    };
+    {
+        auto tree = parseG2DNode();
+        CHECK(tree != nullptr);
+        View *v = tree.get();
+        CHECK(v && v->props.width.has_value() && *v->props.width == 120.0f);
+        if (v) {
+            const auto *e = v->propMeta.find("width");
+            CHECK(e != nullptr && e->hasBinding == true);    // eager 路径补 propMeta/applyBindings
+        }
+        JSValue num = JS_NewInt32(c, 180);
+        callGlobalVoid(c, "__g2dSetW152", 1, &num);
+        JS_FreeValue(c, num);
+        CHECK(v && v->props.width.has_value() && *v->props.width == 180.0f);
+        // 树销毁后旧 JS 对象调用方法安全 no-op（不崩溃）
+        tree.reset();
+        CHECK(eval_module("g2d_stale_152.mjs",
+                          "globalThis.__g2dNode152.fillRect(0, 0, 1, 1);\nexport default null;\n"));
+        CHECK(!JS_HasException(c));
+    }
+    // 同一描述符二次 parse：不得重复释放，新建节点且绑定仍有效
+    {
+        auto tree2 = parseG2DNode();
+        CHECK(tree2 != nullptr);
+        View *v2 = tree2.get();
+        CHECK(v2 && v2->props.width.has_value());
+        JSValue num = JS_NewInt32(c, 210);
+        callGlobalVoid(c, "__g2dSetW152", 1, &num);
+        JS_FreeValue(c, num);
+        CHECK(v2 && v2->props.width.has_value() && *v2->props.width == 210.0f);
+        CHECK(eval_module("g2d_reparse_152.mjs",
+                          "globalThis.__g2dNode152.fillRect(0, 0, 2, 2);\nexport default null;\n"));
+        CHECK(!JS_HasException(c));
+    }
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+
+#if defined(KWIK_TEST_G3D)
+// ── 行为锁: 152 G3D eager 所有权/绑定/参数校验（与 G2D 同口径）──
+static void test_g3d_152() {
+    reset_callbacks();
+    registerG3DElement();
+    JSContext *c = g_ctx->getPtr();
+    {
+        const std::size_t before = TargetLiveness::instance().size();
+        CHECK(eval_module("g3d_gc_152.mjs", R"JS(
+import { G3D } from 'kwikui';
+globalThis.__discardG3D152 = () => { G3D({ id: 'discard152' }); };
+export default null;
+)JS"));
+        callGlobalVoid(c, "__discardG3D152");
+        JS_RunGC(JS_GetRuntime(c));
+        CHECK(TargetLiveness::instance().size() == before);
+    }
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+    CHECK(eval_module("g3d_152.mjs", R"JS(
+import { G3D, State, ref } from 'kwikui';
+globalThis.__g3dState152 = new State({ w: 140 });
+globalThis.__g3dSetW152 = (x) => { __g3dState152.w = x; };
+globalThis.__g3dNode152 = G3D({ id: 'gd152', width: ref(__g3dState152, 'w'), height: 40 });
+globalThis.__g3dNode152.addBox(1.0);
+globalThis.__g3dNode152.addPlane(2.0, 2.0);
+globalThis.__g3dNode152.rotateTo(0.5, 0.4);
+globalThis.__g3dNode152.addBox(1.0);
+globalThis.__g3dNode152.setColor('#4fc3f7');
+globalThis.__g3dNode152.autoRotate(false);
+globalThis.__g3dNode152.showAxes(true);
+globalThis.__g3dNode152.camDistance(5);
+globalThis.__g3dNode152.fov(45);
+globalThis.__g3dNode152.clip(0.1, 100);
+globalThis.__g3dNode152.frameModel();
+globalThis.__g3dBare152 = G3D();
+globalThis.__g3dArgsOk152 = 0;
+const ex = (fn) => { try { fn(); return false; } catch (e) { return true; } };
+let ok = 0;
+if (ex(() => __g3dBare152.addBox())) ok++;
+if (ex(() => __g3dBare152.addPlane(1))) ok++;
+if (ex(() => __g3dBare152.rotateTo(0.5))) ok++;
+if (ex(() => __g3dBare152.rotateTo('x', 0))) ok++;
+if (ex(() => __g3dBare152.loadModel())) ok++;
+if (ex(() => __g3dBare152.setColor())) ok++;
+if (ex(() => __g3dBare152.camDistance())) ok++;
+if (ex(() => __g3dBare152.fov('x'))) ok++;
+if (ex(() => __g3dBare152.clip(0.1))) ok++;
+if (ex(() => __g3dBare152.autoRotate())) ok++;
+globalThis.__g3dArgsOk152 = (ok === 10) ? 1 : 0;
+export default null;
+)JS"));
+    CHECK(!JS_HasException(c));
+    CHECK(globalInt(c, "__g3dArgsOk152") == 1);
+    auto parseG3DNode = [&]() {
+        JSValue gv = JS_GetGlobalObject(c);
+        JSValue node = JS_GetPropertyStr(c, gv, "__g3dNode152");
+        JS_FreeValue(c, gv);
+        JSValueRef ref(c, node);
+        return ElementParser::parseNode(ref);
+    };
+    {
+        auto tree = parseG3DNode();
+        CHECK(tree != nullptr);
+        View *v = tree.get();
+        CHECK(v && v->props.width.has_value() && *v->props.width == 140.0f);
+        if (v) {
+            const auto *e = v->propMeta.find("width");
+            CHECK(e != nullptr && e->hasBinding == true);
+        }
+        JSValue num = JS_NewInt32(c, 190);
+        callGlobalVoid(c, "__g3dSetW152", 1, &num);
+        JS_FreeValue(c, num);
+        CHECK(v && v->props.width.has_value() && *v->props.width == 190.0f);
+        tree.reset();
+        CHECK(eval_module("g3d_stale_152.mjs",
+                          "globalThis.__g3dNode152.addBox(1);\nexport default null;\n"));
+        CHECK(!JS_HasException(c));
+    }
+    {
+        auto tree2 = parseG3DNode();
+        CHECK(tree2 != nullptr);
+        View *v2 = tree2.get();
+        CHECK(v2 && v2->props.width.has_value());
+        CHECK(eval_module("g3d_reparse_152.mjs",
+                          "globalThis.__g3dNode152.addBox(1);\nexport default null;\n"));
+        CHECK(!JS_HasException(c));
+    }
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+#endif
+
 // ── Channel 命令边界：JS 只发命令，宿主校验后写 SourceWriter ──
 static void test_channel_command_to_source_writer() {
     SourceRegistry registry;
@@ -3060,8 +3405,10 @@ static void test_reload_static_default_no_double_free() {
     // 重建后桥面恢复：模块重注册 + 脚本可执行
     CHECK(register_kwikui_module(*g_ctx));
     CHECK(eval_module("reload_after.mjs",
-                      "import { theme } from 'kwikui';\n"
+                      "import { theme, G2D } from 'kwikui';\n"
                       "globalThis.__themePost = theme({ colors: { primary: '#FF2222' } });\n"
+                      "globalThis.__g2dPostReload = G2D();\n"    // 152: HMR 后 owner class 重新注册 + 分配游标推进
+                      "globalThis.__g2dPostReload.fillRect(0, 0, 1, 1);\n"
                       "globalThis.__alive = 1;\n"
                       "export default null;\n"));
     JSContext *c = g_ctx->getPtr();
@@ -7630,6 +7977,9 @@ static void test_view_position_z_parse() {
 
 int main() {
     g_ctx = std::make_unique<QuickJSContext>();
+#if defined(KWIK_TEST_G3D)
+    registerG3DElement();    // 真进程在 register_kwikui_module 前注册（导出表此时冻结）
+#endif
     // kwikui 模块注册通常由 KwikRuntime::init 完成；headless 夹具自行注册
     // （纯导出表/State 类/channel 单例，不需要根 View）
     CHECK(register_kwikui_module(*g_ctx));
@@ -7667,6 +8017,12 @@ int main() {
     test_native_sources_in_components();
     test_reconcile_layout_cleanup();     // 151/152 List/LazyList header/footer/源与 children 清理
     test_reconcile_exception_and_handlers_151();    // 151 reconcile 异常边界 + 事件键移除清理 + 非抛出解析
+    test_props_boundaries_152();          // 152 translateX / 交互态 token / min-max-step 有限性
+    test_table_rowclick_sources_152();    // 152 Table onRowClick Named/自定义源
+    test_g2d_152();                       // 152 G2D eager 所有权/绑定/参数异常
+#if defined(KWIK_TEST_G3D)
+    test_g3d_152();                       // 152 G3D eager 所有权/绑定/参数异常
+#endif
     test_channel_command_to_source_writer();
     test_expansion_uncontrolled_state();    // 同上（Expansion ①：defaultOpen 不回灌 + 保活隐藏；纯解析无 storm 面）
     test_expansion_controlled_and_mutex();  // 同上（Expansion ②③：受控 onToggle 通报专用无固写 + 互斥规约）

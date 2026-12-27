@@ -62,6 +62,7 @@ public:
 
     int rowCount() const override {
         sync();
+        if (nativeTable_) return nativeTable_->rowCount();
         if (tableSource_) return tableSource_->rowCount();
         if (valueSource_) return static_cast<int>(valueSnapshot_.items().size());
         return 0;
@@ -69,6 +70,7 @@ public:
 
     std::string cellText(int row, const std::string &colKey) const override {
         sync();
+        if (nativeTable_) return nativeTable_->cellText(row, colKey);
         if (tableSource_) return tableSource_->cellText(row, colKey);
         if (!valueSource_) return {};
         const auto &items = valueSnapshot_.items();
@@ -88,11 +90,35 @@ public:
         return source_.get();
     }
 
+    /** @brief 行点击载荷：ValueSource 返回原始行值；TableSource 按列组装
+     *  对象；原生 TableDataSource 返回 null（由 bridge 按 Table 列 key 回退） */
+    DataValue rowValueAt(int row) const {
+        sync();
+        if (nativeTable_) return DataValue{};
+        if (tableSource_) {
+            TableSnapshot snap = tableSource_->snapshot();
+            if (row < 0 || static_cast<std::size_t>(row) >= snap.rows.size()) return DataValue{};
+            DataValue obj = DataValue::object(DataValue::Object{});
+            const auto &cells = snap.rows[static_cast<std::size_t>(row)];
+            for (std::size_t i = 0; i < snap.columns.size(); ++i) {
+                obj[snap.columns[i]] = DataValue(i < cells.size() ? cells[i] : std::string{});
+            }
+            return obj;
+        }
+        if (valueSource_) {
+            const auto &items = valueSnapshot_.items();
+            if (row >= 0 && static_cast<std::size_t>(row) < items.size())
+                return items[static_cast<std::size_t>(row)];
+        }
+        return DataValue{};
+    }
+
 private:
     void onSourceChanged() {
         source_.reset();
         tableSource_.reset();
         valueSource_.reset();
+        nativeTable_.reset();
         valueSnapshot_ = DataValue{};
         valueRevision_ = ~std::uint64_t{0};
         if (table_) table_->refreshData();
@@ -105,6 +131,7 @@ private:
             source_ = std::move(source);
             tableSource_ = std::dynamic_pointer_cast<const TableSource>(source_);
             valueSource_ = std::dynamic_pointer_cast<const ValueSource>(source_);
+            nativeTable_ = std::dynamic_pointer_cast<const TableDataSource>(source_);
             valueRevision_ = ~std::uint64_t{0};
         }
         if (valueSource_) {
@@ -124,6 +151,7 @@ private:
     mutable std::shared_ptr<const DataSource> source_;
     mutable std::shared_ptr<const TableSource> tableSource_;
     mutable std::shared_ptr<const ValueSource> valueSource_;
+    mutable std::shared_ptr<const TableDataSource> nativeTable_;
     mutable DataValue valueSnapshot_;
     mutable std::uint64_t valueRevision_ = ~std::uint64_t{0};
 };

@@ -1778,8 +1778,24 @@ static JSValue js_isAnimating(JSContext *ctx, JSValueConst this_val, int argc, J
     return animating ? JS_TRUE : JS_FALSE;
 }
 
+// 新 runtime 复用旧固定 class_id 时，把该 runtime 的自增分配游标推过
+// 已注册固定 id，避免后续 JS_NewClassID 返回已占用 id（HMR 后跨模块
+// class 注册互踩/越界）。
+static void bumpClassAllocPast(JSRuntime *rt, JSClassID id) {
+    for (;;) {
+        JSClassID probe = 0;
+        JS_NewClassID(rt, &probe);
+        if (probe >= id) break;
+    }
+}
+
 static JSValue register_state_class(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    if (state_class_id == 0) { JS_NewClassID(JS_GetRuntime(ctx), &state_class_id); }
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    bool freshId = false;
+    if (state_class_id == 0) {
+        JS_NewClassID(rt, &state_class_id);
+        freshId = true;
+    }
     // class_def/exotic 保持 static——地址必须稳定，JS_NewClass 存储的是指针
     static JSClassDef class_def = {
         .class_name = "State",
@@ -1793,8 +1809,11 @@ static JSValue register_state_class(JSContext *ctx, JSValueConst this_val, int a
         .set_property = state_set_property,
     };
     class_def.exotic = &exotic;
-    // 新 runtime 中此 class_id 尚未注册，JS_NewClass 返回 0
-    JS_NewClass(JS_GetRuntime(ctx), state_class_id, &class_def);
+    // 新 runtime 中此 class_id 尚未注册，JS_NewClass 重新注册
+    if (!JS_IsRegisteredClass(rt, state_class_id)) {
+        JS_NewClass(rt, state_class_id, &class_def);
+        if (!freshId) bumpClassAllocPast(rt, state_class_id);
+    }
 
     // 创建原型 + 构造函数 + 正确绑定 JS_SetConstructor
     JSValue proto = JS_NewObject(ctx);

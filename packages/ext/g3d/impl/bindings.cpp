@@ -15,46 +15,123 @@ import kwik.bridge.element_parser; // ElementParser::registerExtension / applyBi
 import kwik.engine.context;        // QuickJSContext (getUserPointer)
 import kwik.core.color_parser;     // parseColor (setColor 用)
 import kwik.engine.js_value;
+import kwik.event;                 // TargetLiveness（eager 指针代际存活校验）
 
 import std;
 
-// ── 辅助宏：提取 G3D* 指针 (自 bindings.cpp 原样搬迁) ──
-#define G3D_FROM_THIS(ctx, this_val)                                                                                   \
-    [&]() -> G3D * {                                                                                                   \
-        JSValue _p = JS_GetPropertyStr(ctx, this_val, "props");                                                        \
-        JSValue _ptr = JS_GetPropertyStr(ctx, _p, "__g3d_ptr");                                                        \
-        if (!JS_IsUndefined(_ptr)) {                                                                                   \
-            double _v;                                                                                                 \
-            JS_ToFloat64(ctx, &_v, _ptr);                                                                              \
-            JS_FreeValue(ctx, _ptr);                                                                                   \
-            JS_FreeValue(ctx, _p);                                                                                     \
-            return reinterpret_cast<G3D *>(static_cast<std::uintptr_t>(_v));                                                \
-        }                                                                                                              \
-        JS_FreeValue(ctx, _ptr);                                                                                       \
-        JSValue _id = JS_GetPropertyStr(ctx, _p, "id");                                                                \
-        const char *_idStr = JS_ToCString(ctx, _id);                                                                   \
-        auto *_qctx = static_cast<QuickJSContext *>(JS_GetContextOpaque(ctx));                                         \
-        View *_root = static_cast<View *>(_qctx->getUserPointer());                                                    \
-        auto *_r = dynamic_cast<G3D *>(_root ? _root->findById(_idStr) : nullptr);                                     \
-        if (_r) {                                                                                                      \
-            JS_SetPropertyStr(ctx, _p, "__g3d_ptr",                                                                    \
-                              JS_NewFloat64(ctx, static_cast<double>(reinterpret_cast<std::uintptr_t>(_r))));               \
-        }                                                                                                              \
-        JS_FreeCString(ctx, _idStr);                                                                                   \
-        JS_FreeValue(ctx, _id);                                                                                        \
-        JS_FreeValue(ctx, _p);                                                                                         \
-        return _r;                                                                                                     \
-    }()
+// ── Eager 所有权包装（同 G2D）：未入树随 GC finalizer 释放、树认领转移所有权、
+// 树销毁后按代际 token 判死并回退 findById，防泄漏/悬空/重复释放 ──
+namespace {
+struct G3DEagerOwner {
+    G3D *ptr = nullptr;
+    std::uint64_t token = 0;
+    bool claimed = false;
+};
 
-// ── 9 个 js_g3d_* 方法回调 (自 bindings.cpp 原样搬迁) ──
+JSClassID g_g3dOwnerClassId = 0;
+
+void g3dOwnerFinalizer(JSRuntime *, JSValueConst val) {
+    auto *owner = static_cast<G3DEagerOwner *>(JS_GetOpaque(val, g_g3dOwnerClassId));
+    if (!owner) return;
+    if (!owner->claimed && owner->ptr) delete owner->ptr;
+    delete owner;
+}
+
+JSClassID ensureG3DOwnerClass(JSContext *ctx) {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    static JSClassDef def = {};
+    static bool defInit = false;
+    if (!defInit) {
+        def.class_name = "G3DOwner";
+        def.finalizer = g3dOwnerFinalizer;
+        defInit = true;
+    }
+    bool freshId = false;
+    if (!g_g3dOwnerClassId) {
+        JS_NewClassID(rt, &g_g3dOwnerClassId);
+        freshId = true;
+    }
+    if (!JS_IsRegisteredClass(rt, g_g3dOwnerClassId)) {
+        if (JS_NewClass(rt, g_g3dOwnerClassId, &def) != 0) return 0;
+        if (!freshId) {
+            for (;;) {
+                JSClassID probe = 0;
+                JS_NewClassID(rt, &probe);
+                if (probe >= g_g3dOwnerClassId) break;
+            }
+        }
+    }
+    return g_g3dOwnerClassId;
+}
+
+G3DEagerOwner *g3dOwnerOf(JSContext *ctx, JSValueConst props) {
+    if (!ctx || !JS_IsObject(props)) return nullptr;
+    JSValue ov = JS_GetPropertyStr(ctx, props, "__g3d_owner");
+    G3DEagerOwner *owner = nullptr;
+    if (JS_IsObject(ov)) {
+        JSClassID id = ensureG3DOwnerClass(ctx);
+        if (id) owner = static_cast<G3DEagerOwner *>(JS_GetOpaque(ov, id));
+    }
+    JS_FreeValue(ctx, ov);
+    return owner;
+}
+
+G3D *g3dFromThis(JSContext *ctx, JSValueConst this_val) {
+    JSValue props = JS_GetPropertyStr(ctx, this_val, "props");
+    G3D *result = nullptr;
+    G3DEagerOwner *owner = nullptr;
+    if (JS_IsObject(props)) {
+        owner = g3dOwnerOf(ctx, props);
+        if (owner && owner->ptr) {
+            if (TargetLiveness::instance().isAlive(owner->ptr, owner->token)) {
+                result = owner->ptr;
+            } else {
+                owner->ptr = nullptr;
+                owner->token = 0;
+            }
+        }
+    }
+    if (!result && JS_IsObject(props)) {
+        JSValue id = JS_GetPropertyStr(ctx, props, "id");
+        const char *idStr = JS_IsString(id) ? JS_ToCString(ctx, id) : nullptr;
+        auto *qctx = static_cast<QuickJSContext *>(JS_GetContextOpaque(ctx));
+        View *root = qctx ? static_cast<View *>(qctx->getUserPointer()) : nullptr;
+        if (root && idStr) result = dynamic_cast<G3D *>(root->findById(idStr));
+        if (idStr) JS_FreeCString(ctx, idStr);
+        JS_FreeValue(ctx, id);
+        if (result && owner && owner->claimed) {
+            owner->ptr = result;
+            owner->token = TargetLiveness::instance().token(result);
+        }
+    }
+    JS_FreeValue(ctx, props);
+    return result;
+}
+
+bool g3dNumArg(JSContext *ctx, int argc, JSValueConst *argv, int i, double &out, bool required = true) {
+    if (i >= argc) {
+        if (required) JS_ThrowTypeError(ctx, "g3d: 缺少第 %d 个数值参数", i + 1);
+        return !required;
+    }
+    if (JS_ToFloat64(ctx, &out, argv[i]) != 0 || !std::isfinite(out)) {
+        JS_ThrowTypeError(ctx, "g3d: 第 %d 个参数不是有限数值", i + 1);
+        return false;
+    }
+    return true;
+}
+}    // namespace
+
+#define G3D_FROM_THIS(ctx, this_val) g3dFromThis((ctx), (this_val))
+
+// ── JS 方法回调 ──
 static JSValue js_g3d_loadModel(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
+    if (argc < 1) { JS_ThrowTypeError(ctx, "g3d.loadModel: 缺少路径参数"); return JS_EXCEPTION; }
     const char *s = JS_ToCString(ctx, argv[0]);
-    if (s) {
-        g3d->loadModel(s);
-        JS_FreeCString(ctx, s);
-    }
+    if (!s) return JS_EXCEPTION;
+    g3d->loadModel(s);
+    JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
 }
 static JSValue js_g3d_clear(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -66,22 +143,24 @@ static JSValue js_g3d_clear(JSContext *ctx, JSValueConst this_val, int argc, JSV
 static JSValue js_g3d_setColor(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
+    if (argc < 1) { JS_ThrowTypeError(ctx, "g3d.setColor: 缺少颜色参数"); return JS_EXCEPTION; }
     const char *s = JS_ToCString(ctx, argv[0]);
-    if (s) {
-        g3d->setColor(parseColor(s));
-        JS_FreeCString(ctx, s);
-    }
+    if (!s) return JS_EXCEPTION;
+    g3d->setColor(parseColor(s));
+    JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
 }
 static JSValue js_g3d_autoRotate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
+    if (argc < 1) { JS_ThrowTypeError(ctx, "g3d.autoRotate: 缺少布尔参数"); return JS_EXCEPTION; }
     g3d->setAutoRotate(JS_ToBool(ctx, argv[0]) != 0);
     return JS_UNDEFINED;
 }
 static JSValue js_g3d_showAxes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
+    if (argc < 1) { JS_ThrowTypeError(ctx, "g3d.showAxes: 缺少布尔参数"); return JS_EXCEPTION; }
     g3d->setShowAxes(JS_ToBool(ctx, argv[0]) != 0);
     return JS_UNDEFINED;
 }
@@ -89,8 +168,7 @@ static JSValue js_g3d_rotateTo(JSContext *ctx, JSValueConst this_val, int argc, 
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
     double yaw = 0, pitch = 0;
-    JS_ToFloat64(ctx, &yaw, argv[0]);
-    JS_ToFloat64(ctx, &pitch, argv[1]);
+    if (!g3dNumArg(ctx, argc, argv, 0, yaw) || !g3dNumArg(ctx, argc, argv, 1, pitch)) return JS_EXCEPTION;
     g3d->rotateTo(float(yaw), float(pitch));
     return JS_UNDEFINED;
 }
@@ -98,10 +176,9 @@ static JSValue js_g3d_addBox(JSContext *ctx, JSValueConst this_val, int argc, JS
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
     double s = 1.0, tx = 0, ty = 0, tz = 0;
-    JS_ToFloat64(ctx, &s, argv[0]);
-    if (argc > 1) JS_ToFloat64(ctx, &tx, argv[1]);
-    if (argc > 2) JS_ToFloat64(ctx, &ty, argv[2]);
-    if (argc > 3) JS_ToFloat64(ctx, &tz, argv[3]);
+    if (!g3dNumArg(ctx, argc, argv, 0, s) || !g3dNumArg(ctx, argc, argv, 1, tx, false)
+        || !g3dNumArg(ctx, argc, argv, 2, ty, false) || !g3dNumArg(ctx, argc, argv, 3, tz, false))
+        return JS_EXCEPTION;
     g3d->addBox(float(s), float(tx), float(ty), float(tz));
     return JS_UNDEFINED;
 }
@@ -109,12 +186,10 @@ static JSValue js_g3d_addSphere(JSContext *ctx, JSValueConst this_val, int argc,
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
     double r = 1.0, sl = 16, st = 12, tx = 0, ty = 0, tz = 0;
-    JS_ToFloat64(ctx, &r, argv[0]);
-    JS_ToFloat64(ctx, &sl, argv[1]);
-    JS_ToFloat64(ctx, &st, argv[2]);
-    if (argc > 3) JS_ToFloat64(ctx, &tx, argv[3]);
-    if (argc > 4) JS_ToFloat64(ctx, &ty, argv[4]);
-    if (argc > 5) JS_ToFloat64(ctx, &tz, argv[5]);
+    if (!g3dNumArg(ctx, argc, argv, 0, r) || !g3dNumArg(ctx, argc, argv, 1, sl, false)
+        || !g3dNumArg(ctx, argc, argv, 2, st, false) || !g3dNumArg(ctx, argc, argv, 3, tx, false)
+        || !g3dNumArg(ctx, argc, argv, 4, ty, false) || !g3dNumArg(ctx, argc, argv, 5, tz, false))
+        return JS_EXCEPTION;
     g3d->addSphere(float(r), int(sl), int(st), float(tx), float(ty), float(tz));
     return JS_UNDEFINED;
 }
@@ -122,11 +197,10 @@ static JSValue js_g3d_addPlane(JSContext *ctx, JSValueConst this_val, int argc, 
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
     double w = 4.0, d = 4.0, tx = 0, ty = 0, tz = 0;
-    JS_ToFloat64(ctx, &w, argv[0]);
-    JS_ToFloat64(ctx, &d, argv[1]);
-    if (argc > 2) JS_ToFloat64(ctx, &tx, argv[2]);
-    if (argc > 3) JS_ToFloat64(ctx, &ty, argv[3]);
-    if (argc > 4) JS_ToFloat64(ctx, &tz, argv[4]);
+    if (!g3dNumArg(ctx, argc, argv, 0, w) || !g3dNumArg(ctx, argc, argv, 1, d)
+        || !g3dNumArg(ctx, argc, argv, 2, tx, false) || !g3dNumArg(ctx, argc, argv, 3, ty, false)
+        || !g3dNumArg(ctx, argc, argv, 4, tz, false))
+        return JS_EXCEPTION;
     g3d->addPlane(float(w), float(d), float(tx), float(ty), float(tz));
     return JS_UNDEFINED;
 }
@@ -136,7 +210,7 @@ static JSValue js_g3d_camDistance(JSContext *ctx, JSValueConst this_val, int arg
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
     double d = 4.0;
-    JS_ToFloat64(ctx, &d, argv[0]);
+    if (!g3dNumArg(ctx, argc, argv, 0, d)) return JS_EXCEPTION;
     g3d->setCameraDistance(float(d));
     return JS_UNDEFINED;
 }
@@ -144,7 +218,7 @@ static JSValue js_g3d_fov(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
     double deg = 45.0;
-    JS_ToFloat64(ctx, &deg, argv[0]);
+    if (!g3dNumArg(ctx, argc, argv, 0, deg)) return JS_EXCEPTION;
     g3d->setFov(float(deg));
     return JS_UNDEFINED;
 }
@@ -152,8 +226,7 @@ static JSValue js_g3d_clip(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     auto *g3d = G3D_FROM_THIS(ctx, this_val);
     if (!g3d) return JS_UNDEFINED;
     double zn = 0.1, zf = 100.0;
-    JS_ToFloat64(ctx, &zn, argv[0]);
-    JS_ToFloat64(ctx, &zf, argv[1]);
+    if (!g3dNumArg(ctx, argc, argv, 0, zn) || !g3dNumArg(ctx, argc, argv, 1, zf)) return JS_EXCEPTION;
     g3d->setClip(float(zn), float(zf));
     return JS_UNDEFINED;
 }
@@ -184,40 +257,53 @@ static void bindG3DMethods(JSContext *ctx, JSValue obj) {
 
 // ── JS 工厂 (仅 makeElement → makeElementHelper) ──
 static JSValue js_g3d(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
-    JSValue props = (argc > 0 && JS_IsObject(argv[0])) ? argv[0] : JS_UNDEFINED;
-    if (JS_IsObject(props)) {
-        JSValue idVal = JS_GetPropertyStr(ctx, props, "id");
-        if (JS_IsUndefined(idVal)) {
-            static std::atomic<std::uint32_t> g3d_id_counter{0};
-            char buf[64];
-            kwik_snprintf(buf, sizeof(buf), "__g3d_%u", g3d_id_counter++);
-            JS_SetPropertyStr(ctx, props, "id", JS_NewString(ctx, buf));
-        }
-        JS_FreeValue(ctx, idVal);
+    // 非对象/缺参时新建 props：原实现把 undefined 传下去，id/__g3d_owner
+    // 落在 undefined 上 SetProperty 留 pending exception 且 eager G3D 泄漏
+    JSValue props = (argc > 0 && JS_IsObject(argv[0])) ? JS_DupValue(ctx, argv[0]) : JS_NewObject(ctx);
+    JSValue idVal = JS_GetPropertyStr(ctx, props, "id");
+    if (JS_IsUndefined(idVal)) {
+        static std::atomic<std::uint32_t> g3d_id_counter{0};
+        char buf[64];
+        kwik_snprintf(buf, sizeof(buf), "__g3d_%u", g3d_id_counter.fetch_add(1));
+        JS_SetPropertyStr(ctx, props, "id", JS_NewString(ctx, buf));
     }
+    JS_FreeValue(ctx, idVal);
     JSValue obj = makeElementHelper(ctx, "G3D", props, JS_UNDEFINED);
-    bindG3DMethods(ctx, obj);
+    if (!JS_IsException(obj)) {
+        bindG3DMethods(ctx, obj);
 
-    // 立即创建 C++ G3D, 指针存到 props (方法调用直达)
-    auto *g3d = new G3D();
-    JS_SetPropertyStr(ctx, props, "__g3d_ptr",
-                      JS_NewFloat64(ctx, static_cast<double>(reinterpret_cast<std::uintptr_t>(g3d))));
+        // 立即创建 C++ G3D（方法调用直达），所有权挂 JS class 包装对象
+        auto *g3d = new G3D();
+        JSClassID ownerId = ensureG3DOwnerClass(ctx);
+        JSValue ownerObj = ownerId ? JS_NewObjectClass(ctx, ownerId) : JS_EXCEPTION;
+        if (JS_IsException(ownerObj)) {
+            delete g3d;
+            if (ownerId) JS_FreeValue(ctx, ownerObj);
+        } else {
+            auto *owner = new G3DEagerOwner{g3d, TargetLiveness::instance().token(g3d), false};
+            JS_SetOpaque(ownerObj, owner);
+            JS_SetPropertyStr(ctx, props, "__g3d_owner", ownerObj);
+        }
+    }
+    JS_FreeValue(ctx, props);
     return obj;
 }
 
 // ── 创建器 (自 element_parser.cpp 搬迁) ──
 static std::unique_ptr<View> createG3D(const JSValueRef &pv) {
-    if (pv.hasProperty("__g3d_ptr")) {
-        auto ptrVal = pv.getProperty("__g3d_ptr");
-        JSContext *ctx = pv.context();
-        double v;
-        JS_ToFloat64(ctx, &v, ptrVal.raw());
-        auto *existing = reinterpret_cast<G3D *>(static_cast<std::uintptr_t>(v));
+    JSContext *ctx = pv.context();
+    G3DEagerOwner *owner = ctx ? g3dOwnerOf(ctx, pv.raw()) : nullptr;
+    if (owner && owner->ptr && !owner->claimed && TargetLiveness::instance().isAlive(owner->ptr, owner->token)) {
+        owner->claimed = true;
+        std::unique_ptr<G3D> existing(owner->ptr);
         TypedPropMap meta;
         PropsExtractor ex(pv, &meta);
         existing->props = parseViewProps(ex);
-        return std::unique_ptr<G3D>(existing);    // 树接管所有权
+        existing->propMeta = std::move(meta);    // eager 路径补齐元数据/绑定
+        applyBindings(existing.get(), pv);
+        return existing;
     }
+    // 无 eager / 描述符已认领（二次 parse）或指针失效 → 新建，防重复释放
     TypedPropMap meta;
     PropsExtractor ex(pv, &meta);
     auto v = std::make_unique<G3D>(parseViewProps(ex));

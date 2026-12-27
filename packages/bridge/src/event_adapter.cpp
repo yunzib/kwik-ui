@@ -18,6 +18,8 @@ module kwik.bridge.event_adapter;
 
 import kwik.element.view;
 import kwik.element.table;    // Table — onRowClick 数据源通道
+import kwik.element.table_data_source; // TableDataSource 基类跨 cast
+import kwik.core.data_source;    // DataValue / NamedTableDataSource rowValueAt
 import kwik.element.textview; // TextView::runs — 富文本事件负载
 import kwik.engine.js_value;
 import kwik.core.props; // TextRun, FontWeight, FontStyle
@@ -26,6 +28,8 @@ import kwik.core.input_session;    // InputMode — makeFocusEvent mode 字符�
 import kwik.core.keys;    // 语义键码 → e.key / e.code / keys 契约
 import kwik.core.log;
 import kwik.bridge.js_table_data_source; // JsTableDataSource — onRowClick 行对象回取
+import kwik.bridge.host_source;     // NamedTableDataSource — onRowClick 原生源行回取
+import kwik.bridge.value_bridge;    // dataValueToJS — DataValue 行转 JS
 
 import std;
 
@@ -262,6 +266,34 @@ JsHandler dupHandler(JSContext *ctx, const JSValueRef &props, const char *name) 
     if (!JS_IsFunction(ctx, raw.raw())) return nullptr;
     // JSValueRef 构造即接管引用 → 先 Dup 再交给 RAII 管理
     return std::make_shared<JSValueRef>(ctx, JS_DupValue(ctx, raw.raw()));
+}
+
+// Table onRowClick 行载荷：JS 源返回原行对象；Named 源按 ValueSource/TableSource
+// 转 JS；通用 TableDataSource（含命名原生表）按 Table columns key 逐格取文本组装
+JSValue makeTableRowValue(JSContext *ctx, Table *table, int index) {
+    const TableDataSource *ds = table ? table->dataSource() : nullptr;
+    if (auto *jsData = dynamic_cast<const JsTableDataSource *>(ds)) {
+        JSValue row = jsData->rowValueAt(index);
+        if (JS_IsException(row)) {
+            js_log_pending_exception(ctx, "onRowClick:row");
+            JS_FreeValue(ctx, row);
+            return JS_NULL;
+        }
+        return row;
+    }
+    if (auto *named = dynamic_cast<const NamedTableDataSource *>(ds)) {
+        DataValue rv = named->rowValueAt(index);
+        if (!rv.isNull()) return dataValueToJS(ctx, rv);
+    }
+    JSValue obj = JS_NewObject(ctx);
+    if (ds && table) {
+        for (const auto &col : table->tableProps().columns) {
+            if (col.key.empty()) continue;
+            std::string text = ds->cellText(index, col.key);
+            JS_SetPropertyStr(ctx, obj, col.key.c_str(), JS_NewString(ctx, text.c_str()));
+        }
+    }
+    return obj;
 }
 
 // 清空全部 JS 事件接线槽（覆盖式重绑）：props 移除事件键/非对象时旧
@@ -523,19 +555,17 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     }
 
     // ── onRowClick (Table): 行对象现场从数据源拉取 ──
-    // 数据源具体类型 JsTableDataSource 为 bridge 内部实现,
-    // 经 dynamic_cast 回取后构造 { index, row } (契约与历史一致)。
+    // 支持 JS data 源 / NamedTableDataSource（Value/Table/自定义 TableDataSource）
+    // / 直接注入的自定义 TableDataSource；无行数据时退回按 Table 列组装的空/文本行。
     // (View* 与 std::function 同属该 View, 同生共死, 无悬垂)
     if (view.type() == ElementType::Table) {
         if (auto h = dupHandler(ctx, props, "onRowClick")) {
             View *v = &view;
             view.handlers.onRowClick = [ctx, h, v](const RowArgs &a) {
-                auto *jsData = dynamic_cast<const JsTableDataSource *>(static_cast<Table *>(v)->dataSource());
-                if (!jsData) return;
+                auto *table = static_cast<Table *>(v);
                 JSValue evt = JS_NewObject(ctx);
                 JS_SetPropertyStr(ctx, evt, "index", JS_NewInt32(ctx, a.index));
-                // rowValueAt 返回 dup 引用, 由 JS_SetPropertyStr 消费
-                JS_SetPropertyStr(ctx, evt, "row", jsData->rowValueAt(a.index));
+                JS_SetPropertyStr(ctx, evt, "row", makeTableRowValue(ctx, table, a.index));
                 callJs1(ctx, h, evt, "onRowClick");
             };
         }

@@ -23,41 +23,105 @@ import kwik.event;                 // TargetLiveness（缓存指针存活校验�
 
 import std;
 
-// ── 辅助宏：提取 G2D* 指针 (自 bindings.cpp:1041 原样搬迁) ──
-#define G2D_FROM_THIS(ctx, this_val)                                                                                   \
-    [&]() -> G2D * {                                                                                                   \
-        JSValue _p = JS_GetPropertyStr(ctx, this_val, "props");                                                        \
-        /* 优先读 __g2d_ptr（eager 创建 or 首次 findById 后缓存）；缓存须经存活         \
-           登记校验——树销毁（条件渲染删节点/reconcile 类型切换）后此处是悬空           \
-           地址，直接使用即 UAF */                                                                                     \
-        JSValue _ptr = JS_GetPropertyStr(ctx, _p, "__g2d_ptr");                                                        \
-        if (!JS_IsUndefined(_ptr)) {                                                                                   \
-            double _v;                                                                                                 \
-            JS_ToFloat64(ctx, &_v, _ptr);                                                                              \
-            auto *_cached = reinterpret_cast<G2D *>(static_cast<std::uintptr_t>(_v));                                       \
-            if (TargetLiveness::instance().isAlive(_cached)) {                                                         \
-                JS_FreeValue(ctx, _ptr);                                                                               \
-                JS_FreeValue(ctx, _p);                                                                                 \
-                return _cached;                                                                                        \
-            }                                                                                                          \
-            JS_SetPropertyStr(ctx, _p, "__g2d_ptr", JS_UNDEFINED);    /* 悬空缓存清除，走重解析 */                     \
-        }                                                                                                              \
-        JS_FreeValue(ctx, _ptr);                                                                                       \
-        /* Fallback: findById（兼容树已建好但没有缓存的场景；树重建后同 id 命中新实例并回填缓存） */                   \
-        JSValue _id = JS_GetPropertyStr(ctx, _p, "id");                                                                \
-        const char *_idStr = JS_ToCString(ctx, _id);                                                                   \
-        auto *_qctx = static_cast<QuickJSContext *>(JS_GetContextOpaque(ctx));                                         \
-        View *_root = static_cast<View *>(_qctx->getUserPointer());                                                    \
-        auto *_r = dynamic_cast<G2D *>(_root ? _root->findById(_idStr) : nullptr);                                     \
-        if (_r) { /* 缓存到 __g2d_ptr 下次直接走快路径 */                                                              \
-            JS_SetPropertyStr(ctx, _p, "__g2d_ptr",                                                                    \
-                              JS_NewFloat64(ctx, static_cast<double>(reinterpret_cast<std::uintptr_t>(_r))));               \
-        }                                                                                                              \
-        JS_FreeCString(ctx, _idStr);                                                                                   \
-        JS_FreeValue(ctx, _id);                                                                                        \
-        JS_FreeValue(ctx, _p);                                                                                         \
-        return _r;                                                                                                     \
-    }()
+// ── Eager 所有权包装：JS 工厂立即建 C++ G2D 供挂树前/挂树后方法调用 ──
+// 裸指针存 props 有三处漏洞：描述符未入树时泄漏、树销毁后悬空、同一描述符
+// 二次 parse 重复释放。改为 JS class 对象持所有权记录：
+//   - 未认领：owner 持 G2D*，JS GC/ctx 销毁时 finalizer delete（不泄漏）；
+//   - 树 creator 认领：claimed=true 转移所有权，finalizer 不再 delete；
+//   - 树销毁后方法调用：按 TargetLiveness 代际 token 判死 → findById 重解析。
+namespace {
+struct G2DEagerOwner {
+    G2D *ptr = nullptr;
+    std::uint64_t token = 0;
+    bool claimed = false;
+};
+
+JSClassID g_g2dOwnerClassId = 0;
+
+void g2dOwnerFinalizer(JSRuntime *, JSValueConst val) {
+    auto *owner = static_cast<G2DEagerOwner *>(JS_GetOpaque(val, g_g2dOwnerClassId));
+    if (!owner) return;
+    if (!owner->claimed && owner->ptr) delete owner->ptr;
+    delete owner;
+}
+
+JSClassID ensureG2DOwnerClass(JSContext *ctx) {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    static JSClassDef def = {};
+    static bool defInit = false;
+    if (!defInit) {
+        def.class_name = "G2DOwner";
+        def.finalizer = g2dOwnerFinalizer;
+        defInit = true;
+    }
+    bool freshId = false;
+    if (!g_g2dOwnerClassId) {
+        JS_NewClassID(rt, &g_g2dOwnerClassId);
+        freshId = true;
+    }
+    if (!JS_IsRegisteredClass(rt, g_g2dOwnerClassId)) {
+        if (JS_NewClass(rt, g_g2dOwnerClassId, &def) != 0) return 0;
+        if (!freshId) {
+            for (;;) {
+                JSClassID probe = 0;
+                JS_NewClassID(rt, &probe);
+                if (probe >= g_g2dOwnerClassId) break;
+            }
+        }
+    }
+    return g_g2dOwnerClassId;
+}
+
+G2DEagerOwner *g2dOwnerOf(JSContext *ctx, JSValueConst props) {
+    if (!ctx || !JS_IsObject(props)) return nullptr;
+    JSValue ov = JS_GetPropertyStr(ctx, props, "__g2d_owner");
+    G2DEagerOwner *owner = nullptr;
+    if (JS_IsObject(ov)) {
+        JSClassID id = ensureG2DOwnerClass(ctx);
+        if (id) owner = static_cast<G2DEagerOwner *>(JS_GetOpaque(ov, id));
+    }
+    JS_FreeValue(ctx, ov);
+    return owner;
+}
+
+G2D *g2dFromThis(JSContext *ctx, JSValueConst this_val) {
+    JSValue props = JS_GetPropertyStr(ctx, this_val, "props");
+    G2D *result = nullptr;
+    G2DEagerOwner *owner = nullptr;
+    if (JS_IsObject(props)) {
+        owner = g2dOwnerOf(ctx, props);
+        if (owner && owner->ptr) {
+            // 未入树：eager 对象存活；已入树：按活着令牌校验（地址复用不误认）
+            if (!owner->claimed) {
+                if (TargetLiveness::instance().isAlive(owner->ptr, owner->token)) result = owner->ptr;
+            } else if (TargetLiveness::instance().isAlive(owner->ptr, owner->token)) {
+                result = owner->ptr;
+            }
+            if (!result) {
+                owner->ptr = nullptr;    // 树销毁后悬空缓存清除，走 findById 重解析
+                owner->token = 0;
+            }
+        }
+    }
+    if (!result && JS_IsObject(props)) {
+        JSValue id = JS_GetPropertyStr(ctx, props, "id");
+        const char *idStr = JS_IsString(id) ? JS_ToCString(ctx, id) : nullptr;
+        auto *qctx = static_cast<QuickJSContext *>(JS_GetContextOpaque(ctx));
+        View *root = qctx ? static_cast<View *>(qctx->getUserPointer()) : nullptr;
+        if (root && idStr) result = dynamic_cast<G2D *>(root->findById(idStr));
+        if (idStr) JS_FreeCString(ctx, idStr);
+        JS_FreeValue(ctx, id);
+        if (result && owner && owner->claimed) {
+            owner->ptr = result;
+            owner->token = TargetLiveness::instance().token(result);
+        }
+    }
+    JS_FreeValue(ctx, props);
+    return result;
+}
+}    // namespace
+
+#define G2D_FROM_THIS(ctx, this_val) g2dFromThis((ctx), (this_val))
 
 // ── 数值参数提取 ──
 // 此前各回调内联 lambda 不查 JS_ToFloat64 返回值与参数个数：非数值参数
@@ -230,19 +294,48 @@ static JSValue js_g2d_drawImage(JSContext *ctx, JSValueConst this_val, int argc,
 
 // ── 渐变对象 → Gradient（JS 侧 {__g2d_grad:true,type,x0..y1,c0,c1}）──
 static bool g2dGradFromJS(JSContext *ctx, JSValueConst v, Gradient &out) {
+    if (!JS_IsObject(v)) return false;
     JSValue tag = JS_GetPropertyStr(ctx, v, "__g2d_grad");
+    if (JS_IsException(tag)) {
+        js_log_pending_exception(ctx, "g2d:setStyle");
+        JS_FreeValue(ctx, tag);
+        return false;
+    }
     bool isGrad = JS_ToBool(ctx, tag) != 0;
     JS_FreeValue(ctx, tag);
     if (!isGrad) return false;
     JSValue type = JS_GetPropertyStr(ctx, v, "type");
+    if (JS_IsException(type)) {
+        js_log_pending_exception(ctx, "g2d:setStyle");
+        JS_FreeValue(ctx, type);
+        return false;
+    }
     const char *ts = JS_ToCString(ctx, type);
-    out.type = (ts && strcmp(ts, "radial") == 0) ? GradientType::Radial : GradientType::Linear;
+    if (!ts) {
+        if (JS_HasException(ctx)) js_log_pending_exception(ctx, "g2d:setStyle");
+        JS_FreeValue(ctx, type);
+        return false;
+    }
+    out.type = (strcmp(ts, "radial") == 0) ? GradientType::Radial : GradientType::Linear;
     JS_FreeCString(ctx, ts);
     JS_FreeValue(ctx, type);
+    bool ok = true;
     auto num = [&](const char *k, float &dst) {
+        if (!ok) return;
         JSValue p = JS_GetPropertyStr(ctx, v, k);
+        if (JS_IsException(p)) {
+            js_log_pending_exception(ctx, "g2d:setStyle");
+            JS_FreeValue(ctx, p);
+            ok = false;
+            return;
+        }
         double d = 0;
-        JS_ToFloat64(ctx, &d, p);
+        if (JS_ToFloat64(ctx, &d, p) != 0 || !std::isfinite(d)) {
+            if (JS_HasException(ctx)) js_log_pending_exception(ctx, "g2d:setStyle");
+            JS_FreeValue(ctx, p);
+            ok = false;
+            return;
+        }
         dst = static_cast<float>(d);
         JS_FreeValue(ctx, p);
     };
@@ -251,15 +344,28 @@ static bool g2dGradFromJS(JSContext *ctx, JSValueConst v, Gradient &out) {
     num("x1", out.x1);
     num("y1", out.y1);
     auto col = [&](const char *k, Color &dst) {
+        if (!ok) return;
         JSValue p = JS_GetPropertyStr(ctx, v, k);
+        if (JS_IsException(p)) {
+            js_log_pending_exception(ctx, "g2d:setStyle");
+            JS_FreeValue(ctx, p);
+            ok = false;
+            return;
+        }
         const char *s = JS_ToCString(ctx, p);
-        if (s) dst = parseColor(s);
+        if (!s) {
+            if (JS_HasException(ctx)) js_log_pending_exception(ctx, "g2d:setStyle");
+            JS_FreeValue(ctx, p);
+            ok = false;
+            return;
+        }
+        dst = parseColor(s);
         JS_FreeCString(ctx, s);
         JS_FreeValue(ctx, p);
     };
     col("c0", out.color0);
     col("c1", out.color1);
-    return true;
+    return ok;
 }
 
 // ── 渐变工厂：createLinearGradient(x0,y0,x1,y1,c0,c1) / createRadialGradient(x0,y0,r,c0,c1) ──
@@ -280,8 +386,19 @@ static JSValue g2dMakeGradient(JSContext *ctx, const char *type, float x0, float
 static JSValue js_g2d_createLinearGradient(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     G2D_NUM_ARGS(4);
-    const char *c0 = argc > 4 ? JS_ToCString(ctx, argv[4]) : nullptr;
-    const char *c1 = argc > 5 ? JS_ToCString(ctx, argv[5]) : nullptr;
+    const char *c0 = nullptr;
+    const char *c1 = nullptr;
+    if (argc > 4) {
+        c0 = JS_ToCString(ctx, argv[4]);
+        if (!c0) return JS_EXCEPTION;
+    }
+    if (argc > 5) {
+        c1 = JS_ToCString(ctx, argv[5]);
+        if (!c1) {
+            if (c0) JS_FreeCString(ctx, c0);
+            return JS_EXCEPTION;
+        }
+    }
     JSValue o = g2dMakeGradient(ctx, "linear", _a[0], _a[1], _a[2], _a[3], c0, c1);
     if (c0) JS_FreeCString(ctx, c0);
     if (c1) JS_FreeCString(ctx, c1);
@@ -291,8 +408,19 @@ static JSValue js_g2d_createLinearGradient(JSContext *ctx, JSValueConst this_val
 static JSValue js_g2d_createRadialGradient(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     G2D_NUM_ARGS(3);
-    const char *c0 = argc > 3 ? JS_ToCString(ctx, argv[3]) : nullptr;
-    const char *c1 = argc > 4 ? JS_ToCString(ctx, argv[4]) : nullptr;
+    const char *c0 = nullptr;
+    const char *c1 = nullptr;
+    if (argc > 3) {
+        c0 = JS_ToCString(ctx, argv[3]);
+        if (!c0) return JS_EXCEPTION;
+    }
+    if (argc > 4) {
+        c1 = JS_ToCString(ctx, argv[4]);
+        if (!c1) {
+            if (c0) JS_FreeCString(ctx, c0);
+            return JS_EXCEPTION;
+        }
+    }
     JSValue o = g2dMakeGradient(ctx, "radial", _a[0], _a[1], _a[2], 0, c0, c1);
     if (c0) JS_FreeCString(ctx, c0);
     if (c1) JS_FreeCString(ctx, c1);
@@ -302,32 +430,32 @@ static JSValue js_g2d_createRadialGradient(JSContext *ctx, JSValueConst this_val
 static JSValue js_g2d_setFillStyle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     auto *g2d = G2D_FROM_THIS(ctx, this_val);
     if (!g2d) return JS_UNDEFINED;
+    if (argc < 1) { JS_ThrowTypeError(ctx, "g2d.setFillStyle: 缺少样式参数"); return JS_EXCEPTION; }
     Gradient grad;
-    if (argc > 0 && !JS_IsString(argv[0]) && g2dGradFromJS(ctx, argv[0], grad)) {
+    if (JS_IsObject(argv[0]) && g2dGradFromJS(ctx, argv[0], grad)) {
         g2d->setFillGradient(grad);    // 渐变画刷
         return JS_UNDEFINED;
     }
     const char *s = JS_ToCString(ctx, argv[0]);
-    if (s) {
-        g2d->setFillStyle(parseColor(s));
-        JS_FreeCString(ctx, s);
-    }
+    if (!s) return JS_EXCEPTION;
+    g2d->setFillStyle(parseColor(s));
+    JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
 }
 
 static JSValue js_g2d_setStrokeStyle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     auto *g2d = G2D_FROM_THIS(ctx, this_val);
     if (!g2d) return JS_UNDEFINED;
+    if (argc < 1) { JS_ThrowTypeError(ctx, "g2d.setStrokeStyle: 缺少样式参数"); return JS_EXCEPTION; }
     Gradient grad;
-    if (argc > 0 && !JS_IsString(argv[0]) && g2dGradFromJS(ctx, argv[0], grad)) {
+    if (JS_IsObject(argv[0]) && g2dGradFromJS(ctx, argv[0], grad)) {
         g2d->setStrokeGradient(grad);
         return JS_UNDEFINED;
     }
     const char *s = JS_ToCString(ctx, argv[0]);
-    if (s) {
-        g2d->setStrokeStyle(parseColor(s));
-        JS_FreeCString(ctx, s);
-    }
+    if (!s) return JS_EXCEPTION;
+    g2d->setStrokeStyle(parseColor(s));
+    JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
 }
 
@@ -335,6 +463,7 @@ static JSValue js_g2d_setStrokeStyle(JSContext *ctx, JSValueConst this_val, int 
 static JSValue js_g2d_fillText(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     auto *g2d = G2D_FROM_THIS(ctx, this_val);
     if (!g2d) return JS_UNDEFINED;
+    if (argc < 1) { JS_ThrowTypeError(ctx, "g2d.fillText: 缺少文本参数"); return JS_EXCEPTION; }
     const char *s = JS_ToCString(ctx, argv[0]);
     if (!s) return JS_EXCEPTION;
     std::string text = s;
@@ -379,18 +508,18 @@ static JSValue js_g2d_scale(JSContext *ctx, JSValueConst this_val, int argc, JSV
 static JSValue js_g2d_setLineWidth(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     auto *g2d = G2D_FROM_THIS(ctx, this_val);
     if (!g2d) return JS_UNDEFINED;
-    double v;
-    JS_ToFloat64(ctx, &v, argv[0]);
-    g2d->setLineWidth(float(v));
+    auto v = g2dNumArg(ctx, argc, argv, 0);
+    if (!v) return JS_EXCEPTION;
+    g2d->setLineWidth(*v);
     return JS_UNDEFINED;
 }
 
 static JSValue js_g2d_setGlobalAlpha(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     auto *g2d = G2D_FROM_THIS(ctx, this_val);
     if (!g2d) return JS_UNDEFINED;
-    double v;
-    JS_ToFloat64(ctx, &v, argv[0]);
-    g2d->setGlobalAlpha(float(v));
+    auto v = g2dNumArg(ctx, argc, argv, 0);
+    if (!v) return JS_EXCEPTION;
+    g2d->setGlobalAlpha(*v);
     return JS_UNDEFINED;
 }
 
@@ -443,7 +572,7 @@ static void bindG2DMethods(JSContext *ctx, JSValue obj) {
 // ── JS 工厂 (自 bindings.cpp:1323 搬迁, 仅 makeElement → makeElementHelper) ──
 static JSValue js_g2d(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     // 非对象/缺参时新建 props（归本函数所有，用毕释放）：原实现把 JS_UNDEFINED
-    // 传下去——id/__g2d_ptr 落在 undefined 上 SetProperty 留 pending exception，
+    // 传下去——id/owner 落在 undefined 上 SetProperty 留 pending exception，
     // 且 eager G2D 永不被树认领（泄漏）
     JSValue props = (argc > 0 && JS_IsObject(argv[0])) ? JS_DupValue(ctx, argv[0]) : JS_NewObject(ctx);
     JSValue idVal = JS_GetPropertyStr(ctx, props, "id");
@@ -458,10 +587,19 @@ static JSValue js_g2d(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv
     if (!JS_IsException(obj)) {
         bindG2DMethods(ctx, obj);
 
-        // 立即创建 C++ G2D, 指针存到 props (命令式绘制在树建立前就要到达 C++)
+        // 立即创建 C++ G2D（命令式绘制在树建立前就要到达 C++），所有权挂在
+        // JS class 包装对象上：未入树随 GC finalizer 回收，入树后由 creator 认领
         auto *g2d = new G2D();
-        JS_SetPropertyStr(ctx, props, "__g2d_ptr",
-                          JS_NewFloat64(ctx, static_cast<double>(reinterpret_cast<std::uintptr_t>(g2d))));
+        JSClassID ownerId = ensureG2DOwnerClass(ctx);
+        JSValue ownerObj = ownerId ? JS_NewObjectClass(ctx, ownerId) : JS_EXCEPTION;
+        if (JS_IsException(ownerObj)) {
+            delete g2d;
+            if (ownerId) JS_FreeValue(ctx, ownerObj);
+        } else {
+            auto *owner = new G2DEagerOwner{g2d, TargetLiveness::instance().token(g2d), false};
+            JS_SetOpaque(ownerObj, owner);
+            JS_SetPropertyStr(ctx, props, "__g2d_owner", ownerObj);    // 消费 ownerObj 引用
+        }
     }
     JS_FreeValue(ctx, props);
     return obj;
@@ -469,19 +607,21 @@ static JSValue js_g2d(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv
 
 // ── 创建器 (自 element_parser.cpp:444-465 搬迁) ──
 static std::unique_ptr<View> createG2D(const JSValueRef &pv) {
-    // 复用 eager 创建的 C++ G2D
-    if (pv.hasProperty("__g2d_ptr")) {
-        auto ptrVal = pv.getProperty("__g2d_ptr");
-        JSContext *ctx = pv.context();
-        double v;
-        JS_ToFloat64(ctx, &v, ptrVal.raw());
-        auto *existing = reinterpret_cast<G2D *>(static_cast<std::uintptr_t>(v));
+    JSContext *ctx = pv.context();
+    G2DEagerOwner *owner = ctx ? g2dOwnerOf(ctx, pv.raw()) : nullptr;
+    if (owner && owner->ptr && !owner->claimed && TargetLiveness::instance().isAlive(owner->ptr, owner->token)) {
+        // 复用 eager 创建的 C++ G2D，树接管所有权（finalizer 不再释放）。
+        // 立刻包 unique_ptr：后续 props 解析异常时析构回收，不泄漏/不悬空
+        owner->claimed = true;
+        std::unique_ptr<G2D> existing(owner->ptr);
         TypedPropMap meta;
         PropsExtractor ex(pv, &meta);
         existing->props = parseViewProps(ex);     // 更新 ViewProps (width/height 等)
-        return std::unique_ptr<G2D>(existing);    // 树接管所有权
+        existing->propMeta = std::move(meta);     // eager 路径补齐元数据/绑定（与降级路径一致）
+        applyBindings(existing.get(), pv);
+        return existing;
     }
-    // 降级: 无 eager 场景正常创建
+    // 降级: 无 eager / 描述符已认领（二次 parse）或指针失效 → 新建，防重复释放
     TypedPropMap meta;
     PropsExtractor ex(pv, &meta);
     auto v = std::make_unique<G2D>(parseViewProps(ex));
