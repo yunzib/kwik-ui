@@ -31,7 +31,10 @@ import kwik.render.video_stream;    // VideoStream（createStreamTexture 转发�
 import std;
 
 VulkanBackend::~VulkanBackend() {
-    if (ctx_.device() != VK_NULL_HANDLE) { vkDeviceWaitIdle(ctx_.device()); }
+    if (ctx_.device() != VK_NULL_HANDLE) {
+        VkResult idle = vkDeviceWaitIdle(ctx_.device());
+        if (idle != VK_SUCCESS) Log::warn("VulkanBackend::~VulkanBackend: vkDeviceWaitIdle failed {}", static_cast<int>(idle));
+    }
 }
 
 // ================================================================
@@ -113,7 +116,8 @@ bool VulkanBackend::initialize(void *native, bool enable3D, int width, int heigh
 void VulkanBackend::shutdown() {
     if (ctx_.device() == VK_NULL_HANDLE) return;    // 幂等：已关闭
     ctx_.setPrePassHook(nullptr);    // 先摘钩子：shutdown 后回调不允许再触碰设备
-    vkDeviceWaitIdle(ctx_.device());
+    VkResult idle = vkDeviceWaitIdle(ctx_.device());
+    if (idle != VK_SUCCESS) Log::warn("VulkanBackend::shutdown: vkDeviceWaitIdle failed {}", static_cast<int>(idle));
     // 全部渲染器先于 context 销毁（destroy 幂等；漏掉的 triangle_/mesh_ 也是
     // 设备资源持有者，须在 device 关闭前显式释放）
     backdrop_.destroy();
@@ -403,11 +407,13 @@ void VulkanBackend::backdropBlur(const BackdropBlurCmd &cmd) {
     // ① 中断主 pass（当前 SC 图 → TRANSFER_SRC，endRenderPass 内补 PRESENT→TRANSFER barrier）
     ctx_.endRenderPass();
     // ② 捕获 + 离屏模糊（capture→pingA→pingB）；捕获源=当前 SC 图（直渲
-    // swapchain 无持久画布；中断段已 TRANSFER_SRC 合法化）。σ 换算到屏幕 px 并封顶
+    // swapchain 无持久画布；中断段已 TRANSFER_SRC 合法化）。σ 换算到屏幕 px 并封顶。
+    // 按 ctx 帧槽选择独立离屏目标，避免与其它在飞帧共用单缓冲产生跨帧 WAR。
     float sigma = std::clamp(cmd.radius * cmd.scale, 0.0f, 64.0f);
+    const std::uint32_t frameSlot = ctx_.frameIndex();
     bool ok = backdrop_.draw(currentToken_->commandBuffer, currentToken_->extent, ctx_.currentRenderImage(),
                              currentToken_->extent.width, currentToken_->extent.height, ctx_.physicalDevice(),
-                             cap, sigma);
+                             cap, sigma, frameSlot);
     // ③ 恢复主 pass（LOAD_OP_LOAD 保留画布 + 深度跨中断保留）+ 复位裁剪动态状态
     ctx_.beginMainRenderPass();
     clip_.reapplyState(currentToken_->commandBuffer);
@@ -416,7 +422,8 @@ void VulkanBackend::backdropBlur(const BackdropBlurCmd &cmd) {
     //    合成整块写元素矩形——伤害带若只盖住一部分，带外子级被剔除不重画
     //    （合成覆盖子内容）且带内外捕获时点不同（接缝）。带完整性由
     //    RenderThread 的 expandDamageForBackdrop 保证：带相交玻璃必扩到整块。
-    if (ok) backdrop_.composite(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.currentSdf());
+    if (ok)
+        backdrop_.composite(currentToken_->commandBuffer, currentToken_->extent, cmd, clip_.currentSdf(), frameSlot);
     // ⑤ 复位裁剪动态状态（合成自带视口/剪改过动态态；0.2.10 起无模板态）
     clip_.reapplyState(currentToken_->commandBuffer);
 }

@@ -84,9 +84,10 @@ void MeshRenderer::destroy() {
 //   每档容量最多触发一次，达到 kMaxCapacity 后停止（持续告警提示丢弃）
 void MeshRenderer::growStaging() {
     std::size_t newCap = std::min(bufferCapacity_ * 2, kMaxCapacity);    // 先记旧容量（freeStaging 会清零）
-    vkDeviceWaitIdle(device_);    // 在飞帧仍绑定旧缓冲——必须先等闲再释放（顺序颠倒会
+    VkResult idle = vkDeviceWaitIdle(device_);    // 在飞帧仍绑定旧缓冲——必须先等闲再释放（顺序颠倒会
                                   // vkFreeMemory 使用中释放：GCC 构建下验证层必现，
                                   // Clang/libc++ 时序恰未触发，潜伏至本修复）
+    if (idle != VK_SUCCESS) Log::warn("[Mesh] growStaging: vkDeviceWaitIdle failed {}", static_cast<int>(idle));
     freeStaging();
 
     VkBuffer newBuf = VK_NULL_HANDLE;
