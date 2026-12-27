@@ -36,6 +36,12 @@
 #ifdef KWIK_HAVE_TREND
 #include "kwik/ext/trend/interface/trend.h"
 #endif
+#ifdef KWIK_HAVE_CODEEDITOR
+#include "kwik/ext/codeeditor/interface/codeeditor.h"
+#endif
+#ifdef KWIK_HAVE_RICHTEXT
+#include "kwik/ext/richtext/interface/richtext.h"
+#endif
 #include "kwik/render/video_stream.h"
 #include "kwik/core/timer.h"
 
@@ -637,6 +643,8 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "channel") return "../../test/ui/channel.js";
         if (arg == "dataplane") return "../../test/ui/dataplane.js";    // 四通道数据面演示
         if (arg == "trend") return "../../test/ui/trend.js";            // 实时趋势（TimedSeries + Trend）
+        if (arg == "codeeditor") return "../../test/ui/codeeditor.js";   // 代码编辑/查看扩展（CodeEditor）
+        if (arg == "texteditor") return "../../test/ui/texteditor.js";   // 富文本编辑扩展（TextEditor）
         if (arg == "scope") return "../../test/ui/scope.js";            // 四通道示波器界面示例（Trend 多系列）
         if (arg == "perf") return "../../test/ui/perf.js";               // 10/20/60Hz 性能门禁压测
         if (arg == "view") return "../../test/ui/view.js";
@@ -748,6 +756,12 @@ int main(int argc, char *argv[]) {
 #endif
 #ifdef KWIK_HAVE_TREND
     registerTrendElement();    // Trend 扩展（JS 工厂 Trend({...}) 由此注入）
+#endif
+#ifdef KWIK_HAVE_CODEEDITOR
+    registerCodeEditorElement();    // CodeEditor 扩展（JS 工厂 CodeEditor({...})）
+#endif
+#ifdef KWIK_HAVE_RICHTEXT
+    registerTextEditorElement();    // TextEditor 扩展（JS 工厂 TextEditor({...})）
 #endif
 
     // video_stream：流须在树构建（createRuntime 执行 JS）之前创建并推首帧

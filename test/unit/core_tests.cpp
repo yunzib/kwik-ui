@@ -53,6 +53,8 @@ import kwik.layout.radio_group;
 import kwik.element.lazy_list_source;
 import kwik.element.input;
 import kwik.element.textarea;
+import kwik.element.text_edit;    // TextEditCore / TextEditSession / EditLayoutRef / EditSidecar
+import kwik.element.text_display;    // DisplayMap / TextOverlay
 import kwik.element.textview;
 import kwik.element.clipboard_service;
 import kwik.element.selection;    // SelectionModel / TextSelectionService / clampToUtf8Boundary
@@ -8597,6 +8599,502 @@ static void test_input_textarea_undo_redo() {
     }
 }
 
+// ── 行为锁: TextEditCore（纯文本内核：UTF-8/选区/编辑命令/夹紧）──
+static void test_text_edit_core() {
+    // UTF-8 工具
+    CHECK(utf8CharCount("a中😀") == 3);
+    CHECK(utf8PrefixBytes("a中b", 2) == 4);    // 'a' + '中'(3B)
+    CHECK(utf8PrefixBytes("a中b", 0) == 0);
+    CHECK(utf8PrevBoundary("a中b", 4) == 1);    // 'b' 前 → '中' 首字节
+    CHECK(utf8NextBoundary("a中b", 1) == 4);    // '中' 首字节 → 'b'
+    CHECK(codepointToUtf8(0x4E2D) == "中");
+    CHECK(clampUtf8Boundary("a中b", 2) == 1);    // 续字节回退到码点首字节
+    CHECK(clampUtf8Boundary("a中b", 99) == 5);
+
+    TextEditCore c;
+    c.setText("ab");
+    CHECK(c.text() == "ab" && c.revision() == 1 && c.cursor() == 0 && c.selectionStart() == 0);
+    c.setCursor(2);
+    EditDelta d;
+    CHECK(c.insertAtCursor("中", 0, d));
+    CHECK(c.text() == "ab中" && c.cursor() == 5 && !c.hasSelection());
+    CHECK(d.offset == 2 && d.removed.empty() && d.inserted == "中" && d.cursorBefore == 2 && d.cursorAfter == 5);
+
+    CHECK(c.deleteBeforeCursor(d));
+    CHECK(c.text() == "ab" && c.cursor() == 2 && d.offset == 2 && d.removed == "中" && d.inserted.empty());
+    CHECK(!c.deleteAfterCursor(d));    // 文末无字符
+
+    c.setCursor(0);
+    CHECK(c.deleteAfterCursor(d));
+    CHECK(c.text() == "b" && c.cursor() == 0 && d.offset == 0 && d.removed == "a");
+
+    // maxLength 按码点截断（不拆 UTF-8）
+    c.setText("");
+    CHECK(c.insertAtCursor("中文字", 2, d));
+    CHECK(c.text() == "中文");
+    CHECK(!c.insertAtCursor("x", 2, d));
+
+    // 区间删除（剪切语义：光标/选区折叠到区间起点）
+    c.setText("abcdef");
+    c.setSelection(1, 4);
+    CHECK(c.eraseRange(1, 3, d));
+    CHECK(c.text() == "aef" && c.cursor() == 1 && !c.hasSelection());
+    CHECK(d.offset == 1 && d.removed == "bcd" && d.cursorBefore == 4 && d.cursorAfter == 1);
+
+    // 权威 setText：光标夹紧到新文本并折叠选区
+    c.setSelection(0, 3);
+    c.setText("x");
+    CHECK(c.cursor() == 1 && c.selectionStart() == 1);
+
+    // replaceAll：选区夹紧到码点边界
+    c.replaceAll("a中b", 2, 4);
+    CHECK(c.cursor() == 4 && c.selectionStart() == 1);
+
+    // 左右移动（码点边界；Shift 扩展保留锚点）
+    c.setCursor(1);
+    c.moveRight(false);
+    CHECK(c.cursor() == 4 && !c.hasSelection());
+    c.setCursor(1);
+    c.moveRight(true);
+    CHECK(c.cursor() == 4 && c.selectionStart() == 1);
+    c.moveLeft(true);
+    CHECK(c.cursor() == 1 && c.selectionStart() == 1);
+    c.moveLeft(false);
+    CHECK(c.cursor() == 0 && !c.hasSelection());
+
+    // clampSelection 不折叠
+    c.setText("ab");
+    c.setSelection(0, 99);
+    c.clampSelection();
+    CHECK(c.selectionStart() == 0 && c.cursor() == 2);
+
+    // 只读共享源：零拷贝引用；编辑命令写时复制脱离，原共享串不变
+    auto shared = std::make_shared<const std::string>("shared 大文本");
+    TextEditCore sc;
+    sc.setSharedText(shared);
+    CHECK(sc.isShared() && &sc.text() == shared.get() && sc.text().size() == shared->size());
+    sc.setCursor(3);
+    CHECK(sc.insertAtCursor("X", 0, d));
+    CHECK(!sc.isShared() && sc.text() == "shaXred 大文本");
+    CHECK(*shared == "shared 大文本");
+    auto shared2 = std::make_shared<const std::string>("keep");
+    sc.setSharedText(shared2);
+    sc.setText("new");
+    CHECK(!sc.isShared() && sc.text() == "new" && *shared2 == "keep");
+}
+
+// ── 行为锁: TextEditSession（变更记录撤销 / 输入 run 合并 / IME 差分段 / 栈上限）──
+static void test_text_edit_session() {
+    TextEditSession s;
+    s.reset("abc");
+    CHECK(s.text() == "abc" && s.cursor() == 3 && !s.canUndo() && !s.canRedo());
+
+    CHECK(s.insertAtCursor("d", 0));
+    CHECK(s.text() == "abcd" && s.cursor() == 4);
+    CHECK(s.undo());
+    CHECK(s.text() == "abc" && s.cursor() == 3 && s.canRedo());
+    CHECK(s.redo());
+    CHECK(s.text() == "abcd" && s.cursor() == 4);
+
+    // 连续输入 run 合并：abc 一次撤销清空、一次重做恢复
+    s.reset("");
+    CHECK(s.insertAtCursor("a", 0, true));
+    CHECK(s.insertAtCursor("b", 0, true));
+    CHECK(s.insertAtCursor("c", 0, true));
+    CHECK(s.text() == "abc");
+    CHECK(s.undo());
+    CHECK(s.text().empty() && s.cursor() == 0);
+    CHECK(s.redo());
+    CHECK(s.text() == "abc" && s.cursor() == 3);
+
+    // 非合并删除：独立撤销单元
+    CHECK(s.deleteBeforeCursor());
+    CHECK(s.text() == "ab" && s.cursor() == 2);
+    CHECK(s.undo());
+    CHECK(s.text() == "abc" && s.cursor() == 3);
+    CHECK(s.redo());
+    CHECK(s.text() == "ab" && s.cursor() == 2);
+
+    // 新编辑清 redo
+    CHECK(s.insertAtCursor("X", 0));
+    CHECK(s.text() == "abX" && !s.canRedo());
+
+    // replaceRange：选区替换原子差分段（撤销/重做恢复光标）
+    s.reset("abcdef");
+    s.core().setSelection(1, 4);
+    CHECK(s.replaceRange(1, 3, "XY"));
+    CHECK(s.text() == "aXYef" && s.cursor() == 3 && !s.core().hasSelection());
+    CHECK(s.undo());
+    CHECK(s.text() == "abcdef" && s.cursor() == 4);
+    CHECK(s.redo());
+    CHECK(s.text() == "aXYef" && s.cursor() == 3);
+
+    // IME 全文替换：最小差分段 + 连续组合合并为一个撤销单元
+    s.reset("ab");
+    CHECK(s.replaceAll("aXb", 2, 2, /*coalesceTyping*/ true, /*recordUndo*/ true));
+    CHECK(s.text() == "aXb" && s.cursor() == 2);
+    CHECK(s.replaceAll("aXYb", 3, 3, true, true));
+    CHECK(s.text() == "aXYb" && s.cursor() == 3);
+    CHECK(s.undo());
+    CHECK(s.text() == "ab" && s.cursor() == 2);    // 回到组合前（reset 光标=2）
+    CHECK(s.redo());
+    CHECK(s.text() == "aXYb" && s.cursor() == 3);
+
+    // recordUndo=false：只替换不进撤销栈
+    s.reset("x");
+    s.replaceAll("y", 1, 1, false, false);
+    CHECK(s.text() == "y" && !s.canUndo());
+
+    // reset 清空历史
+    CHECK(s.insertAtCursor("z", 0));
+    CHECK(s.canUndo());
+    s.reset("new");
+    CHECK(s.text() == "new" && s.cursor() == 3 && !s.canUndo() && !s.canRedo());
+
+    // 历史栈上限 100：105 次独立插入后只能撤销 100 次
+    s.reset("");
+    for (int i = 0; i < 105; ++i) CHECK(s.insertAtCursor("a", 0, /*coalesceTyping*/ false));
+    int undone = 0;
+    while (s.undo()) ++undone;
+    CHECK(undone == 100);
+    CHECK(s.text() == "aaaaa");
+}
+
+// ── 行为锁: EditLayoutRef（fake layout：行首尾/上下行/空行/多字节/软换行/无布局回退）──
+namespace {
+class FakeEditLayoutRef final : public EditLayoutRef {
+public:
+    struct L {
+        std::size_t s;
+        std::size_t e;
+        bool empty;
+    };
+    std::vector<L> lines;
+
+    int lineCount() const override { return static_cast<int>(lines.size()); }
+    int lineIndexForByte(std::size_t pos) const override {
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            const auto &l = lines[i];
+            const bool isLast = (i == lines.size() - 1);
+            if (pos >= l.s &&
+                (pos < l.e || (l.empty && pos == l.s) || (pos == l.e && isLast)))
+                return static_cast<int>(i);
+        }
+        return -1;
+    }
+    bool lineBounds(int line, std::size_t &start, std::size_t &end, bool &isEmpty) const override {
+        if (line < 0 || line >= static_cast<int>(lines.size())) return false;
+        start = lines[line].s;
+        end = lines[line].e;
+        isEmpty = lines[line].empty;
+        return true;
+    }
+};
+}    // namespace
+
+static void test_edit_layout_ref() {
+    TextEditCore c;
+    FakeEditLayoutRef lay;
+    // "ab\n\ncd"：line0=[0,3)（含 \n 字形簇）、line1 空行 [3,3)、line2=[4,6)
+    c.setText("ab\n\ncd");
+    lay.lines = {{0, 3, false}, {3, 3, true}, {4, 6, false}};
+
+    c.setCursor(1);
+    c.moveLineEnd(&lay, false);
+    CHECK(c.cursor() == 2);    // 非末行 End 停在 \n 前
+    c.moveLineStart(&lay, false);
+    CHECK(c.cursor() == 0);
+
+    c.setCursor(1);    // line0 col=1
+    c.moveVertical(&lay, +1, false);
+    CHECK(c.cursor() == 3);    // 空行行首
+    c.moveVertical(&lay, +1, false);
+    CHECK(c.cursor() == 4);    // line2：空行列宽 0 → 行首
+    c.setCursor(5);    // line2 col=1
+    c.moveVertical(&lay, -1, false);
+    CHECK(c.cursor() == 3);    // 空行行首
+    c.moveVertical(&lay, -1, false);
+    CHECK(c.cursor() == 0);    // line0 col=0
+    c.moveVertical(&lay, -1, false);
+    CHECK(c.cursor() == 0);    // 已在首行
+    c.setCursor(0);
+    c.moveVertical(&lay, +1, false);
+    c.moveVertical(&lay, +1, false);
+    c.moveVertical(&lay, +1, false);
+    CHECK(c.cursor() == 6);    // 越过末行 → 文末
+
+    // Shift 扩展保留锚点
+    c.setCursor(1);
+    c.moveLineEnd(&lay, true);
+    CHECK(c.cursor() == 2 && c.selectionStart() == 1);
+    c.moveLineStart(&lay, true);
+    CHECK(c.cursor() == 0 && c.selectionStart() == 1);
+
+    // 软换行视觉行（同一逻辑行两段）
+    lay.lines = {{0, 3, false}, {3, 6, false}};
+    c.setText("abcdef");
+    c.setCursor(4);    // line1 col=1
+    c.moveVertical(&lay, -1, false);
+    CHECK(c.cursor() == 1);    // line0 同列
+    c.setCursor(1);
+    c.moveVertical(&lay, +1, false);
+    CHECK(c.cursor() == 4);
+
+    // 多字节列对齐（列按字节，落点落在续字节时回退到码点首字节）
+    // "a中ab"：line0={0,4}("a中")，line1={4,6}("ab")
+    lay.lines = {{0, 4, false}, {4, 6, false}};
+    c.setText("a中ab");
+    c.setCursor(6);    // line1 末尾 col=2 → line0 字节 2 落在 '中' 续字节
+    c.moveVertical(&lay, -1, false);
+    CHECK(c.cursor() == 1);    // 回退到 '中' 首字节
+
+    // 无布局回退：Home=0 / End=size / Up=0 / Down=size
+    lay.lines.clear();
+    c.setText("ab\ncd");
+    c.setCursor(3);
+    c.moveLineStart(&lay, false);
+    CHECK(c.cursor() == 0);
+    c.setCursor(3);
+    c.moveLineEnd(&lay, false);
+    CHECK(c.cursor() == 5);
+    c.setCursor(3);
+    c.moveVertical(&lay, -1, false);
+    CHECK(c.cursor() == 0);
+    c.setCursor(3);
+    c.moveVertical(&lay, +1, false);
+    CHECK(c.cursor() == 5);
+    c.setCursor(3);
+    c.moveLineStart(nullptr, false);
+    CHECK(c.cursor() == 0);
+    c.moveLineEnd(nullptr, false);
+    CHECK(c.cursor() == 5);
+}
+
+// ── 行为锁: EditSidecar 与文本同一 UndoStep 原子撤销（含连续输入 run 合并）──
+namespace {
+class FakeEditSidecar final : public EditSidecar {
+public:
+    int editCount = 0;
+    int resetCount = 0;
+    std::string lastReset;
+
+    struct Undo final : SidecarUndo {
+        FakeEditSidecar *owner = nullptr;
+        int before = 0;
+        int after = 0;
+        void undo() override { owner->editCount = before; }
+        void redo() override { owner->editCount = after; }
+    };
+
+    std::unique_ptr<SidecarUndo> onTextEdited(const EditDelta &, std::string_view) override {
+        auto u = std::make_unique<Undo>();
+        u->owner = this;
+        u->before = editCount;
+        ++editCount;
+        u->after = editCount;
+        return u;
+    }
+    void onTextReset(std::string_view text) override {
+        ++resetCount;
+        lastReset.assign(text);
+        editCount = 0;
+    }
+};
+}    // namespace
+
+static void test_text_edit_sidecar() {
+    TextEditSession s;
+    FakeEditSidecar sidecar;
+    s.setSidecar(&sidecar);
+    s.reset("ab");
+    CHECK(sidecar.resetCount == 1 && sidecar.lastReset == "ab" && sidecar.editCount == 0);
+
+    // 连续输入 run：两次 sidecar 变更合入同一 UndoStep
+    CHECK(s.insertAtCursor("c", 0, /*coalesceTyping*/ true));
+    CHECK(s.insertAtCursor("d", 0, true));
+    CHECK(s.text() == "abcd" && sidecar.editCount == 2);
+
+    // 独立删除：另一个 UndoStep
+    CHECK(s.deleteBeforeCursor());
+    CHECK(s.text() == "abc" && sidecar.editCount == 3);
+
+    CHECK(s.undo());
+    CHECK(s.text() == "abcd" && sidecar.editCount == 2);
+    // 合并 run 逆序撤销 sidecar（2→1→0）
+    CHECK(s.undo());
+    CHECK(s.text() == "ab" && sidecar.editCount == 0);
+    // 重做正序恢复 sidecar（0→1→2）
+    CHECK(s.redo());
+    CHECK(s.text() == "abcd" && sidecar.editCount == 2);
+    CHECK(s.redo());
+    CHECK(s.text() == "abc" && sidecar.editCount == 3);
+
+    // eraseRange / replaceAll 同样通知 sidecar
+    CHECK(s.eraseRange(1, 1));
+    CHECK(sidecar.editCount == 4);
+    CHECK(s.undo());
+    CHECK(s.text() == "abc" && sidecar.editCount == 3);
+
+    s.reset("xy");
+    CHECK(sidecar.resetCount == 2 && sidecar.editCount == 0);
+    CHECK(s.replaceAll("xyz", 3, 3, true, true));
+    CHECK(sidecar.editCount == 1);
+    CHECK(s.undo());
+    CHECK(s.text() == "xy" && sidecar.editCount == 0);
+    CHECK(s.redo());
+    CHECK(s.text() == "xyz" && sidecar.editCount == 1);
+
+    // 解除 sidecar 后不再通知
+    s.setSidecar(nullptr);
+    CHECK(s.insertAtCursor("!", 0));
+    CHECK(sidecar.editCount == 1);
+
+    // 无文本变化 sidecar 步骤（样式切换）进同一撤销栈
+    TextEditSession s2;
+    FakeEditSidecar side2;
+    s2.setSidecar(&side2);
+    s2.reset("ab");
+    s2.core().setCursor(1);
+    auto u = std::make_unique<FakeEditSidecar::Undo>();
+    u->owner = &side2;
+    u->before = 0;
+    side2.editCount = 5;
+    u->after = 5;
+    s2.recordSidecarChange(std::move(u));
+    CHECK(s2.canUndo() && side2.editCount == 5);
+    CHECK(s2.undo());
+    CHECK(side2.editCount == 0 && s2.text() == "ab" && s2.cursor() == 1);
+    CHECK(s2.redo());
+    CHECK(side2.editCount == 5 && s2.text() == "ab" && s2.cursor() == 1);
+}
+
+// ── 行为锁: DisplayMap（identity/concealed/replacement/规范化/越界裁剪）+ TextOverlay ──
+static void test_text_display_map() {
+    // identity 零变换直通
+    {
+        DisplayMap dm;
+        CHECK(dm.isIdentity());
+        CHECK(dm.displaySize("a中b") == 5);
+        CHECK(dm.modelToDisplay("a中b", 0) == 0);
+        CHECK(dm.modelToDisplay("a中b", 4) == 4);
+        CHECK(dm.modelToDisplay("a中b", 99) == 5);
+        CHECK(dm.displayToModel("a中b", 2) == 2);
+        CHECK(dm.displayToModel("a中b", 99) == 5);
+        std::string out = "junk";
+        dm.buildDisplay("a中b", out);
+        CHECK(out == "a中b");
+    }
+    // concealed：隐藏 "中b"（模型字节 [1,5)）
+    {
+        DisplayMap dm;
+        std::vector<DisplaySpan> spans;
+        spans.push_back({1, 5, ""});
+        dm.setSpans(std::move(spans));
+        CHECK(!dm.isIdentity() && dm.spanCount() == 1);
+        const std::string model = "a中bc";    // a0 中1-3 b4 c5，长度 6
+        CHECK(dm.displaySize(model) == 2);
+        CHECK(dm.modelToDisplay(model, 0) == 0);
+        CHECK(dm.modelToDisplay(model, 1) == 1);
+        CHECK(dm.modelToDisplay(model, 2) == 1);    // 隐藏区间内部 → 起点显示位
+        CHECK(dm.modelToDisplay(model, 4) == 1);
+        CHECK(dm.modelToDisplay(model, 5) == 1);    // 'c' 紧跟折叠点
+        CHECK(dm.modelToDisplay(model, 6) == 2);
+        CHECK(dm.displayToModel(model, 0) == 0);
+        CHECK(dm.displayToModel(model, 1) == 1);    // 折叠边界：文档约定落到区间起点
+        CHECK(dm.displayToModel(model, 2) == 6);    // 显示末尾 → 模型末尾
+        CHECK(dm.displayToModelRight(model, 1) == 5);    // 右偏：折叠边界跳到隐藏区间末尾
+        CHECK(dm.displayToModelRight(model, 0) == 0);
+        CHECK(dm.displayToModelRight(model, 2) == 6);
+        std::string out;
+        dm.buildDisplay(model, out);
+        CHECK(out == "ac");
+    }
+    // replacement：替换 "XY" → "Z"
+    {
+        DisplayMap dm;
+        std::vector<DisplaySpan> spans;
+        spans.push_back({2, 4, "Z"});
+        dm.setSpans(std::move(spans));
+        const std::string model = "abXYcd";
+        CHECK(dm.displaySize(model) == 5);
+        CHECK(dm.modelToDisplay(model, 2) == 2);
+        CHECK(dm.modelToDisplay(model, 3) == 2);
+        CHECK(dm.modelToDisplay(model, 4) == 3);
+        CHECK(dm.modelToDisplay(model, 6) == 5);
+        CHECK(dm.displayToModel(model, 2) == 2);    // 替换起点 → 模型起点
+        CHECK(dm.displayToModel(model, 3) == 4);    // 替换末尾 → 模型末尾
+        CHECK(dm.displayToModel(model, 4) == 5);
+        std::string out;
+        dm.buildDisplay(model, out);
+        CHECK(out == "abZcd");
+    }
+    // 多区间（替换长度不同 + 隐藏）：映射保持双向一致
+    {
+        DisplayMap dm;
+        std::vector<DisplaySpan> spans;
+        spans.push_back({4, 5, ""});          // e 隐藏
+        spans.push_back({1, 3, "12345"});     // bc → 12345（乱序输入）
+        dm.setSpans(std::move(spans));
+        CHECK(dm.spanCount() == 2 && dm.spans()[0].start == 1 && dm.spans()[1].start == 4);
+        const std::string model = "abcdef";
+        CHECK(dm.displaySize(model) == 8);
+        std::string out;
+        dm.buildDisplay(model, out);
+        CHECK(out == "a12345df");
+        CHECK(dm.modelToDisplay(model, 0) == 0);
+        CHECK(dm.modelToDisplay(model, 1) == 1);
+        CHECK(dm.modelToDisplay(model, 2) == 1);
+        CHECK(dm.modelToDisplay(model, 3) == 6);
+        CHECK(dm.modelToDisplay(model, 4) == 7);
+        CHECK(dm.modelToDisplay(model, 5) == 7);
+        CHECK(dm.modelToDisplay(model, 6) == 8);
+        CHECK(dm.displayToModel(model, 0) == 0);
+        CHECK(dm.displayToModel(model, 1) == 1);
+        CHECK(dm.displayToModel(model, 5) == 1);    // 替换内部
+        CHECK(dm.displayToModel(model, 6) == 3);    // 替换末尾
+        CHECK(dm.displayToModel(model, 7) == 4);
+        CHECK(dm.displayToModel(model, 8) == 6);
+    }
+    // 规范化：重叠截断 / 空区间丢弃；越界按 model 长度裁剪
+    {
+        DisplayMap dm;
+        std::vector<DisplaySpan> spans;
+        spans.push_back({5, 10, "XX"});
+        spans.push_back({1, 3, "12"});
+        spans.push_back({2, 6, "Q"});
+        spans.push_back({3, 3, "skip"});
+        spans.push_back({7, 6, "rev"});
+        dm.setSpans(std::move(spans));
+        CHECK(dm.spanCount() == 3);
+        CHECK(dm.spans()[0].start == 1 && dm.spans()[0].end == 3);
+        CHECK(dm.spans()[1].start == 3 && dm.spans()[1].end == 6);
+        CHECK(dm.spans()[2].start == 6 && dm.spans()[2].end == 10);
+        std::string out;
+        dm.buildDisplay("abcdefghij", out);
+        CHECK(out == "a12QXX");
+
+        DisplayMap clipped;
+        std::vector<DisplaySpan> cs;
+        cs.push_back({2, 10, "XY"});
+        clipped.setSpans(std::move(cs));
+        CHECK(clipped.displaySize("abc") == 4);
+        CHECK(clipped.modelToDisplay("abc", 3) == 4);
+        CHECK(clipped.displayToModel("abc", 4) == 3);
+        clipped.buildDisplay("abc", out);
+        CHECK(out == "abXY");
+    }
+    // TextOverlay：paint-only 数据容器
+    {
+        TextOverlay ov;
+        CHECK(ov.empty());
+        ov.spans.push_back({0, 2, Color::red(), Color::transparent(), true, 1});
+        ov.lineFills.push_back({0, 5, Color::blue(), 0});
+        CHECK(!ov.empty());
+        ov.clear();
+        CHECK(ov.empty());
+    }
+}
+
 static void test_input_selection() {
     RecordingClipboard clip;
     TextSelectionService svc;
@@ -10040,6 +10538,11 @@ int main() {
     test_text_selection();
     test_text_selection_dispatch();
     test_baking_container_subtree_reencode();
+    test_text_edit_core();
+    test_text_edit_session();
+    test_text_edit_sidecar();
+    test_edit_layout_ref();
+    test_text_display_map();
     test_input_selection();
     test_shift_arrow_selection();
     test_input_textarea_undo_redo();

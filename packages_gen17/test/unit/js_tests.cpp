@@ -81,6 +81,13 @@
 #if defined(KWIK_TEST_TREND)
 #include "kwik/ext/trend/interface/trend.h"
 #endif
+#if defined(KWIK_TEST_CODEEDITOR)
+#include "kwik/ext/codeeditor/interface/codeeditor.h"
+#include "kwik/element/text_display.h"
+#endif
+#if defined(KWIK_TEST_RICHTEXT)
+#include "kwik/ext/richtext/interface/richtext.h"
+#endif
 
 #include "kwik/std_umbrella.h"
 
@@ -5556,6 +5563,735 @@ static void test_gauge_extension_parse() {
 }
 #endif
 
+#if defined(KWIK_TEST_CODEEDITOR)
+// ── 行为锁: CodeEditor 扩展（共享源 / 行号 / 高亮 overlay / 折叠 DisplayMap / 只读 / 编辑撤销）──
+static JSValue makeCodeEditorNode(JSContext *c, const char *value, const char *language, bool readOnly) {
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "CodeEditor"));
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "id", JS_NewString(c, "ce"));
+    JS_SetPropertyStr(c, props, "value", JS_NewString(c, value));
+    JS_SetPropertyStr(c, props, "language", JS_NewString(c, language));
+    JS_SetPropertyStr(c, props, "readOnly", readOnly ? JS_TRUE : JS_FALSE);
+    JS_SetPropertyStr(c, props, "fontSize", JS_NewFloat64(c, 14));
+    JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 420));
+    JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 240));
+    JS_SetPropertyStr(c, props, "keywordColor", JS_NewString(c, "@primary"));
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    return node;
+}
+
+static void test_codeeditor_extension() {
+    reset_callbacks();
+    auto &pipe_ = TextRenderPipeline::instance();
+    pipe_.addFontDir("resources/fonts");
+    FontId fid = pipe_.loadFont("NotoSansSC-Regular");
+    CHECK(fid != kInvalidFontId);
+    JSContext *c = g_ctx->getPtr();
+    registerCodeEditorElement();
+
+    const std::string code = "// comment\nint x = 42;\nconst char* s = \"hi\";";
+    JSValue n = makeCodeEditorNode(c, code.c_str(), "cpp", false);
+    auto tree = ElementParser::parse(c, n);
+    JS_FreeValue(c, n);
+    auto *ce = dynamic_cast<CodeEditor *>(tree.get());
+    CHECK(ce != nullptr);
+    if (!ce) return;
+    CHECK(to_string(ce->type()) == "CodeEditor");
+    CHECK(ce->value() == code);
+    CHECK(!ce->codeEditorProps().readOnly);
+    CHECK(ce->codeEditorProps().language == "cpp");
+    auto tok = ce->props.themeTokens.find("keywordColor");
+    CHECK(tok != ce->props.themeTokens.end() && tok->second == "primary");
+    CHECK(!ce->codeEditorProps().keywordColor.isTransparent());    // 主题回填
+
+    // 语法高亮 overlay（paint-only）：注释/关键字/数字/字符串
+    const auto &ov = ce->overlay();
+    CHECK(ov.spans.size() >= 4);
+    CHECK(ov.spans[0].start == 0 && ov.spans[0].end == 10);    // "// comment"
+
+    // 行号：初始三行
+    ce->measure(Constraints::loose(Size{420, 240}));
+    ce->layout(Rect{0, 0, 420, 240});
+    CHECK(ce->lineNumberText() == "1\n2\n3");
+    CHECK(ce->displayModelLine(0) == 1 && ce->displayModelLine(1) == 2 && ce->displayModelLine(2) == 3);
+
+    // 绘制路径（gutter + 语法分段着色 + 活动行 + 光标）走通不崩
+    ce->focus();
+    {
+        DisplayList dl;
+        Graphics g;
+        g.beginFrame();
+        g.pushSink(&dl);
+        ce->draw(g);
+        g.popSink();
+        g.endFrame();
+    }
+    ce->blur();
+
+    // 折叠隐藏第二行（[11,23)="int x = 42;\n"）：DisplayMap 投影，源文本不变，行号按模型行号
+    ce->setFoldSpans({{11, 23, ""}});
+    CHECK(!ce->displayMap().isIdentity());
+    CHECK(ce->value() == code);
+    ce->measure(Constraints::loose(Size{420, 240}));
+    ce->layout(Rect{0, 0, 420, 240});
+    CHECK(ce->lineNumberText() == "1\n3");
+    CHECK(ce->displayModelLine(0) == 1 && ce->displayModelLine(1) == 3);
+    ce->clearFoldSpans();
+    ce->measure(Constraints::loose(Size{420, 240}));
+    ce->layout(Rect{0, 0, 420, 240});
+    CHECK(ce->lineNumberText() == "1\n2\n3");
+
+    // 只读共享源：零拷贝引用；编辑命令写时复制脱离，源串不变；撤销/重做经 TextEditSession
+    auto src = std::make_shared<const std::string>("shared\ncode");
+    ce->setSource(src);
+    CHECK(ce->isSourceShared() && &ce->value() == src.get());
+    ce->measure(Constraints::loose(Size{420, 240}));
+    ce->layout(Rect{0, 0, 420, 240});
+    CHECK(ce->lineNumberText() == "1\n2");
+    ce->focus();
+    View &vb = *ce;
+    DispatchEvent ch;
+    ch.type = DispatchEvent::Type::CharInput;
+    ch.charCode = 'X';
+    vb.onEvent(ch);
+    CHECK(ce->value() == "shared\ncodeX");
+    CHECK(!ce->isSourceShared());
+    CHECK(*src == "shared\ncode");
+    DispatchEvent key;
+    key.type = DispatchEvent::Type::KeyAction;
+    key.keyCode = 0x5A;    // Ctrl+Z
+    key.modifiers = 0x01;
+    vb.onEvent(key);
+    CHECK(ce->value() == "shared\ncode");
+    key.keyCode = 0x59;    // Ctrl+Y
+    vb.onEvent(key);
+    CHECK(ce->value() == "shared\ncodeX");
+
+    // 选区替换 / 选区删除：编辑器基础语义（原子撤销）
+    key.keyCode = 0x41;    // Ctrl+A
+    key.modifiers = 0x01;
+    vb.onEvent(key);
+    DispatchEvent rep;
+    rep.type = DispatchEvent::Type::CharInput;
+    rep.charCode = 'Z';
+    vb.onEvent(rep);
+    CHECK(ce->value() == "Z");
+    key.keyCode = 0x5A;    // Ctrl+Z
+    vb.onEvent(key);
+    CHECK(ce->value() == "shared\ncodeX");
+    key.keyCode = 0x59;    // Ctrl+Y
+    vb.onEvent(key);
+    CHECK(ce->value() == "Z");
+    key.keyCode = 0x41;    // Ctrl+A
+    vb.onEvent(key);
+    DispatchEvent del;
+    del.type = DispatchEvent::Type::KeyAction;
+    del.keyCode = 0x08;    // Backspace 删除选区
+    vb.onEvent(del);
+    CHECK(ce->value().empty());
+    key.keyCode = 0x5A;    // Ctrl+Z → 恢复
+    vb.onEvent(key);
+    CHECK(ce->value() == "Z");
+    key.keyCode = 0x59;    // Ctrl+Y → 空
+    vb.onEvent(key);
+    CHECK(ce->value().empty());
+
+    // IME 会话特征 + 最终文本回送
+    {
+        auto traits = ce->publishedTraits();
+        CHECK(traits && traits->multiline && !traits->readOnly && traits->text.empty());
+        CHECK(traits->caretRect.width > 0.0f);
+        ce->focus();
+        ce->applyImeText("你好", 0, 6, true);
+        CHECK(ce->value() == "你好");
+        traits = ce->publishedTraits();
+        CHECK(traits && traits->text == "你好" && traits->selectionStart == 0 && traits->selectionEnd == 6);
+        key.keyCode = 0x5A;    // Ctrl+Z → 回到 IME 前
+        key.modifiers = 0x01;
+        vb.onEvent(key);
+        CHECK(ce->value().empty());
+    }
+
+    // onChange JS 载荷为当前文本裸 string（扩展 attachHandlers 接线）
+    {
+        const char *fnSrc = "(v) => { globalThis.__ceVal = v; globalThis.__ceType = typeof v; return 0; }";
+        JSValue fn = JS_Eval(c, fnSrc, static_cast<int>(std::string(fnSrc).size()), "<ce>", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsFunction(c, fn));
+        JSValue cn = makeCodeEditorNode(c, "xy", "cpp", false);
+        JSValue cprops = JS_GetPropertyStr(c, cn, "props");
+        JS_SetPropertyStr(c, cprops, "onChange", fn);
+        JS_FreeValue(c, cprops);
+        auto ctree = ElementParser::parse(c, cn);
+        JS_FreeValue(c, cn);
+        auto *cce = dynamic_cast<CodeEditor *>(ctree.get());
+        CHECK(cce != nullptr);
+        if (cce) {
+            cce->focus();
+            View &cvb = *cce;
+            DispatchEvent ci;
+            ci.type = DispatchEvent::Type::CharInput;
+            ci.charCode = 'Q';
+            cvb.onEvent(ci);
+            CHECK(cce->value() == "xyQ");
+            const char *valSrc = "globalThis.__ceVal === 'xyQ' && globalThis.__ceType === 'string' ? 1 : 0";
+            JSValue okVal = JS_Eval(c, valSrc, static_cast<int>(std::string(valSrc).size()), "<ce>", JS_EVAL_TYPE_GLOBAL);
+            std::int32_t okNum = 0;
+            CHECK(JS_ToInt32(c, &okNum, okVal) == 0 && okNum == 1);
+            JS_FreeValue(c, okVal);
+        }
+    }
+
+    // Tab / Shift+Tab 缩进与内容滚动（滚轮 + 光标自动跟随）
+    {
+        JSValue tn = makeCodeEditorNode(c, "a\nb", "cpp", false);
+        auto ttree = ElementParser::parse(c, tn);
+        JS_FreeValue(c, tn);
+        auto *tce = dynamic_cast<CodeEditor *>(ttree.get());
+        CHECK(tce != nullptr);
+        if (tce) {
+            tce->measure(Constraints::loose(Size{200, 100}));
+            tce->layout(Rect{0, 0, 200, 100});
+            tce->focus();
+            View &tvb = *tce;
+            DispatchEvent k2;
+            k2.type = DispatchEvent::Type::KeyAction;
+            k2.modifiers = 0x01;
+            k2.keyCode = 0x41;    // Ctrl+A
+            tvb.onEvent(k2);
+            k2.modifiers = 0;
+            k2.keyCode = 0x09;    // Tab 缩进多行
+            tvb.onEvent(k2);
+            CHECK(tce->value() == "    a\n    b");
+            k2.modifiers = 0x02;
+            k2.keyCode = 0x09;    // Shift+Tab 反缩进
+            tvb.onEvent(k2);
+            CHECK(tce->value() == "a\nb");
+            k2.modifiers = 0;
+            k2.keyCode = 0x09;
+            tvb.onEvent(k2);
+            CHECK(tce->value() == "    a\n    b");
+            k2.modifiers = 0x01;
+            k2.keyCode = 0x5A;    // Ctrl+Z 单步撤销缩进
+            tvb.onEvent(k2);
+            CHECK(tce->value() == "a\nb");
+
+            // EventRouter 真管线：点击聚焦（acceptsFocus）+ 编辑态 Tab 消费（不跳焦）
+            tce->blur();
+            EventRouter router;
+            router.setRootTarget(tce);
+            RawEvent clickDown;
+            clickDown.device = RawEvent::Device::Mouse;
+            clickDown.action = RawEvent::Action::Down;
+            clickDown.x = 10;
+            clickDown.y = 10;
+            clickDown.button = 1;
+            clickDown.timestamp = 2900;
+            router.feedRawEvent(clickDown);
+            CHECK(router.focusManager().focused() == tce);
+            CHECK(tce->isFocused());
+            RawEvent clickUp = clickDown;
+            clickUp.action = RawEvent::Action::Up;
+            clickUp.timestamp = 2910;
+            router.feedRawEvent(clickUp);
+            CHECK(tce->consumesTabKey());
+            k2.modifiers = 0x01;
+            k2.keyCode = 0x41;
+            tvb.onEvent(k2);
+            auto sendTab = [&](std::uint32_t mods) {
+                RawEvent re;
+                re.device = RawEvent::Device::Keyboard;
+                re.action = RawEvent::Action::KeyDown;
+                re.keyCode = 9;
+                re.modifiers = mods;
+                re.timestamp = 3000;
+                router.feedRawEvent(re);
+            };
+            sendTab(0);
+            CHECK(tce->value() == "    a\n    b");
+            CHECK(router.focusManager().focused() == tce);    // 未跳焦
+            sendTab(0b10);
+            CHECK(tce->value() == "a\nb");
+            CHECK(router.focusManager().focused() == tce);
+
+            JSValue tabN = makeCodeEditorNode(c, "ab", "cpp", false);
+            auto tabTree = ElementParser::parse(c, tabN);
+            JS_FreeValue(c, tabN);
+            auto *tabCe = dynamic_cast<CodeEditor *>(tabTree.get());
+            CHECK(tabCe != nullptr);
+            if (tabCe) {
+                tabCe->measure(Constraints::loose(Size{200, 100}));
+                tabCe->layout(Rect{0, 0, 200, 100});
+                tabCe->focus();    // 光标文末 col=2
+                View &tb = *tabCe;
+                k2.modifiers = 0;
+                k2.keyCode = 0x09;
+                tb.onEvent(k2);
+                CHECK(tabCe->value() == "ab  ");    // 到下一制表位（tabSize 4）
+            }
+        }
+
+        std::string many;
+        for (int i = 0; i < 60; ++i) {
+            if (i) many += '\n';
+            many += "line " + std::to_string(i) + " ........................................";
+        }
+        JSValue sn = makeCodeEditorNode(c, many.c_str(), "plain", false);
+        auto stree = ElementParser::parse(c, sn);
+        JS_FreeValue(c, sn);
+        auto *sce = dynamic_cast<CodeEditor *>(stree.get());
+        CHECK(sce != nullptr);
+        if (sce) {
+            sce->measure(Constraints::loose(Size{220, 120}));
+            sce->layout(Rect{0, 0, 220, 120});
+            CHECK(sce->scrollable());    // 滚轮链 scrollable() 门控
+            CHECK(sce->scrollY() == 0.0f);
+            CHECK(!sce->applyScroll(0.0f, 3.0f, ScrollDeltaMode::Line));    // 顶部继续上滚不消费
+            CHECK(sce->scrollY() == 0.0f);
+            CHECK(sce->applyScroll(0.0f, -3.0f, ScrollDeltaMode::Line));
+            CHECK(sce->scrollY() > 0.0f);
+            CHECK(sce->applyScroll(0.0f, -100.0f, ScrollDeltaMode::Line));    // 滚到底
+            sce->focus();    // 光标置文末 → 自动滚到可见
+            CHECK(sce->scrollY() > 0.0f);
+            CHECK(sce->scrollX() > 0.0f);    // 超长行 → 水平滚动跟随光标
+
+            // EventRouter 真管线：滚轮事件 → scrollable → applyScroll
+            EventRouter wr;
+            wr.setRootTarget(sce);
+            RawEvent wheel;
+            wheel.device = RawEvent::Device::Mouse;
+            wheel.action = RawEvent::Action::Scroll;
+            wheel.scrollY = 3.0f;
+            wheel.x = 40;
+            wheel.y = 40;
+            const float beforeY = sce->scrollY();
+            wr.feedRawEvent(wheel);
+            CHECK(sce->scrollY() < beforeY);
+        }
+    }
+
+    // 只读模式：焦点/选择可用，但 CharInput/Backspace 不改文本
+    JSValue nr = makeCodeEditorNode(c, "const int v = 1;", "cpp", true);
+    auto roTree = ElementParser::parse(c, nr);
+    JS_FreeValue(c, nr);
+    auto *ro = dynamic_cast<CodeEditor *>(roTree.get());
+    CHECK(ro != nullptr);
+    if (ro) {
+        ro->measure(Constraints::loose(Size{420, 240}));
+        ro->focus();
+        View &rvb = *ro;
+        DispatchEvent c2;
+        c2.type = DispatchEvent::Type::CharInput;
+        c2.charCode = 'Z';
+        rvb.onEvent(c2);
+        DispatchEvent bs;
+        bs.type = DispatchEvent::Type::KeyAction;
+        bs.keyCode = 0x08;    // Backspace
+        rvb.onEvent(bs);
+        CHECK(ro->value() == "const int v = 1;");
+    }
+
+    // reconcile：原位复用 + value/language/readOnly 更新 + 高亮重建
+    JSValue n2 = JS_NewObject(c);
+    JS_SetPropertyStr(c, n2, "type", JS_NewString(c, "CodeEditor"));
+    JSValue p2 = JS_NewObject(c);
+    JS_SetPropertyStr(c, p2, "value", JS_NewString(c, "# py comment\nvalue = 1"));
+    JS_SetPropertyStr(c, p2, "language", JS_NewString(c, "python"));
+    JS_SetPropertyStr(c, p2, "readOnly", JS_TRUE);
+    JS_SetPropertyStr(c, n2, "props", p2);
+    JS_SetPropertyStr(c, n2, "children", JS_NewArray(c));
+    auto merged = ElementParser::reconcile(c, n2, std::move(tree));
+    JS_FreeValue(c, n2);
+    CHECK(merged.get() == ce);
+    CHECK(ce->value() == "# py comment\nvalue = 1");
+    CHECK(ce->codeEditorProps().language == "python");
+    CHECK(ce->codeEditorProps().readOnly);
+    const auto &ov2 = ce->overlay();
+    CHECK(!ov2.spans.empty() && ov2.spans[0].start == 0 && ov2.spans[0].end == 12);
+    ce->measure(Constraints::loose(Size{420, 240}));
+    ce->layout(Rect{0, 0, 420, 240});
+    CHECK(ce->lineNumberText() == "1\n2");
+}
+#endif
+
+#if defined(KWIK_TEST_RICHTEXT)
+// ── 行为锁: TextEditor 扩展（RichSidecar marks / 撤销原子同步 / 查找高亮 / 链接 / 只读）──
+static JSValue makeTextEditorNode(JSContext *c, const char *value, bool readOnly) {
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "TextEditor"));
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "id", JS_NewString(c, "te"));
+    JS_SetPropertyStr(c, props, "value", JS_NewString(c, value));
+    JS_SetPropertyStr(c, props, "readOnly", readOnly ? JS_TRUE : JS_FALSE);
+    JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 420));
+    JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 160));
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    return node;
+}
+
+static void test_texteditor_extension() {
+    reset_callbacks();
+    auto &pipe_ = TextRenderPipeline::instance();
+    pipe_.addFontDir("resources/fonts");
+    FontId fid = pipe_.loadFont("NotoSansSC-Regular");
+    CHECK(fid != kInvalidFontId);
+    JSContext *c = g_ctx->getPtr();
+    registerTextEditorElement();
+
+    // ① 富文本 content 解析（样式/链接）+ 排版绘制 + 主题回填
+    JSValue node = JS_NewObject(c);
+    JS_SetPropertyStr(c, node, "type", JS_NewString(c, "TextEditor"));
+    JSValue props = JS_NewObject(c);
+    JS_SetPropertyStr(c, props, "id", JS_NewString(c, "te"));
+    JSValue content = JS_NewArray(c);
+    JSValue r0 = JS_NewObject(c);
+    JS_SetPropertyStr(c, r0, "text", JS_NewString(c, "Hello "));
+    JS_SetPropertyStr(c, r0, "fontWeight", JS_NewString(c, "bold"));
+    JS_SetPropertyStr(c, r0, "link", JS_NewString(c, "https://example.com"));
+    JS_SetPropertyUint32(c, content, 0, r0);
+    JSValue r1 = JS_NewObject(c);
+    JS_SetPropertyStr(c, r1, "text", JS_NewString(c, "World\nSecond"));
+    JS_SetPropertyStr(c, r1, "underline", JS_TRUE);
+    JS_SetPropertyStr(c, r1, "fontSize", JS_NewFloat64(c, 16));
+    JS_SetPropertyUint32(c, content, 1, r1);
+    JS_SetPropertyStr(c, props, "content", content);
+    JS_SetPropertyStr(c, props, "width", JS_NewFloat64(c, 420));
+    JS_SetPropertyStr(c, props, "height", JS_NewFloat64(c, 160));
+    JS_SetPropertyStr(c, node, "props", props);
+    JS_SetPropertyStr(c, node, "children", JS_NewArray(c));
+    auto tree = ElementParser::parse(c, node);
+    JS_FreeValue(c, node);
+    auto *te = dynamic_cast<TextEditor *>(tree.get());
+    CHECK(te != nullptr);
+    if (!te) return;
+    CHECK(to_string(te->type()) == "TextEditor");
+    CHECK(te->acceptsFocus());    // 扩展类型需显式可聚焦（点击/Tab 焦序）
+    CHECK(te->value() == "Hello World\nSecond");
+    CHECK(te->runs().size() == 2);
+    CHECK(te->runs()[0].style.fontWeight == FontWeight::Bold && te->runs()[0].link == "https://example.com");
+    CHECK(te->runs()[1].style.underline);
+    CHECK(!te->textEditorProps().cursorColor.isTransparent());    // 主题回填
+
+    te->measure(Constraints::loose(Size{420, 160}));
+    te->layout(Rect{0, 0, 420, 160});
+    const Rect line0 = te->offsetRect(0);
+    const Rect line1 = te->offsetRect(12);    // "Second" 行首（换行在字节 11）
+    CHECK(line1.y > line0.y);
+
+    // 绘制路径（多 run / 高亮 / 选区 / 光标）走通不崩
+    te->focus();
+    {
+        DisplayList dl;
+        Graphics g;
+        g.beginFrame();
+        g.pushSink(&dl);
+        te->draw(g);
+        g.popSink();
+        g.endFrame();
+    }
+    te->blur();
+
+    // ② 链接点击（readOnly 点击链接 run → onLinkClick{url}）
+    std::string clicked;
+    te->handlers.onLinkClick = [&](const LinkArgs &a) { clicked = a.url; };
+    te->textEditorProps();    // 确保 props 已生效
+    DispatchEvent tap;
+    tap.type = DispatchEvent::Type::Tap;
+    tap.globalX = 2.0f;
+    tap.globalY = 5.0f;
+    tap.modifiers = 0x01;    // Ctrl+点击链接（编辑态）
+    static_cast<View &>(*te).onEvent(tap);
+    CHECK(clicked == "https://example.com");
+
+    // ③ 查找/高亮（paint-only）
+    CHECK(te->find("World") == 6);
+    CHECK(te->findPrev("o") == 15);    // "Second" 中的 o
+    CHECK(te->highlightAll("o") == 3);
+    CHECK(te->highlights().size() == 3);
+    te->setActiveMatch(15, 1);
+    CHECK(te->hasActiveMatch());
+    te->clearHighlight();
+    CHECK(te->highlights().empty());
+    te->setActiveMatch(0, 0);
+    CHECK(!te->hasActiveMatch());
+
+    // ④ 编辑 + RichSidecar 标记继承 + 撤销/重做与文本原子同步
+    JSValue en = makeTextEditorNode(c, "abcd", false);
+    auto etree = ElementParser::parse(c, en);
+    JS_FreeValue(c, en);
+    auto *ed = dynamic_cast<TextEditor *>(etree.get());
+    CHECK(ed != nullptr);
+    if (ed) {
+        ed->measure(Constraints::loose(Size{420, 160}));
+        ed->layout(Rect{0, 0, 420, 160});
+        ed->focus();
+        View &vb = *ed;
+        DispatchEvent key;
+        key.type = DispatchEvent::Type::KeyAction;
+        key.keyCode = 0x23;    // End → 行尾
+        vb.onEvent(key);
+        DispatchEvent ch;
+        ch.type = DispatchEvent::Type::CharInput;
+        ch.charCode = 'X';
+        vb.onEvent(ch);
+        CHECK(ed->value() == "abcdX");
+        key.keyCode = 0x5A;    // Ctrl+Z
+        key.modifiers = 0x01;
+        vb.onEvent(key);
+        CHECK(ed->value() == "abcd");
+        key.keyCode = 0x59;    // Ctrl+Y
+        vb.onEvent(key);
+        CHECK(ed->value() == "abcdX");
+
+        // Ctrl+A + Ctrl+B：选区加粗（sidecar-only 步骤，文本不变）
+        key.modifiers = 0x01;
+        key.keyCode = 0x41;    // Ctrl+A
+        vb.onEvent(key);
+        key.keyCode = 0x42;    // Ctrl+B
+        vb.onEvent(key);
+        CHECK(ed->runs().size() >= 1 && ed->runs()[0].style.fontWeight == FontWeight::Bold);
+        key.keyCode = 0x5A;    // Ctrl+Z → 样式恢复，文本不变
+        vb.onEvent(key);
+        CHECK(ed->value() == "abcdX" && ed->runs()[0].style.fontWeight == FontWeight::Normal);
+        // 选区替换为 "Z"：一个撤销单元；撤销恢复文本
+        key.keyCode = 0x41;    // Ctrl+A
+        vb.onEvent(key);
+        ch.charCode = 'Z';
+        vb.onEvent(ch);
+        CHECK(ed->value() == "Z");
+        key.keyCode = 0x5A;
+        vb.onEvent(key);
+        CHECK(ed->value() == "abcdX");
+        CHECK(ed->canRedo());
+    }
+
+    // ④c 选区删除 / IME 回送 / 富文本 runs 粘贴（RichSidecar pending runs + 原子撤销）
+    {
+        JSValue dn = makeTextEditorNode(c, "abcd", false);
+        auto dtree = ElementParser::parse(c, dn);
+        JS_FreeValue(c, dn);
+        auto *dt = dynamic_cast<TextEditor *>(dtree.get());
+        CHECK(dt != nullptr);
+        if (dt) {
+            dt->measure(Constraints::loose(Size{420, 160}));
+            dt->layout(Rect{0, 0, 420, 160});
+            dt->focus();
+            View &dvb = *dt;
+            DispatchEvent k;
+            k.type = DispatchEvent::Type::KeyAction;
+            k.modifiers = 0x01;
+            k.keyCode = 0x41;    // Ctrl+A
+            dvb.onEvent(k);
+            k.modifiers = 0;
+            k.keyCode = 0x08;    // Backspace 删选区
+            dvb.onEvent(k);
+            CHECK(dt->value().empty());
+            k.modifiers = 0x01;
+            k.keyCode = 0x5A;    // Ctrl+Z
+            dvb.onEvent(k);
+            CHECK(dt->value() == "abcd");
+
+            auto traits = dt->publishedTraits();
+            CHECK(traits && traits->multiline && traits->text == "abcd" && traits->caretRect.width > 0.0f);
+            dt->applyImeText("中文输入", 0, 12, true);
+            CHECK(dt->value() == "中文输入");
+            CHECK(dt->runs().size() >= 1);
+            k.modifiers = 0x01;
+            k.keyCode = 0x5A;    // undo IME
+            dvb.onEvent(k);
+            CHECK(dt->value() == "abcd");
+
+            struct RichClip : ClipboardService {
+                std::vector<TextRun> runs;
+                std::string text;
+                bool getText(std::string &out) override {
+                    if (text.empty()) return false;
+                    out = text;
+                    return true;
+                }
+                bool setText(const std::string &t) override {
+                    text = t;
+                    return true;
+                }
+                bool getRuns(std::vector<TextRun> &out) override {
+                    if (runs.empty()) return false;
+                    out = runs;
+                    return true;
+                }
+                bool setRuns(const std::vector<TextRun> &r, const std::string &plain) override {
+                    runs = r;
+                    text = plain;
+                    return true;
+                }
+            } clip;
+            TextRun boldRun;
+            boldRun.text = "Hi";
+            boldRun.style.fontWeight = FontWeight::Bold;
+            clip.runs = {boldRun};
+            clip.text = "Hi";
+            dt->setTreeService(View::kSvcClipboard, &clip);
+            k.modifiers = 0x01;
+            k.keyCode = 0x41;    // Ctrl+A
+            dvb.onEvent(k);
+            k.keyCode = 0x56;    // Ctrl+V（富文本 runs 优先）
+            dvb.onEvent(k);
+            CHECK(dt->value() == "Hi");
+            CHECK(dt->runs().size() == 1 && dt->runs()[0].style.fontWeight == FontWeight::Bold);
+            k.keyCode = 0x5A;    // Ctrl+Z 撤销富文本粘贴
+            dvb.onEvent(k);
+            CHECK(dt->value() == "abcd");
+            CHECK(dt->runs().size() >= 1 && dt->runs()[0].style.fontWeight == FontWeight::Normal);
+        }
+    }
+
+    // ④d EventRouter 真管线：Tab 编辑态消费（不跳焦）+ 滚轮纵向滚动
+    {
+        JSValue tabN = makeTextEditorNode(c, "ab", false);
+        auto tabTree = ElementParser::parse(c, tabN);
+        JS_FreeValue(c, tabN);
+        auto *tabTe = dynamic_cast<TextEditor *>(tabTree.get());
+        CHECK(tabTe != nullptr);
+        if (tabTe) {
+            tabTe->measure(Constraints::loose(Size{220, 120}));
+            tabTe->layout(Rect{0, 0, 220, 120});
+            tabTe->focus();
+            View &tb = *tabTe;
+            DispatchEvent endEvt;
+            endEvt.type = DispatchEvent::Type::KeyAction;
+            endEvt.keyCode = 0x23;    // End
+            tb.onEvent(endEvt);
+            tabTe->blur();
+            EventRouter router;
+            router.setRootTarget(tabTe);
+            RawEvent clickDown;
+            clickDown.device = RawEvent::Device::Mouse;
+            clickDown.action = RawEvent::Action::Down;
+            clickDown.x = 10;
+            clickDown.y = 10;
+            clickDown.button = 1;
+            clickDown.timestamp = 3900;
+            router.feedRawEvent(clickDown);    // 点击聚焦（TextEditor 扩展 acceptsFocus）
+            CHECK(router.focusManager().focused() == tabTe);
+            CHECK(tabTe->isFocused());
+            RawEvent clickUp = clickDown;
+            clickUp.action = RawEvent::Action::Up;
+            clickUp.timestamp = 3910;
+            router.feedRawEvent(clickUp);
+            CHECK(tabTe->consumesTabKey());
+            DispatchEvent endEvt2;
+            endEvt2.type = DispatchEvent::Type::KeyAction;
+            endEvt2.keyCode = 0x23;    // End（点击后光标在行内，重新置行尾）
+            tb.onEvent(endEvt2);
+            RawEvent tre;
+            tre.device = RawEvent::Device::Keyboard;
+            tre.action = RawEvent::Action::KeyDown;
+            tre.keyCode = 9;
+            tre.timestamp = 4000;
+            router.feedRawEvent(tre);
+            CHECK(tabTe->value() == "ab    ");
+            CHECK(router.focusManager().focused() == tabTe);
+        }
+
+        std::string many;
+        for (int i = 0; i < 60; ++i) {
+            if (i) many += '\n';
+            many += "row " + std::to_string(i);
+        }
+        JSValue sn = makeTextEditorNode(c, many.c_str(), true);
+        auto stree = ElementParser::parse(c, sn);
+        JS_FreeValue(c, sn);
+        auto *ste = dynamic_cast<TextEditor *>(stree.get());
+        CHECK(ste != nullptr);
+        if (ste) {
+            ste->measure(Constraints::loose(Size{220, 120}));
+            ste->layout(Rect{0, 0, 220, 120});
+            CHECK(ste->scrollable());
+            CHECK(ste->scrollY() == 0.0f);
+            EventRouter wr;
+            wr.setRootTarget(ste);
+            RawEvent wheel;
+            wheel.device = RawEvent::Device::Mouse;
+            wheel.action = RawEvent::Action::Scroll;
+            wheel.scrollY = -3.0f;
+            wheel.x = 40;
+            wheel.y = 40;
+            wr.feedRawEvent(wheel);
+            CHECK(ste->scrollY() > 0.0f);
+        }
+    }
+
+    // ④b onChange JS 富文本载荷（runs 数组）+ 扩展 attachHandlers 接线
+    {
+        const char *fnSrc = "(runs) => { globalThis.__teRuns = runs; return 0; }";
+        JSValue fn = JS_Eval(c, fnSrc, static_cast<int>(std::string(fnSrc).size()), "<te>", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsFunction(c, fn));
+        JSValue pn = makeTextEditorNode(c, "xy", false);
+        JSValue pprops = JS_GetPropertyStr(c, pn, "props");
+        JS_SetPropertyStr(c, pprops, "onChange", fn);
+        JS_FreeValue(c, pprops);
+        auto ptree = ElementParser::parse(c, pn);
+        JS_FreeValue(c, pn);
+        auto *ped = dynamic_cast<TextEditor *>(ptree.get());
+        CHECK(ped != nullptr);
+        if (ped) {
+            ped->focus();
+            DispatchEvent ci;
+            ci.type = DispatchEvent::Type::CharInput;
+            ci.charCode = 'A';
+            static_cast<View &>(*ped).onEvent(ci);
+            CHECK(ped->value() == "Axy");
+            const char *lenSrc = "globalThis.__teRuns ? globalThis.__teRuns.length : -1";
+            JSValue lenVal = JS_Eval(c, lenSrc, static_cast<int>(std::string(lenSrc).size()), "<te>", JS_EVAL_TYPE_GLOBAL);
+            std::int32_t n = -1;
+            CHECK(JS_ToInt32(c, &n, lenVal) == 0 && n == 1);
+            JS_FreeValue(c, lenVal);
+            const char *txtSrc = "globalThis.__teRuns ? globalThis.__teRuns[0].text : ''";
+            JSValue txtVal = JS_Eval(c, txtSrc, static_cast<int>(std::string(txtSrc).size()), "<te>", JS_EVAL_TYPE_GLOBAL);
+            const char *ts = JS_ToCString(c, txtVal);
+            CHECK(ts && std::string(ts) == "Axy");
+            if (ts) JS_FreeCString(c, ts);
+            JS_FreeValue(c, txtVal);
+        }
+    }
+
+    // ⑤ 只读：CharInput / Backspace 不改文本
+    JSValue rn = makeTextEditorNode(c, "readonly", true);
+    auto rtree = ElementParser::parse(c, rn);
+    JS_FreeValue(c, rn);
+    auto *ro = dynamic_cast<TextEditor *>(rtree.get());
+    CHECK(ro != nullptr);
+    if (ro) {
+        ro->focus();
+        View &rvb = *ro;
+        DispatchEvent ch;
+        ch.type = DispatchEvent::Type::CharInput;
+        ch.charCode = 'Z';
+        rvb.onEvent(ch);
+        DispatchEvent bs;
+        bs.type = DispatchEvent::Type::KeyAction;
+        bs.keyCode = 0x08;
+        rvb.onEvent(bs);
+        CHECK(ro->value() == "readonly");
+    }
+
+    // ⑥ reconcile：原位复用 + value 更新（RichSidecar 同步为单 run）
+    JSValue n2 = JS_NewObject(c);
+    JS_SetPropertyStr(c, n2, "type", JS_NewString(c, "TextEditor"));
+    JSValue p2 = JS_NewObject(c);
+    JS_SetPropertyStr(c, p2, "value", JS_NewString(c, "updated"));
+    JS_SetPropertyStr(c, p2, "readOnly", JS_TRUE);
+    JS_SetPropertyStr(c, n2, "props", p2);
+    JS_SetPropertyStr(c, n2, "children", JS_NewArray(c));
+    auto merged = ElementParser::reconcile(c, n2, std::move(tree));
+    JS_FreeValue(c, n2);
+    CHECK(merged.get() == te);
+    CHECK(te->value() == "updated" && te->runs().size() == 1);
+    CHECK(te->textEditorProps().readOnly);
+}
+#endif
+
 #if defined(KWIK_TEST_TREND)
 static JSValue makeTrendNode(JSContext *c, const char *source, double timeWindow) {
     JSValue node = JS_NewObject(c);
@@ -6462,6 +7198,12 @@ int main() {
 #endif
 #if defined(KWIK_TEST_GAUGE)
     test_gauge_extension_parse();        // 同上（Gauge 扩展：独立元素注册 / 扁平字段 / 值域归一）
+#endif
+#if defined(KWIK_TEST_CODEEDITOR)
+    test_codeeditor_extension();         // 同上（CodeEditor 扩展：共享源/行号/高亮/折叠/只读/reconcile）
+#endif
+#if defined(KWIK_TEST_RICHTEXT)
+    test_texteditor_extension();         // 同上（TextEditor 扩展：RichSidecar/查找/链接/撤销/只读/reconcile）
 #endif
 #if defined(KWIK_TEST_TREND)
     test_trend_extension_parse();        // 同上（Trend 扩展：源 attach / revision 刷新 / reconcile）

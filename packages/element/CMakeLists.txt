@@ -20,6 +20,8 @@ target_sources(kwik_element
             button.cppm
             image.cppm
             input.cppm
+            text_edit.cppm
+            text_display.cppm
             radiobutton.cppm
             checkbox.cppm
             textarea.cppm
@@ -70,6 +72,8 @@ target_sources(kwik_element
         src/stb_image_impl.cpp
         src/svg_decoder.cpp
         src/input.cpp
+        src/text_edit.cpp
+        src/text_display.cpp
         src/radiobutton.cpp
         src/checkbox.cpp
         src/textarea.cpp

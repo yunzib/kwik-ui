@@ -190,6 +190,29 @@ target_link_libraries(kwik_ext_trend PRIVATE
     kwik_core kwik_element kwik_render kwik_bridge kwik_engine kwik_utils qjs kwik17_gen_deps)
 target_link_libraries(kwik INTERFACE kwik_ext_trend)
 
+# 可选文本编辑扩展（与 cxx26 同开关名/同默认 OFF：核心/最小 SDK 不链接）
+option(KWIK_ENABLE_CODEEDITOR "Build code editor extension" OFF)
+if(KWIK_ENABLE_CODEEDITOR)
+    file(GLOB_RECURSE G17_CODEEDITOR_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/ext/codeeditor/*.gen.cpp")
+    add_library(kwik_ext_codeeditor STATIC ${G17_CODEEDITOR_SOURCES})
+    target_include_directories(kwik_ext_codeeditor PUBLIC "${KWIK_GEN17}" "${PROJECT_SOURCE_DIR}/include")
+    target_compile_features(kwik_ext_codeeditor PUBLIC cxx_std_17)
+    target_link_libraries(kwik_ext_codeeditor PRIVATE
+        kwik_core kwik_element kwik_render kwik_bridge kwik_engine kwik_event kwik_utils qjs kwik17_gen_deps)
+    target_link_libraries(kwik INTERFACE kwik_ext_codeeditor)
+endif()
+
+option(KWIK_ENABLE_RICHTEXT "Build rich text editor extension" OFF)
+if(KWIK_ENABLE_RICHTEXT)
+    file(GLOB_RECURSE G17_RICHTEXT_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/ext/richtext/*.gen.cpp")
+    add_library(kwik_ext_richtext STATIC ${G17_RICHTEXT_SOURCES})
+    target_include_directories(kwik_ext_richtext PUBLIC "${KWIK_GEN17}" "${PROJECT_SOURCE_DIR}/include")
+    target_compile_features(kwik_ext_richtext PUBLIC cxx_std_17)
+    target_link_libraries(kwik_ext_richtext PRIVATE
+        kwik_core kwik_element kwik_render kwik_bridge kwik_engine kwik_event kwik_utils qjs kwik17_gen_deps)
+    target_link_libraries(kwik INTERFACE kwik_ext_richtext)
+endif()
+
 # ── SDK 安装（cxx17 交付面）────────────────────────────────────
 # 与 cxx26 主线（根 CMakeLists 末尾 install）同定位：框架编一次 → install
 # 出 SDK → 独立应用 find_package(kwik-ui) 只编自己的 TU，不再重编框架。
@@ -205,6 +228,12 @@ if(PROJECT_IS_TOP_LEVEL)
         kwik_ext_chart kwik_ext_gauge kwik_ext_trend
         qjs qjs-libc freetype harfbuzz nanosvg nanosvgrast
         ARCHIVE DESTINATION lib)
+    if(TARGET kwik_ext_codeeditor)
+        install(TARGETS kwik_ext_codeeditor ARCHIVE DESTINATION lib)
+    endif()
+    if(TARGET kwik_ext_richtext)
+        install(TARGETS kwik_ext_richtext ARCHIVE DESTINATION lib)
+    endif()
 
     # 快照头（kwik/**.h，含 props 反射表）+ 公共头（std_umbrella/compat/C ABI）
     install(DIRECTORY "${KWIK_GEN17}/kwik" DESTINATION include
@@ -252,6 +281,12 @@ if(NOT ANDROID)
     add_executable(example "${KWIK_GEN17}/test/example.cpp")
     target_link_libraries(example PRIVATE kwik kwik17_gen_deps)
     target_compile_definitions(example PRIVATE KWIK_HAVE_CHART KWIK_HAVE_GAUGE KWIK_HAVE_TREND)
+    if(TARGET kwik_ext_codeeditor)
+        target_compile_definitions(example PRIVATE KWIK_HAVE_CODEEDITOR)
+    endif()
+    if(TARGET kwik_ext_richtext)
+        target_compile_definitions(example PRIVATE KWIK_HAVE_RICHTEXT)
+    endif()
     # 与主线同构：example 输出到 <build>/test/——demo JS 的 ../../test/ui/
     # 相对路径以 <build>/test 为 cwd 解析（build/test → 仓库根 test/ui）
     set_target_properties(example PROPERTIES
@@ -318,4 +353,12 @@ target_link_libraries(kwik_js_tests PRIVATE
     kwik_ext_chart kwik_ext_gauge kwik_ext_trend
     qjs qjs-libc kwik17_gen_deps)
 target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_CHART KWIK_TEST_GAUGE KWIK_TEST_TREND)
+if(TARGET kwik_ext_codeeditor)
+    target_link_libraries(kwik_js_tests PRIVATE kwik_ext_codeeditor)
+    target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_CODEEDITOR)
+endif()
+if(TARGET kwik_ext_richtext)
+    target_link_libraries(kwik_js_tests PRIVATE kwik_ext_richtext)
+    target_compile_definitions(kwik_js_tests PRIVATE KWIK_TEST_RICHTEXT)
+endif()
 add_test(NAME js_tests COMMAND kwik_js_tests WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")

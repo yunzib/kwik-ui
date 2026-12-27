@@ -8,6 +8,7 @@
 export module kwik.element.input;
 import kwik.element.view;
 import kwik.element.selection;    // Selectable / 选区服务（全局互斥登记）/ wordRangeAtText
+import kwik.element.text_edit;    // TextEditCore / TextEditSession（共享编辑内核）
 import kwik.core.props;
 import kwik.core.types;
 import kwik.render.graphics;
@@ -52,17 +53,10 @@ public:
     ElementType type() const override { return ElementType::Input; }
     const InputProps &inputProps() const { return input_; }
     /** 获取当前文本值 */
-    const std::string &value() const { return text_; }
+    const std::string &value() const { return edit_.core().text(); }
     /** 设置文本 (JS onChange 回调通过此方法更新) */
     void setValue(const std::string &val) {
-        text_ = val;
-        cursorPos_ = val.length();
-        selectionStart_ = cursorPos_;    // 换值选区失效（偏移随旧文本作废）
-        undoStack_.clear();    // 外部权威写入重置编辑历史
-        redoStack_.clear();
-        undoCursor_.clear();
-        redoCursor_.clear();
-        lastTypeMs_ = 0;
+        edit_.reset(val);      // 置文本 + 光标文末 + 清空编辑历史
         textDirty_ = false;    // 外部权威写入（State notify / setProp）覆盖待回写标记
         markDirty();           // 文本/光标已变：驱动重绘并让会话快照刷新
         requestLayout();       // 自动宽/高随文本变化
@@ -88,10 +82,10 @@ public:
                                        : (input_.isNumber ? TextInputType::Number : TextInputType::Text);
         t.returnKey = TextInputReturnKey::Done;
         t.maxLength = input_.maxLength;
-        t.text = text_;
+        t.text = edit_.text();
         t.caretRect = caretRect();
-        t.selectionStart = selectionStart_;
-        t.selectionEnd = cursorPos_;
+        t.selectionStart = selectionStart();
+        t.selectionEnd = cursorPos();
         return t;
     }
 
@@ -155,10 +149,8 @@ protected:
 private:
     InputProps input_;
     InputProps lastParsedInput_;    ///< 上轮 reconcile 解析原件（零动作/主题重放基准）
-    std::string text_;    // 实际文本缓冲区 (与 input_.value 初始同步)
+    TextEditSession edit_;    // 纯文本编辑内核会话（文本/选区/光标/撤销；sidecar=null）
     bool focused_ = false;
-    std::size_t cursorPos_ = 0;    // 光标在 text_ 中的字节偏移 (UTF-8)
-    std::size_t selectionStart_ = 0;    // 选区锚点（= cursorPos_ 时无选区；密码模式恒折叠）
     bool cursorVisible_ = true;
     std::uint64_t lastBlinkTime_ = 0;
     bool draggingSelection_ = false;    // 鼠标拖选进行中（PanMove 消费 + 抑制祖先滚动）
@@ -166,12 +158,6 @@ private:
     std::uint64_t lastTapMs_ = 0;    // 双击检测：上次 Tap 时间戳 ms（<400ms 且 <6px 判双击）
     float lastTapX_ = 0;
     float lastTapY_ = 0;
-
-    // ── 编辑历史（Ctrl+Z/Y；连续字符输入 500ms 合并）──
-    static constexpr std::size_t kMaxUndoSteps_ = 100;
-    std::vector<std::string> undoStack_, redoStack_;
-    std::vector<std::size_t> undoCursor_, redoCursor_;
-    long long lastTypeMs_ = 0;
 
     bool chromeSuppressed_ = false;    // 宿主（SpinBox）托管背景/边框/聚焦框
     std::shared_ptr<TextLayoutResult> textResult_;           // 文字排版结果
@@ -185,12 +171,12 @@ private:
     CoreTimer::Id blinkTimerId_ = 0;
     void scheduleBlinkTick();
 
+    // ── 编辑状态访问 ──
+    const std::string &text() const { return edit_.core().text(); }
+    std::size_t cursorPos() const { return edit_.core().cursor(); }
+    std::size_t selectionStart() const { return edit_.core().selectionStart(); }
+
     // ── 文本操作 ──
-    /// @return true = 实际插入（maxLength 截断后可能为空）
-    bool insertAtCursor(const std::string &utf8);
-    void deleteBeforeCursor();
-    void deleteAfterCursor();
-    void pushUndo(bool coalesceTyping = false);
     void undo();
     void redo();
     void moveCursorLeft(bool extend = false);

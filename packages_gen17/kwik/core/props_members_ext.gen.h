@@ -14,6 +14,7 @@
 // （无 each）= cxx17 编译错（fail-loud）。
 #include "kwik/element/expansion.h"
 #include "kwik/ext/chart/interface/chart.h"
+#include "kwik/ext/codeeditor/interface/codeeditor.h"
 #include "kwik/ext/gauge/interface/gauge.h"
 #include "kwik/ext/trend/interface/trend.h"
 #include "kwik/ext/video/interface/video.h"
@@ -37,6 +38,16 @@ template <> struct PropsMembers<ChartProps> {
     }
     template <typename F> static void each2(F &&f, const ChartProps &a, const ChartProps &b) {
         f("type", a.type, b.type), f("series", a.series, b.series), f("duration", a.duration, b.duration), f("animateOnData", a.animateOnData, b.animateOnData), f("strokeWidth", a.strokeWidth, b.strokeWidth), f("showGrid", a.showGrid, b.showGrid), f("showLabels", a.showLabels, b.showLabels), f("showLegend", a.showLegend, b.showLegend), f("showTooltip", a.showTooltip, b.showTooltip), f("categories", a.categories, b.categories), f("gridColor", a.gridColor, b.gridColor), f("labelColor", a.labelColor, b.labelColor), f("legendColor", a.legendColor, b.legendColor), f("emptyColor", a.emptyColor, b.emptyColor), f("legendPosition", a.legendPosition, b.legendPosition), f("pie", a.pie, b.pie), f("axis", a.axis, b.axis), f("style", a.style, b.style);
+    }
+};
+
+template <> struct PropsMembers<CodeEditorProps> {
+    static constexpr std::size_t count = 17;
+    template <typename F> static void each(F &&f, CodeEditorProps &p) {
+        f("value", p.value), f("language", p.language), f("placeholder", p.placeholder), f("fontSize", p.fontSize), f("tabSize", p.tabSize), f("readOnly", p.readOnly), f("showLineNumbers", p.showLineNumbers), f("textColor", p.textColor), f("placeholderColor", p.placeholderColor), f("lineNumberColor", p.lineNumberColor), f("activeLineColor", p.activeLineColor), f("cursorColor", p.cursorColor), f("focusedBorderColor", p.focusedBorderColor), f("keywordColor", p.keywordColor), f("stringColor", p.stringColor), f("numberColor", p.numberColor), f("commentColor", p.commentColor);
+    }
+    template <typename F> static void each2(F &&f, const CodeEditorProps &a, const CodeEditorProps &b) {
+        f("value", a.value, b.value), f("language", a.language, b.language), f("placeholder", a.placeholder, b.placeholder), f("fontSize", a.fontSize, b.fontSize), f("tabSize", a.tabSize, b.tabSize), f("readOnly", a.readOnly, b.readOnly), f("showLineNumbers", a.showLineNumbers, b.showLineNumbers), f("textColor", a.textColor, b.textColor), f("placeholderColor", a.placeholderColor, b.placeholderColor), f("lineNumberColor", a.lineNumberColor, b.lineNumberColor), f("activeLineColor", a.activeLineColor, b.activeLineColor), f("cursorColor", a.cursorColor, b.cursorColor), f("focusedBorderColor", a.focusedBorderColor, b.focusedBorderColor), f("keywordColor", a.keywordColor, b.keywordColor), f("stringColor", a.stringColor, b.stringColor), f("numberColor", a.numberColor, b.numberColor), f("commentColor", a.commentColor, b.commentColor);
     }
 };
 

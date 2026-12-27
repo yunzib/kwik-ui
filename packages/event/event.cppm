@@ -408,6 +408,14 @@ public:
     virtual bool scrollable() const { return false; }
 
     /**
+     * @brief 聚焦时 Tab 键由组件自身消费（编辑态缩进）；默认 false 交焦点遍历
+     *
+     * EventRouter 拦截 Tab 做焦序循环前先查本口：仅显式声明者可拿到
+     * KeyAction(Tab)（代码/富文本编辑器编辑态）；只读/普通控件仍走焦序。
+     */
+    virtual bool consumesTabKey() const { return false; }
+
+    /**
      * @brief 本节点作为滚动容器时对子孙坐标域的位移
      *
      * 事件 globalX/Y 是「滚动后的视口域」，而组件 frame/排版行带是「未滚动

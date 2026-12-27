@@ -1,5 +1,19 @@
 # 更新日志
 
+# 0.6.48 — 2026-12-27
+
+### 新增（文本编辑统一架构：TextEditCore / TextEditSession / TextDisplay / 扩展组件）
+- **element 层共享编辑内核**：新增 `kwik.element.text_edit`（`TextEditCore` / `TextEditSession` / `EditLayoutRef` / `EditSidecar` / `SidecarUndo`）——纯文本缓冲（内部封装，支持只读共享源 `setSharedText` 与写时复制脱离；`replaceRange` 原子选区替换）、选区/光标/affinity/UTF-8 边界、编辑命令、变更记录撤销（连续输入 500ms run 合并）、无文本变化的 sidecar 撤销步骤；核心不持有扩展指针、不含 marks/blocks/代码语义。
+- **显示投影与 paint-only overlay**：新增 `kwik.element.text_display`（`DisplayMap` 模型↔显示字节双向映射，identity 零分配快路径，concealed/replacement，`displayToModelRight` 折叠边界右偏；`TextOverlay` span/lineFill 数据结构）。
+- **`Input` / `TextArea` 迁移**：内部编辑状态改用 `TextEditSession`，保留现有 props/事件/密码数字/SpinBox 托管/IME/选区拖选/行为契约；无扩展时零 sidecar 分配；撤销从整串快照改为变更记录 + 连续输入 run 合并。
+- **`ext/codeeditor`（`KWIK_ENABLE_CODEEDITOR` 默认 OFF）**：新增 `CodeEditor` 扩展元素——`TextEditSession` 组合、只读共享源（`setSource` 零拷贝）、行号 gutter（折叠后仍按模型行号，位数按模型行数）、语言关键字/字符串/数字/注释 paint-only `TextOverlay` 高亮、活动行、`setFoldSpans` → `DisplayMap` 折叠投影（不改源文本）、选择/复制/基础编辑/选区替换/撤销、`Tab`/`Shift+Tab` 缩进与反缩进、滚轮纵横向滚动 + 光标自动跟随 + 滚动条指示、IME `publishedTraits/applyImeText`、`readOnly` 替代 CodeView；JS `onChange` 裸 string（自定义 `attachHandlers`）；`test/ui/codeeditor.js` demo。
+- **`ext/richtext`（`KWIK_ENABLE_RICHTEXT` 默认 OFF）**：新增 `TextEditor` 扩展元素——`TextEditSession` + `RichSidecar`（实现 `EditSidecar`，marks/links 随文本同一 `UndoStep` 原子撤销，局部 `RunUndo` token；样式切换 sidecar-only 步骤）；扩展内多 run 排版/绘制（真实字重/斜体/下划线/删除线/链接色/行高/对齐/CJK 禁则）、选择/拖选/双击选词/键盘导航、`Ctrl+B/I/U`、多格式 runs 剪贴板、查找高亮/`offsetRect`、`onLinkClick`、`onChange` JS runs 数组（自定义 `attachHandlers`）、`readOnly`/`placeholder`/`maxLength`/IME、`applyScroll` 纵向滚动与光标跟随、显式 `acceptsFocus()`（点击/Tab 焦序可达）；`TextView` 保留兼容路径；`test/ui/texteditor.js` demo。
+- **事件路由 Tab / 滚轮链配套**：`EventTarget` 新增 `consumesTabKey()` 虚口（默认 false）；`EventRouter` 的 Tab 焦序拦截前先让显式声明消费的聚焦控件（编辑态 `CodeEditor`/`TextEditor`）处理，只读/普通控件仍走焦序循环。`CodeEditor`/`TextEditor` 覆写 `scrollable()`，滚轮事件可沿可滚链命中 `applyScroll`（此前 `View::scrollable()` 默认 false 导致扩展滚轮不生效）。
+- **组件基础可用性修复**：`TextEditor` 显式 `acceptsFocus()`（扩展类型 id 不在 View 内置可聚焦白名单，修复图形界面无法点击聚焦/编辑）；`CodeEditor` 选区替换/删除、`onChange` 裸 string（自定义 `attachHandlers`）、`publishedTraits/applyImeText` 与焦点锚点保留；`TextEditor` 纵向滚轮/光标自动跟随。
+- **构建与裁剪**：`CodeEditor` / `TextEditor` 独立 CMake 目标（默认 OFF，完整示例按需开启）；根 CMake 聚合与 cxx17 `KwikCxx17Packages.cmake` 条件接入；核心不 include 扩展。
+- **文档**：新增 `docs/components/codeeditor.md`、`docs/components/texteditor.md`，更新组件总表与 `docs/扩展契约.md`。
+- **验证**：cxx26 `core_tests` 3682 / `js_tests` 1723（开启两扩展）；cxx17 同源快照构建通过；带窗口 smoke `texteditor` / `codeeditor` 通过。
+
 # 0.6.47 — 2026-12-27
 
 ### 新增（Trend 69b/69c 收口：平滑滚动 / 十字线 / 缩放平移 / 墙钟 / 历史回放）

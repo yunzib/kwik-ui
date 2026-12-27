@@ -8,6 +8,7 @@
 export module kwik.element.textarea;
 import kwik.element.view;
 import kwik.element.selection;    // Selectable / 选区服务（全局互斥登记）
+import kwik.element.text_edit;    // TextEditCore / TextEditSession / EditLayoutRef
 import kwik.core.props;
 import kwik.core.types;
 import kwik.core.constraints;
@@ -39,7 +40,7 @@ public:
     TextArea() = default;
     explicit TextArea(ViewProps vp, TextAreaProps tp) : View(std::move(vp)), props_(std::move(tp)),
                                                        lastParsedProps_(props_) {
-        text_ = props_.value;
+        edit_.core().setText(props_.value);
     }
     ~TextArea() override;    // 析构清理光标闪烁定时器（实现见 textarea.cpp）
 
@@ -51,7 +52,7 @@ public:
         return props_;
     }
     const std::string &value() const {
-        return text_;
+        return edit_.core().text();
     }
     void setValue(const std::string &val);
     bool isFocused() const {
@@ -76,10 +77,10 @@ public:
         t.inputType = TextInputType::Text;
         t.returnKey = TextInputReturnKey::Default;    // 多行 Enter=换行
         t.maxLength = props_.maxLength;
-        t.text = text_;
+        t.text = text();
         t.caretRect = caretRect();
-        t.selectionStart = selectionStart_;
-        t.selectionEnd = cursorBytePos_;
+        t.selectionStart = selectionStart();
+        t.selectionEnd = cursorBytePos();
         return t;
     }
 
@@ -134,21 +135,14 @@ private:
     TextAreaProps props_;
     TextAreaProps lastParsedProps_;    // 上轮 reconcile 解析原件（零动作基准）
     // ── 编辑状态 ────────────────────────────────────
-    std::string text_;    // 含 \n 的完整文本
+    TextEditSession edit_;    // 纯文本编辑内核会话（文本/选区/光标/撤销；sidecar=null）
     bool focused_ = false;
-    std::size_t cursorBytePos_ = 0;    // 光标位置 (UTF-8 字节偏移)
-    std::size_t selectionStart_ = 0;    // 选区锚点（= cursorBytePos_ 时无选区）
     bool cursorVisible_ = false;
     std::uint64_t lastBlinkTime_ = 0;
     bool draggingSelection_ = false;    // 鼠标拖选进行中（PanMove 消费 + 抑制祖先滚动）
     std::uint64_t lastTapMs_ = 0;    // 双击检测：上次 Tap 时间戳 ms（<400ms 且 <6px 判双击）
     float lastTapX_ = 0;
     float lastTapY_ = 0;
-    // ── 编辑历史（Ctrl+Z/Y；连续字符输入 500ms 合并）──
-    static constexpr std::size_t kMaxUndoSteps_ = 100;
-    std::vector<std::string> undoStack_, redoStack_;
-    std::vector<std::size_t> undoCursor_, redoCursor_;
-    long long lastTypeMs_ = 0;
     // ── 排版结果（元素自己持有，无全局缓存） ─────────
     mutable std::shared_ptr<TextLayoutResult> textResult_;
     std::shared_ptr<TextLayoutResult> placeholderResult_;
@@ -159,12 +153,12 @@ private:
     CoreTimer::Id blinkTimerId_ = 0;
     void scheduleBlinkTick();
 
+    // ── 编辑状态访问 ──
+    const std::string &text() const { return edit_.core().text(); }
+    std::size_t cursorBytePos() const { return edit_.core().cursor(); }
+    std::size_t selectionStart() const { return edit_.core().selectionStart(); }
+
     // ── 私有方法 ────────────────────────────────────
-    /// @return true = 实际插入（maxLength 截断后可能为空）
-    bool insertAtCursor(const std::string &utf8);
-    void deleteBeforeCursor();
-    void deleteAfterCursor();
-    void pushUndo(bool coalesceTyping = false);
     void undo();
     void redo();
     void moveCursorLeft(bool extend = false);

@@ -12,6 +12,7 @@
 #include "kwik/element/clipboard_service.h"
 #include "kwik/element/selection.h"
 #include "kwik/element/text.h"
+#include "kwik/element/text_edit.h"
 #include "kwik/core/props.h"
 #include "kwik/core/props_compare.h"
 #include "kwik/core/types.h"
@@ -31,25 +32,6 @@
 // 取本树剪贴板服务（未接线/未适配返回 nullptr，调用方安全跳过）
 static ClipboardService *clipOf(const View &v) {
     return static_cast<ClipboardService *>(v.treeService(View::kSvcClipboard));
-}
-
-// ── UTF-8 字符数 / 截断辅助（maxLength 按字符数；粘贴须切在码点边界）──
-static std::size_t utf8CharCount(const std::string &s) {
-    std::size_t n = 0;
-    for (std::size_t i = 0; i < s.size(); ++i)
-        if ((s[i] & 0xC0) != 0x80) ++n;
-    return n;
-}
-/// @return 前 maxChars 个码点占用的字节数（不拆多字节序列）
-static std::size_t utf8PrefixBytes(const std::string &s, std::size_t maxChars) {
-    if (maxChars == 0) return 0;
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        if ((s[i] & 0xC0) == 0x80) continue;    // 续字节：属于当前码点
-        if (count == maxChars) return i;
-        ++count;
-    }
-    return s.size();
 }
 
 // ── 光标点击定位辅助（纯函数族：合成字形可直测，免字体）──
@@ -94,7 +76,7 @@ Input::Input() {
 }
 Input::Input(ViewProps vp, InputProps ip)
     : View(std::move(vp)), input_(ip), lastParsedInput_(std::move(ip)) {
-    text_ = input_.value;
+    edit_.core().setText(input_.value);
 
     if (props.borderWidth == 0) props.borderWidth = 1.0f;
     if (props.borderRadius == 0) props.borderRadius = 4.0f;
@@ -119,10 +101,8 @@ void Input::applyInputProps(InputProps ip) {
     bool valueChanged = ip.value != input_.value;
     input_ = std::move(ip);
     if (valueChanged) {
-        text_ = input_.value;
-        // 换值后光标/选区夹紧到新文本长度与 UTF-8 码点边界（防越界删除抛异常）
-        cursorPos_ = clampToUtf8Boundary(text_, std::min(cursorPos_, text_.size()));
-        selectionStart_ = cursorPos_;    // 换值选区失效（偏移随旧文本作废）
+        // 权威换值（不清撤销历史）：光标夹紧到新文本码点边界并折叠选区
+        edit_.core().setText(input_.value);
     }
     markDirty();
     requestLayout();
@@ -149,9 +129,9 @@ Size Input::onMeasure(Constraints constraints) {
     float contentW = 0;
     float lineH = fs * 1.4f;
 
-    if (!text_.empty()) {
-        if (!textResult_ || !textResult_->matchesKey(text_, fid, fs, cfg)) {
-            textResult_ = pipe.layoutText(text_, fid, fs, cfg);
+    if (!text().empty()) {
+        if (!textResult_ || !textResult_->matchesKey(text(), fid, fs, cfg)) {
+            textResult_ = pipe.layoutText(text(), fid, fs, cfg);
         }
 
         if (textResult_) {
@@ -201,7 +181,7 @@ void Input::onDraw(Graphics &graphics) {
 
     graphics.clipRoundedRect(inner, props.borderRadius);
 
-    if (text_.empty()) {
+    if (text().empty()) {
         // ── 占位符 ──
         if (!placeholderResult_ || !placeholderResult_->matchesKey(input_.placeholder, fid, fs, cfg)) {
             placeholderResult_ = pipe.layoutText(input_.placeholder, fid, fs, cfg);
@@ -218,8 +198,8 @@ void Input::onDraw(Graphics &graphics) {
         }
     } else {
         // ── 实际文字 ──
-        if (!textResult_ || !textResult_->matchesKey(text_, fid, fs, cfg)) {
-            textResult_ = pipe.layoutText(text_, fid, fs, cfg);
+        if (!textResult_ || !textResult_->matchesKey(text(), fid, fs, cfg)) {
+            textResult_ = pipe.layoutText(text(), fid, fs, cfg);
         }
 
         pipe.ensureGlyphs(*textResult_);
@@ -234,7 +214,7 @@ void Input::onDraw(Graphics &graphics) {
 
         if (input_.isPassword) {
             // ── 密码模式（掩码串构造与 Tap 点击定位共用 buildMaskedText）──
-            std::string masked = buildMaskedText(text_);
+            std::string masked = buildMaskedText(text());
             if (!maskedResult_ || !maskedResult_->matchesKey(masked, fid, fs, cfg)) {
                 maskedResult_ = pipe.layoutText(masked, fid, fs, cfg);
             }
@@ -247,11 +227,11 @@ void Input::onDraw(Graphics &graphics) {
             }
         } else {
             // ── 选区高亮（贴字形墨迹带；密码模式无选区；几何复用 Text 纯函数）──
-            if (selectionStart_ != cursorPos_ && !textResult_->lines.empty()) {
+            if (selectionStart() != cursorPos() && !textResult_->lines.empty()) {
                 Color selColor = theme().colors.primary;
                 selColor.a = 77;    // 主色 30% 选区底色（绑定主题，暗色自动跟随）
-                for (const auto &r : selectionRects(std::min(selectionStart_, cursorPos_),
-                                                     std::max(selectionStart_, cursorPos_))) {
+                for (const auto &r : selectionRects(std::min(selectionStart(), cursorPos()),
+                                                     std::max(selectionStart(), cursorPos()))) {
                     graphics.drawRect(r, selColor);
                 }
             }
@@ -266,16 +246,16 @@ void Input::onDraw(Graphics &graphics) {
     if (focused_ && updateCursorBlink()) { markDirty(); }
     if (focused_ && cursorVisible_ && !input_.readOnly) {
         float cx = inner.x;
-        if (!text_.empty()) {
+        if (!text().empty()) {
             if (input_.isPassword) {
                 // 密码：按掩码 ● 的实际宽度累加（与绘制一致）
                 if (maskedResult_) {
-                    std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos_);
+                    std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos());
                     for (std::size_t i = 0; i < glyphIdx && i < maskedResult_->glyphs.size(); i++)
                         cx += maskedResult_->glyphs[i].advanceX;
                 }
             } else if (textResult_) {
-                std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos_);
+                std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos());
                 for (std::size_t i = 0; i < glyphIdx && i < textResult_->glyphs.size(); i++)
                     cx += textResult_->glyphs[i].advanceX;
             }
@@ -313,23 +293,23 @@ TextInputCaretRect Input::caretRect() const {
     cfg.maxWidth = inner.width;
 
     float cx = inner.x;
-    if (!text_.empty()) {
+    if (!text().empty()) {
         if (input_.isPassword) {
-            std::string masked = buildMaskedText(text_);
+            std::string masked = buildMaskedText(text());
             if (!maskedResult_ || !maskedResult_->matchesKey(masked, fid, fs, cfg)) {
                 maskedResult_ = pipe.layoutText(masked, fid, fs, cfg);
             }
             if (maskedResult_) {
-                std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos_);
+                std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos());
                 for (std::size_t i = 0; i < glyphIdx && i < maskedResult_->glyphs.size(); i++)
                     cx += maskedResult_->glyphs[i].advanceX;
             }
         } else {
             std::shared_ptr<TextLayoutResult> result = textResult_;
-            if (result && !result->matchesKey(text_, fid, fs, cfg)) result.reset();
-            if (!result) result = pipe.layoutText(text_, fid, fs, cfg);
+            if (result && !result->matchesKey(text(), fid, fs, cfg)) result.reset();
+            if (!result) result = pipe.layoutText(text(), fid, fs, cfg);
             if (result) {
-                std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos_);
+                std::size_t glyphIdx = byteOffsetToGlyphIndex(cursorPos());
                 for (std::size_t i = 0; i < glyphIdx && i < result->glyphs.size(); i++)
                     cx += result->glyphs[i].advanceX;
             }
@@ -353,7 +333,7 @@ bool Input::onEvent(const DispatchEvent &event) {
         // 拖选落锚后聚焦到达（事件序 PointerDown→FocusGained）：保持锚点
         // 位置，不回落"置文末"语义
         if (!focused_) {
-            if (draggingSelection_) focusWithCursor(cursorPos_);
+            if (draggingSelection_) focusWithCursor(cursorPos());
             else focus();
         }
         return View::onEvent(event);    // 透传触发 JS onFocus 槽（基类统一焦点分发）
@@ -366,7 +346,7 @@ bool Input::onEvent(const DispatchEvent &event) {
         // 拖选落锚（非密码）；不消费——Tap/聚焦链照常，单击定位由 Tap 完成
         if (!input_.isPassword) {
             std::size_t off = tapCursorByte(event);
-            cursorPos_ = selectionStart_ = off;
+            edit_.core().setCursor(off);
             draggingSelection_ = true;
             if (auto *svc = selectionOf(*this)) svc->begin(this, off);
         }
@@ -376,8 +356,8 @@ bool Input::onEvent(const DispatchEvent &event) {
         // 拖选扩展并消费（presetTarget 直投，消费即止 → 祖先拖动滚动抑制）
         if (!draggingSelection_) return View::onEvent(event);
         std::size_t off = tapCursorByte(event);
-        if (off != cursorPos_) {
-            cursorPos_ = off;
+        if (off != cursorPos()) {
+            edit_.core().setFocus(off);
             markDirty();
         }
         if (auto *svc = selectionOf(*this)) svc->extend(this, off);
@@ -412,9 +392,8 @@ bool Input::onEvent(const DispatchEvent &event) {
             lastTapY_ = event.globalY;
             if (dbl) {
                 lastTapMs_ = 0;    // 消费后清零：三连击重新计锚不连锁
-                auto [ws, we] = wordRangeAtText(text_, off);
-                selectionStart_ = ws;
-                cursorPos_ = we;
+                auto [ws, we] = wordRangeAtText(text(), off);
+                edit_.core().setSelection(ws, we);
                 draggingSelection_ = false;
                 if (auto *svc = selectionOf(*this)) {
                     svc->begin(this, ws);
@@ -440,7 +419,7 @@ bool Input::onEvent(const DispatchEvent &event) {
             blur();    // 提交校验/绑定回写在先（数字模式 commitNumber→onChange，次序①）
             // Enter 提交通报（观察面批次）：载荷=引擎处理后值（数字模式=
             // 校验后值）；次序②——onChange 之后、onBlur 之前
-            if (handlers.onEnter) handlers.onEnter(EnterArgs{text_});
+            if (handlers.onEnter) handlers.onEnter(EnterArgs{text()});
             // 统一失焦路由（次序③）：此前 blur() 只置自身布尔，FocusManager
             // 端残留聚焦——会话快照不落空（OSK 收不起来）且 JS onBlur 缺发。
             // 经本树路由 applyBlur → FocusLost 直投基类 → onBlur{mode} 同源
@@ -455,45 +434,15 @@ bool Input::onEvent(const DispatchEvent &event) {
         // 仅允许 0-9 / '-' / '.'; '-' 仅首位; '.' 至多一个
         if (input_.isNumber) {
             if (!((cp >= '0' && cp <= '9') || cp == '-' || cp == '.')) return true;
-            if (cp == '-' && cursorPos_ != 0) return true;                         // 负号只允许在首字符
-            if (cp == '.' && text_.find('.') != std::string::npos) return true;    // 只允许一个小数点
+            if (cp == '-' && cursorPos() != 0) return true;                         // 负号只允许在首字符
+            if (cp == '.' && text().find('.') != std::string::npos) return true;    // 只允许一个小数点
         }
         // 长度限制 (按字符数, 非字节数)
-        if (input_.maxLength > 0) {
-            std::size_t charCount = 0;
-            for (std::size_t i = 0; i < text_.size();) {
-                unsigned char c = text_[i];
-                if ((c & 0xE0) == 0xC0)
-                    i += 2;
-                else if ((c & 0xF0) == 0xE0)
-                    i += 3;
-                else if ((c & 0xF8) == 0xF0)
-                    i += 4;
-                else
-                    i++;
-                charCount++;
-            }
-            if (charCount >= (std::size_t)input_.maxLength) return true;
-        }
-        // Unicode → UTF-8
-        std::string utf8;
-        if (cp < 0x80) {
-            utf8 += (char)cp;
-        } else if (cp < 0x800) {
-            utf8 += (char)(0xC0 | (cp >> 6));
-            utf8 += (char)(0x80 | (cp & 0x3F));
-        } else if (cp < 0x10000) {
-            utf8 += (char)(0xE0 | (cp >> 12));
-            utf8 += (char)(0x80 | ((cp >> 6) & 0x3F));
-            utf8 += (char)(0x80 | (cp & 0x3F));
-        } else {
-            utf8 += (char)(0xF0 | (cp >> 18));
-            utf8 += (char)(0x80 | ((cp >> 12) & 0x3F));
-            utf8 += (char)(0x80 | ((cp >> 6) & 0x3F));
-            utf8 += (char)(0x80 | (cp & 0x3F));
-        }
-        pushUndo(true);    // 连续字符输入合并为一个撤销单元
-        insertAtCursor(utf8);
+        if (input_.maxLength > 0 && utf8CharCount(text()) >= static_cast<std::size_t>(input_.maxLength))
+            return true;
+        // 连续字符输入合并为一个撤销单元；核心按码点额度截断
+        std::string utf8 = codepointToUtf8(cp);
+        edit_.insertAtCursor(utf8, input_.maxLength, /*coalesceTyping*/ true);
         cursorVisible_ = true;
         lastBlinkTime_ =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -511,15 +460,13 @@ bool Input::onEvent(const DispatchEvent &event) {
         switch (vk) {
         case keyValue(Key::Backspace):    // VK_BACK
             if (!input_.readOnly) {
-                pushUndo();
-                deleteBeforeCursor();
+                edit_.deleteBeforeCursor();
                 fireChange();
             }
             break;
         case keyValue(Key::Delete):    // VK_DELETE
             if (!input_.readOnly) {
-                pushUndo();
-                deleteAfterCursor();
+                edit_.deleteAfterCursor();
                 fireChange();
             }
             break;
@@ -528,12 +475,11 @@ bool Input::onEvent(const DispatchEvent &event) {
         case keyValue(Key::Home): cursorToHome(shift); break;       // VK_HOME → 行首（Shift 扩展）
         case keyValue(Key::End): cursorToEnd(shift); break;        // VK_END → 行尾（Shift 扩展）
         case keyValue(Key::KeyA):    // 'A' — Ctrl 组合全选（密码模式无选区）
-            if (ctrl && !input_.isPassword && !text_.empty()) {
-                selectionStart_ = 0;
-                cursorPos_ = text_.size();
+            if (ctrl && !input_.isPassword && !text().empty()) {
+                edit_.core().selectAll();
                 if (auto *svc = selectionOf(*this)) {
                     svc->begin(this, 0);
-                    svc->extend(this, cursorPos_);
+                    svc->extend(this, cursorPos());
                     svc->end();
                 }
                 markDirty();
@@ -543,24 +489,20 @@ bool Input::onEvent(const DispatchEvent &event) {
             // 密码模式禁止复制（全选/剪切原本已禁；复制漏判会把明文写入系统剪贴板）
             if (ctrl && !input_.isPassword) {
                 if (auto *clip = clipOf(*this); clip) {
-                    if (selectionStart_ != cursorPos_) {
-                        std::size_t s = std::min(selectionStart_, cursorPos_);
-                        std::size_t e = std::max(selectionStart_, cursorPos_);
-                        clip->setText(text_.substr(s, e - s));
-                    } else if (!text_.empty()) {
-                        clip->setText(text_);
+                    if (edit_.core().hasSelection()) {
+                        auto [s, e] = edit_.core().selectionRange();
+                        clip->setText(text().substr(s, e - s));
+                    } else if (!text().empty()) {
+                        clip->setText(text());
                     }
                 }
             }
             break;
         case keyValue(Key::KeyX):    // 'X' — Ctrl 组合剪选区（严格语义：无选区/只读/密码不操作）
-            if (ctrl && !input_.readOnly && !input_.isPassword && selectionStart_ != cursorPos_) {
-                std::size_t s = std::min(selectionStart_, cursorPos_);
-                std::size_t e = std::max(selectionStart_, cursorPos_);
-                pushUndo();
-                if (auto *clip = clipOf(*this); clip) clip->setText(text_.substr(s, e - s));
-                text_.erase(s, e - s);
-                cursorPos_ = selectionStart_ = s;
+            if (ctrl && !input_.readOnly && !input_.isPassword && edit_.core().hasSelection()) {
+                auto [s, e] = edit_.core().selectionRange();
+                if (auto *clip = clipOf(*this); clip) clip->setText(text().substr(s, e - s));
+                edit_.eraseRange(s, e - s);
                 markDirty();
                 fireChange();
             }
@@ -600,8 +542,7 @@ bool Input::onEvent(const DispatchEvent &event) {
                             clean.append(clipText, i - len, len);
                         }
                         if (!clean.empty()) {
-                            pushUndo();
-                            if (insertAtCursor(clean)) fireChange();
+                            if (edit_.insertAtCursor(clean, input_.maxLength)) fireChange();
                         }
                     }
                 }
@@ -630,70 +571,8 @@ bool Input::onEvent(const DispatchEvent &event) {
 // ============================================================================
 // 私有方法
 // ============================================================================
-bool Input::insertAtCursor(const std::string &utf8) {
-    if (utf8.empty()) return false;
-    std::size_t bytes = utf8.size();
-    if (input_.maxLength > 0) {
-        // maxLength 按码点数：粘贴按剩余额度截断，且不拆 UTF-8 序列
-        const std::size_t used = utf8CharCount(text_);
-        const std::size_t limit = static_cast<std::size_t>(input_.maxLength);
-        const std::size_t remaining = used >= limit ? 0 : limit - used;
-        bytes = utf8PrefixBytes(utf8, remaining);
-    }
-    if (bytes == 0) return false;
-    cursorPos_ = std::min(cursorPos_, text_.size());
-    text_.insert(cursorPos_, utf8, 0, bytes);
-    cursorPos_ += bytes;
-    selectionStart_ = cursorPos_;    // 编辑即折叠选区
-    return true;
-}
-void Input::deleteBeforeCursor() {
-    cursorPos_ = std::min(cursorPos_, text_.size());    // 文本缩短/外部换值后防越界
-    if (cursorPos_ == 0) return;
-    std::size_t pos = cursorPos_ - 1;
-    while (pos > 0 && (text_[pos] & 0xC0) == 0x80) pos--;
-    text_.erase(pos, cursorPos_ - pos);
-    cursorPos_ = pos;
-    selectionStart_ = cursorPos_;
-}
-void Input::deleteAfterCursor() {
-    cursorPos_ = std::min(cursorPos_, text_.size());
-    if (cursorPos_ >= text_.size()) return;
-    std::size_t pos = cursorPos_ + 1;
-    while (pos < text_.size() && (text_[pos] & 0xC0) == 0x80) pos++;
-    text_.erase(cursorPos_, pos - cursorPos_);
-    selectionStart_ = cursorPos_;
-}
-
-// ── 编辑历史（Ctrl+Z/Y）──
-void Input::pushUndo(bool coalesceTyping) {
-    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                     std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (coalesceTyping && lastTypeMs_ != 0 && nowMs - lastTypeMs_ < 500 && !undoStack_.empty()) {
-        lastTypeMs_ = nowMs;
-        return;    // 并入上一个输入单元
-    }
-    undoStack_.push_back(text_);
-    undoCursor_.push_back(cursorPos_);
-    if (undoStack_.size() > kMaxUndoSteps_) {
-        undoStack_.erase(undoStack_.begin());
-        undoCursor_.erase(undoCursor_.begin());
-    }
-    redoStack_.clear();
-    redoCursor_.clear();
-    lastTypeMs_ = coalesceTyping ? nowMs : 0;
-}
-
 void Input::undo() {
-    if (undoStack_.empty()) return;
-    lastTypeMs_ = 0;
-    redoStack_.push_back(std::move(text_));
-    redoCursor_.push_back(cursorPos_);
-    text_ = std::move(undoStack_.back());
-    cursorPos_ = std::min(undoCursor_.back(), text_.size());
-    undoStack_.pop_back();
-    undoCursor_.pop_back();
-    selectionStart_ = cursorPos_;
+    if (!edit_.undo()) return;
     textResult_.reset();
     maskedResult_.reset();
     markDirty();
@@ -701,45 +580,18 @@ void Input::undo() {
 }
 
 void Input::redo() {
-    if (redoStack_.empty()) return;
-    lastTypeMs_ = 0;
-    undoStack_.push_back(std::move(text_));
-    undoCursor_.push_back(cursorPos_);
-    text_ = std::move(redoStack_.back());
-    cursorPos_ = std::min(redoCursor_.back(), text_.size());
-    redoStack_.pop_back();
-    redoCursor_.pop_back();
-    selectionStart_ = cursorPos_;
+    if (!edit_.redo()) return;
     textResult_.reset();
     maskedResult_.reset();
     markDirty();
     fireChange();
 }
-void Input::moveCursorLeft(bool extend) {
-    if (cursorPos_ == 0) {
-        if (!extend) selectionStart_ = 0;
-        return;
-    }
-    cursorPos_--;
-    while (cursorPos_ > 0 && (text_[cursorPos_] & 0xC0) == 0x80) cursorPos_--;
-    if (!extend) selectionStart_ = cursorPos_;    // 无 Shift 折叠；Shift 保留锚点
-}
-void Input::moveCursorRight(bool extend) {
-    if (cursorPos_ >= text_.size()) {
-        if (!extend) selectionStart_ = text_.size();
-        return;
-    }
-    cursorPos_++;
-    while (cursorPos_ < text_.size() && (text_[cursorPos_] & 0xC0) == 0x80) cursorPos_++;
-    if (!extend) selectionStart_ = cursorPos_;
-}
-void Input::cursorToHome(bool extend) {
-    cursorPos_ = 0;
-    if (!extend) selectionStart_ = cursorPos_;
-}
+void Input::moveCursorLeft(bool extend) { edit_.core().moveLeft(extend); }
+void Input::moveCursorRight(bool extend) { edit_.core().moveRight(extend); }
+void Input::cursorToHome(bool extend) { edit_.core().setSelection(extend ? selectionStart() : 0, 0); }
 void Input::cursorToEnd(bool extend) {
-    cursorPos_ = text_.size();
-    if (!extend) selectionStart_ = cursorPos_;
+    const std::size_t end = text().size();
+    edit_.core().setSelection(extend ? selectionStart() : end, end);
 }
 
 /** @brief 边界序（= 光标前码点数）按源文本码点序换算字节偏移；
@@ -769,21 +621,22 @@ std::size_t Input::tapCursorByte(const DispatchEvent &event) {
 
     std::shared_ptr<TextLayoutResult> res;
     if (input_.isPassword) {
-        res = pipe.layoutText(buildMaskedText(text_), fid, fs, cfg);
-    } else if (!text_.empty()) {
-        if (!textResult_ || !textResult_->matchesKey(text_, fid, fs, cfg)) {
-            textResult_ = pipe.layoutText(text_, fid, fs, cfg);
+        res = pipe.layoutText(buildMaskedText(text()), fid, fs, cfg);
+    } else if (!text().empty()) {
+        if (!textResult_ || !textResult_->matchesKey(text(), fid, fs, cfg)) {
+            textResult_ = pipe.layoutText(text(), fid, fs, cfg);
         }
         res = textResult_;
     }
-    if (!res || res->glyphs.empty()) return text_.empty() ? 0 : text_.size();    // 无字形：退回端点语义
-    return tapByteOffsetForX(res->glyphs, text_, gx - inner.x);
+    if (!res || res->glyphs.empty()) return text().empty() ? 0 : text().size();    // 无字形：退回端点语义
+    return tapByteOffsetForX(res->glyphs, text(), gx - inner.x);
 }
 
 std::size_t Input::byteOffsetToGlyphIndex(std::size_t byteOffset) const {
+    const std::string &t = text();
     std::size_t glyphIdx = 0;
-    for (std::size_t i = 0; i < byteOffset && i < text_.size();) {
-        unsigned char c = static_cast<unsigned char>(text_[i]);
+    for (std::size_t i = 0; i < byteOffset && i < t.size();) {
+        unsigned char c = static_cast<unsigned char>(t[i]);
         if ((c & 0xE0) == 0xC0)
             i += 2;
         else if ((c & 0xF0) == 0xE0)
@@ -812,7 +665,7 @@ void Input::fireChange() {
     textDirty_ = true;    // 编辑路径统一经此（插入/删除/剪/贴）——blur 回写的置位点
     requestLayout();      // 文本变更影响自动宽/高测量（border-box 自适应尺寸）
     // 引擎中立回调: JS 侧收到裸 string (契约由 bridge/event_adapter 保证)
-    if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{text_}}); }
+    if (handlers.onChange) { handlers.onChange(ChangeArgs{TypedProp{text()}}); }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -835,10 +688,12 @@ void Input::applyImeText(const std::string &text, std::size_t selectionStart, st
         clean = clean.substr(0, utf8PrefixBytes(clean, static_cast<std::size_t>(input_.maxLength)));
     }
 
-    if (textChanged) pushUndo(true);    // IME 组合更新合并为一个撤销单元
-    text_ = std::move(clean);
-    cursorPos_ = clampToUtf8Boundary(text_, std::min(selectionEnd, text_.size()));
-    selectionStart_ = clampToUtf8Boundary(text_, std::min(selectionStart, text_.size()));
+    if (textChanged) {
+        // IME 组合更新合并为一个撤销单元；选区偏移夹紧到码点边界
+        edit_.replaceAll(std::move(clean), selectionStart, selectionEnd, /*coalesceTyping*/ true, true);
+    } else {
+        edit_.core().replaceAll(std::move(clean), selectionStart, selectionEnd);
+    }
     cursorVisible_ = true;
     lastBlinkTime_ =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -854,16 +709,20 @@ void Input::applyImeText(const std::string &text, std::size_t selectionStart, st
 // 顺序注意: 对齐在前 clamp 在后——对齐可能把值再次推出边界
 // (min=0/max=10/step=7 时 10 对齐到 14), clamp 收尾保证落回 [min,max]
 void Input::commitNumber() {
-    if (text_.empty()) text_ = "0";
-    double v = std::strtod(text_.c_str(), nullptr);
+    std::string raw = edit_.text();
+    if (raw.empty()) raw = "0";
+    double v = std::strtod(raw.c_str(), nullptr);
     if (input_.step && *input_.step > 0) {                 // 对齐步进
         double base = input_.min ? *input_.min : 0.0;
         v = base + std::round((v - base) / *input_.step) * *input_.step;
     }
     if (input_.max && v > *input_.max) v = *input_.max;    // clamp 上限（对齐后收尾）
     if (input_.min && v < *input_.min) v = *input_.min;    // clamp 下限（对齐后收尾）
-    text_ = formatNumber(v);
-    if (binding_) binding_->setString(bindKey_, text_);    // 双向绑定回写
+    const std::size_t selAnchor = edit_.core().selectionStart();
+    const std::size_t selFocus = edit_.core().cursor();
+    edit_.core().setText(formatNumber(v));                 // 权威置值（不进撤销）
+    edit_.core().setSelection(selAnchor, selFocus);        // 选区保持（仅越界夹紧）
+    if (binding_) binding_->setString(bindKey_, edit_.text());    // 双向绑定回写
     textDirty_ = false;                                    // 已回写（blur 不再重复写）
     fireChange();                                          // onChange 通知 JS
 }
@@ -886,15 +745,14 @@ std::string Input::formatNumber(double v) {
 
 // ── focus() / focusWithCursor() ──
 void Input::focus() {
-    focusWithCursor(text_.size());    // 键盘/FocusGained 聚焦：光标置文本末尾
+    focusWithCursor(text().size());    // 键盘/FocusGained 聚焦：光标置文本末尾
 }
 
 // 聚焦并把光标定位到 pos（Tap 点击定位/PointerDown 落锚共用；focus() 的
 // 旧"置文末"语义保留给键盘链）
 void Input::focusWithCursor(std::size_t pos) {
     focused_ = true;
-    cursorPos_ = pos;
-    selectionStart_ = cursorPos_;    // 定位即折叠（拖选扩展走 PanMove 直写）
+    edit_.core().setCursor(pos);    // 定位即折叠（拖选扩展走 PanMove 直写）
     cursorVisible_ = true;
     lastBlinkTime_ =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -918,7 +776,7 @@ void Input::blur() {
         // ref 绑定的文本框失焦不回写 → 派生 UI（回显 Text 等）永不更新。
         // 仅在编辑过时写（textDirty_ 由 fireChange 置位、setValue 清零），
         // 未编辑失焦不触发无谓的整页重建。
-        binding_->setString(bindKey_, text_);
+        binding_->setString(bindKey_, text());
         textDirty_ = false;
     }
     markDirty();
@@ -941,7 +799,7 @@ void Input::scheduleBlinkTick() {
 // getProperty / setProperty — Input 属性覆写
 // ============================================================================
 std::string Input::getProperty(const char *name) const {
-    if (strcmp(name, "value") == 0) return text_;
+    if (strcmp(name, "value") == 0) return text();
     if (strcmp(name, "placeholder") == 0) return input_.placeholder;
     if (strcmp(name, "fontSize") == 0) return std::to_string(input_.fontSize);
     if (strcmp(name, "readOnly") == 0) return input_.readOnly ? "true" : "false";
@@ -1073,8 +931,8 @@ std::size_t Input::hitOffset(float globalX, float globalY) {
 
 std::vector<Rect> Input::selectionRects(std::size_t startOff, std::size_t endOff) {
     std::vector<Rect> out;
-    startOff = clampToUtf8Boundary(text_, startOff);
-    endOff = clampToUtf8Boundary(text_, endOff);
+    startOff = clampToUtf8Boundary(text(), startOff);
+    endOff = clampToUtf8Boundary(text(), endOff);
     if (startOff >= endOff || !textResult_ || textResult_->lines.empty()) return out;
     const auto &ln = textResult_->lines[0];
     float xs = Text::penOfBoundaryAt(textResult_->glyphs, ln, startOff);
@@ -1091,17 +949,17 @@ std::vector<Rect> Input::selectionRects(std::size_t startOff, std::size_t endOff
 }
 
 std::string Input::selectedBytes(std::size_t startOff, std::size_t endOff) {
-    startOff = clampToUtf8Boundary(text_, startOff);
-    endOff = clampToUtf8Boundary(text_, endOff);
+    startOff = clampToUtf8Boundary(text(), startOff);
+    endOff = clampToUtf8Boundary(text(), endOff);
     if (startOff >= endOff) return {};
-    return text_.substr(startOff, endOff - startOff);
+    return text().substr(startOff, endOff - startOff);
 }
 
 void Input::requestRedraw() { markDirty(); }
 
 void Input::onSelectionEvicted() {
     // 他处开新选区：折叠本组件选区（光标位置保留）
-    selectionStart_ = cursorPos_;
+    edit_.core().collapseSelection();
 }
 
 const void *Input::livenessKey() const {

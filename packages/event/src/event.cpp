@@ -1056,6 +1056,16 @@ void EventRouter::feedRawEvent(const RawEvent &raw) {
                     closeEvt.presetTarget = dismiss;
                     closeEvt.timestamp = ts;
                     dispatcher_.dispatch(rootTarget_, closeEvt);
+                } else if (EventTarget *focused = focusManager_.focused(); focused && focused->consumesTabKey()) {
+                    // 显式声明编辑态 Tab 消费的聚焦控件（CodeEditor/TextEditor）
+                    // 先拿 KeyAction(Tab)；未消费再走焦序循环
+                    DispatchEvent tabEvt = *it;
+                    tabEvt.presetTarget = focused;
+                    tabEvt.timestamp = ts;
+                    if (focused->onEvent(tabEvt)) {
+                        it = events.erase(it);
+                        continue;
+                    }
                 }
                 focusManager_.cycleFocus(rootTarget_, (it->modifiers & 0b10) != 0);    // bit1=Shift
                 it = events.erase(it);
