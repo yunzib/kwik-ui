@@ -221,6 +221,14 @@ private:
      */
     void setupModuleLoader();
     /**
+     * @brief 释放当前 JS 引擎资源（先清 rAF 队列/根引用，再 JS_FreeContext）
+     */
+    void releaseContext();
+    /**
+     * @brief 将 context 的 opaque/模块加载器/回调重新指向 this（移动后调用）
+     */
+    void adoptContext();
+    /**
      * @brief 从模块对象提取默认导出，保存为 rootView
      */
     bool extractDefaultExport(JSValue moduleObj);

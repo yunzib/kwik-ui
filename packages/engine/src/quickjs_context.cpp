@@ -180,21 +180,70 @@ QuickJSContext::QuickJSContext()
     // kwikuiModule_ = register_kwikui_module(context);
 }
 QuickJSContext::~QuickJSContext() {
-    if (context) {
-        // 先释放 expandedRoot（可能独立于 rootView）
-        if (JS_IsFunction(context, rootView) && !JS_IsUndefined(expandedRoot)) {
-            JS_FreeValue(context, expandedRoot);
-            expandedRoot = JS_NULL;
-        }
-        JS_FreeValue(context, rootView);
-        rootView = JS_NULL;
-        JS_FreeContext(context);
-        context = nullptr;
-    }
+    releaseContext();
 }
+
+// 释放当前引擎资源：rAF 队列（JSValueRef 持 ctx）与根视图引用必须在
+// JS_FreeContext 之前释放，否则析构期对已释放 context 调 JS_FreeValue（UAF）
+void QuickJSContext::releaseContext() {
+    if (!context) return;
+    rafQueue_.clear();
+    nextRafId_ = 1;
+
+    // kwikuiModule_ 由 QuickJS 内部管理，不持 JS 引用
+    kwikuiModule_ = nullptr;
+
+    // 静态对象导出时 expandedRoot 与 rootView 是同一引用（别名守卫），
+    // 仅函数式导出（调用后产生新对象）才分别持有
+    if (JS_IsFunction(context, rootView) && !JS_IsUndefined(expandedRoot) && !JS_IsNull(expandedRoot)) {
+        JS_FreeValue(context, expandedRoot);
+    }
+    expandedRoot = JS_NULL;
+    if (!JS_IsUndefined(rootView) && !JS_IsNull(rootView)) {
+        JS_FreeValue(context, rootView);
+    }
+    rootView = JS_NULL;
+
+    JS_FreeContext(context);
+    context = nullptr;
+}
+
+// 移动后把 context/runtime 上指向旧对象的回调重新指向本对象
+void QuickJSContext::adoptContext() {
+    if (!context) return;
+    JS_SetContextOpaque(context, this);
+    setupModuleLoader();
+    if (runtime && runtime->getPtr()) {
+        JS_SetHostPromiseRejectionTracker(runtime->getPtr(), &promise_rejection_cb, this);
+    }
+    set_render_callback([this]() { requestRender(); });
+}
+
 QuickJSContext::QuickJSContext(QuickJSContext &&other) noexcept :
-    runtime(std::move(other.runtime)), context(other.context), rootView(JS_NULL), expandedRoot(JS_NULL) {
+    runtime(std::move(other.runtime)),
+    context(other.context),
+    rootView(other.rootView),
+    needRender(other.needRender),
+    baseDir_(std::move(other.baseDir_)),
+    kwikuiModule_(other.kwikuiModule_),
+    userPtr_(other.userPtr_),
+    expandedRoot(other.expandedRoot),
+    nextRafId_(other.nextRafId_),
+    rafQueue_(std::move(other.rafQueue_)),
+    bytecodeMap_(std::move(other.bytecodeMap_)),
+    loadedModuleFiles_(std::move(other.loadedModuleFiles_)) {
     other.context = nullptr;
+    other.rootView = JS_NULL;
+    other.expandedRoot = JS_NULL;
+    other.needRender = false;
+    other.baseDir_.clear();
+    other.kwikuiModule_ = nullptr;
+    other.userPtr_ = nullptr;
+    other.nextRafId_ = 1;
+    other.rafQueue_.clear();
+    other.bytecodeMap_.clear();
+    other.loadedModuleFiles_.clear();
+    adoptContext();
 }
 
 // 以 undefined 为 this 调用 JS 函数（实现放实现单元避免导出接口暴露
@@ -204,10 +253,32 @@ JSValue QuickJSContext::callFunction(JSValue func) const {
 }
 QuickJSContext &QuickJSContext::operator=(QuickJSContext &&other) noexcept {
     if (this != &other) {
-        if (context) { JS_FreeContext(context); }
+        releaseContext();
         runtime = std::move(other.runtime);
         context = other.context;
+        rootView = other.rootView;
+        needRender = other.needRender;
+        baseDir_ = std::move(other.baseDir_);
+        kwikuiModule_ = other.kwikuiModule_;
+        userPtr_ = other.userPtr_;
+        expandedRoot = other.expandedRoot;
+        nextRafId_ = other.nextRafId_;
+        rafQueue_ = std::move(other.rafQueue_);
+        bytecodeMap_ = std::move(other.bytecodeMap_);
+        loadedModuleFiles_ = std::move(other.loadedModuleFiles_);
+
         other.context = nullptr;
+        other.rootView = JS_NULL;
+        other.expandedRoot = JS_NULL;
+        other.needRender = false;
+        other.baseDir_.clear();
+        other.kwikuiModule_ = nullptr;
+        other.userPtr_ = nullptr;
+        other.nextRafId_ = 1;
+        other.rafQueue_.clear();
+        other.bytecodeMap_.clear();
+        other.loadedModuleFiles_.clear();
+        adoptContext();
     }
     return *this;
 }
@@ -335,6 +406,11 @@ bool QuickJSContext::evalModule(const std::string &code, const std::string &name
     // Log::info("Module executed: {}", name);
     // 4. 从命名空间精确取 default 导出
     JSValue ns = JS_GetModuleNamespace(context, m);
+    if (JS_IsException(ns)) {
+        js_log_pending_exception(context, "ModuleNamespace");
+        JS_FreeValue(context, ns);
+        return false;
+    }
     // Log::info("Module namespace obtained: {}", name);
     bool ok = extractDefaultExport(ns);
     // Log::info("Default export extracted: {}", name);
@@ -453,6 +529,12 @@ bool QuickJSContext::evalBytecodeModule(const char *module_name) {
 
     // 提取 default export
     JSValue ns = JS_GetModuleNamespace(context, m);
+    if (JS_IsException(ns)) {
+        js_log_pending_exception(context, "Bytecode:namespace");
+        JS_FreeValue(context, ns);
+        JS_FreeValue(context, ret);
+        return false;
+    }
     bool ok = extractDefaultExport(ns);
     JS_FreeValue(context, ns);
     JS_FreeValue(context, ret);
@@ -485,6 +567,7 @@ JSModuleDef *QuickJSContext::moduleLoader(JSContext *ctx, const char *module_nam
             if (JS_IsException(obj)) return nullptr;
             JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(obj);
             js_module_set_import_meta(ctx, obj, true, true);
+            JS_FreeValue(ctx, obj);    // 模块已挂 ctx->loaded_modules，释放 JSValue 引用防泄漏
             return m;
         }
     }
@@ -584,49 +667,26 @@ bool QuickJSContext::runAnimationFrameCallbacks() {
 }
 
 void QuickJSContext::reload() {
-    if (context) {
-        // rAF 回调持旧 context 的 JSValue，必须在销毁旧 context 前释放
-        rafQueue_.clear();
-
-        // 先释放 kwikuiModule_ 引用（QuickJS 内部管理的 JSModuleDef*）
-        kwikuiModule_ = nullptr;
-
-        // 静态对象 default export：expandedRoot 与 rootView 是同一引用
-        // （结构体拷贝，见析构的别名守卫）——仅函数式导出（调用后产生新
-        // 对象）才各自持有，可分别 Free；别名情形只清指针，双 Free 会
-        // 引用计数下溢
-        if (JS_IsFunction(context, rootView) && !JS_IsUndefined(expandedRoot) && !JS_IsNull(expandedRoot)) {
-            JS_FreeValue(context, expandedRoot);
-        }
-        expandedRoot = JS_NULL;
-        if (!JS_IsUndefined(rootView) && !JS_IsNull(rootView)) {
-            JS_FreeValue(context, rootView);
-        }
-        rootView = JS_NULL;
-        JS_FreeContext(context);
-        context = nullptr;
-    }
+    releaseContext();
 
     runtime.reset();
 
     // ── 重新创建 ──
     runtime = QuickJSRuntime::getInstance();
     context = JS_NewContext(runtime->getPtr());
-    JS_SetContextOpaque(context, this);
-    setupModuleLoader();
     init_console(context);
-    // runtime 重建后补装 rejection 跟踪（与构造函数同款）
-    JS_SetHostPromiseRejectionTracker(runtime->getPtr(), &promise_rejection_cb, this);
-    set_render_callback([this]() { requestRender(); });
+    adoptContext();
 
     rootView = JS_NULL;
     expandedRoot = JS_NULL;
     needRender = false;
-    // kwikuiModule_ 已在上面置 null
+    kwikuiModule_ = nullptr;
     userPtr_ = nullptr;
     baseDir_.clear();
     bytecodeMap_.clear();
     loadedModuleFiles_.clear();
+    nextRafId_ = 1;
+    rafQueue_.clear();
 }
 
 // ══════════════════════════════════════════════════════════════

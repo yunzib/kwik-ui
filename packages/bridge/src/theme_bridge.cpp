@@ -167,24 +167,52 @@ ThemeData parseTheme(JSContext* ctx, JSValue val) {
 // finalizer 负责 delete 堆上 ThemeData，顺带修复旧实现 new 后无人释放的泄漏。
 static JSClassID g_themeDataClassId = 0;
 
-JSValue wrapThemeData(JSContext* ctx, const ThemeData& data) {
+static void themeDataFinalizer(JSRuntime *, JSValueConst val) {
+    delete static_cast<ThemeData*>(JS_GetOpaque(val, g_themeDataClassId));
+}
+
+// class_id 在进程内保持稳定（供无 ctx 的 unwrapThemeData 使用），但每个
+// JSRuntime 的 class 注册表独立：HMR reload 重建 runtime 后旧 id 未注册，
+// 直接 JS_NewObjectClass 会越界/原型失效，必须按 runtime 补注册。
+static JSClassID ensureThemeDataClass(JSContext* ctx) {
+    JSRuntime* rt = JS_GetRuntime(ctx);
+    // class_def 地址必须稳定（JS_NewClass 存储的是指针）
+    static JSClassDef def = {};
+    static bool defInit = false;
+    if (!defInit) {
+        def.class_name = "ThemeData";
+        def.finalizer = themeDataFinalizer;
+        defInit = true;
+    }
     if (!g_themeDataClassId) {
         // vendored quickjs：JS_NewClassID 需传 runtime（签名见 quickjs.h）
-        JS_NewClassID(JS_GetRuntime(ctx), &g_themeDataClassId);
-        static JSClassDef def = {};
-        def.class_name = "ThemeData";
-        def.finalizer = [](JSRuntime *, JSValueConst val) {
-            delete static_cast<ThemeData*>(JS_GetOpaque(val, g_themeDataClassId));
-        };
-        JS_NewClass(JS_GetRuntime(ctx), g_themeDataClassId, &def);
+        JS_NewClassID(rt, &g_themeDataClassId);
     }
-    JSValue obj = JS_NewObjectClass(ctx, g_themeDataClassId);
-    JS_SetOpaque(obj, new ThemeData(data));
+    if (!JS_IsRegisteredClass(rt, g_themeDataClassId)) {
+        if (JS_NewClass(rt, g_themeDataClassId, &def) != 0) return 0;
+    }
+    return g_themeDataClassId;
+}
+
+JSValue wrapThemeData(JSContext* ctx, const ThemeData& data) {
+    JSClassID classId = ensureThemeDataClass(ctx);
+    if (!classId) {
+        JS_ThrowInternalError(ctx, "ThemeData class registration failed");
+        return JS_EXCEPTION;
+    }
+    JSValue obj = JS_NewObjectClass(ctx, classId);
+    if (JS_IsException(obj)) return obj;
+    ThemeData* ptr = new ThemeData(data);
+    if (JS_SetOpaque(obj, ptr) < 0) {
+        delete ptr;
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
     return obj;
 }
 
 // ── 辅助: JS opaque 对象 → C++ ThemeData 指针 ──
 const ThemeData* unwrapThemeData(JSValue obj) {
-    if (!JS_IsObject(obj)) return nullptr;
+    if (!JS_IsObject(obj) || !g_themeDataClassId) return nullptr;
     return static_cast<const ThemeData*>(JS_GetOpaque(obj, g_themeDataClassId));
 }

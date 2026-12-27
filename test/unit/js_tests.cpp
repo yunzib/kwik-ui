@@ -7,6 +7,7 @@
 // 运行：ctest -R js_tests 或直接执行 kwik_js_tests
 // ============================================================================
 #include "quickjs.h"    // JSContext / JSValueConst（IncrementalCallback 签名）
+#include "kwik/bytecode_module.h"    // BytecodeModule（嵌入式字节码模块行为锁）
 
 import kwik.engine.context;        // QuickJSContext（默认构造，无需窗口）
 import kwik.engine.vm_callbacks;   // set_incremental_callback / set_render_callback
@@ -14,6 +15,7 @@ import kwik.engine.channel;        // Channel::send/flush/shutdown（E4 行为�
 import kwik.engine.js_value;       // JSValueRef
 import kwik.core.types;            // TypedProp
 import kwik.bridge.bindings;       // register_kwikui_module（KwikRuntime 平时替做）
+import kwik.bridge.theme_bridge;    // unwrapThemeData（HMR 后 theme opaque 校验）
 import kwik.bridge.binding_registry;
 import kwik.bridge.host_state;    // HostState（C++ 直写 JS State）
 import kwik.bridge.host_prop;     // HostProp（C++ setProp 逃生门）
@@ -2857,15 +2859,178 @@ static void test_microtask_budget() {
 // ── 行为锁: 静态 default export + 重建（双 Free 回归防线）──
 // 静态对象导出时 expandedRoot 与 rootView 是同一引用（结构体拷贝）——
 // reload 对两者各 Free 一次 = 引用计数下溢。别名守卫后重建即宿主存活、
-// 桥面可重新注册。
+// 桥面可重新注册；HMR 后新 runtime 须补注册 ThemeData class（theme() 可用）。
 static void test_reload_static_default_no_double_free() {
-    CHECK(eval_module("reload_static_fixture.mjs", "export default { name: 'static-root' };\n"));
+    CHECK(eval_module("reload_static_fixture.mjs",
+                      "import { theme, requestAnimationFrame } from 'kwikui';\n"
+                      "globalThis.__themePre = theme({ colors: { primary: '#112233' } });\n"
+                      "requestAnimationFrame(() => {});\n"
+                      "export default { name: 'static-root' };\n"));
+    CHECK(g_ctx->hasPendingAnimationFrame());
     g_ctx->expandRootView();    // 静态对象直接取用（别名在此产生）
     g_ctx->reload();            // 双 Free 点（修复前引用计数下溢）
+    CHECK(!g_ctx->hasPendingAnimationFrame());
 
     // 重建后桥面恢复：模块重注册 + 脚本可执行
     CHECK(register_kwikui_module(*g_ctx));
-    CHECK(eval_module("reload_after.mjs", "globalThis.__alive = 1;\nexport default null;\n"));
+    CHECK(eval_module("reload_after.mjs",
+                      "import { theme } from 'kwikui';\n"
+                      "globalThis.__themePost = theme({ colors: { primary: '#FF2222' } });\n"
+                      "globalThis.__alive = 1;\n"
+                      "export default null;\n"));
+    JSContext *c = g_ctx->getPtr();
+    CHECK(globalInt(c, "__alive") == 1);
+    JSValue g = JS_GetGlobalObject(c);
+    JSValue th = JS_GetPropertyStr(c, g, "__themePost");
+    JS_FreeValue(c, g);
+    CHECK(!JS_IsException(th) && !JS_IsUndefined(th));
+    const ThemeData *td = unwrapThemeData(th);
+    CHECK(td != nullptr);
+    if (td) {
+        CHECK(td->colors.primary.r == 0xFF);
+        CHECK(td->colors.primary.g == 0x22);
+        CHECK(td->colors.primary.b == 0x22);
+    }
+    JS_FreeValue(c, th);
+}
+
+// ── 行为锁: 150 引擎生命周期（移动语义 / 析构顺序 / rAF 队列）──
+// ① 移动构造/赋值须完整转移 rootView/expandedRoot/rAF 队列与加载状态，并把
+//    context opaque/回调重新指向新对象；② 析构先清 rAF 队列再 FreeContext
+//    （JSValueRef 析构对已释放 ctx 调 JS_FreeValue 的 UAF 回归防线）。
+static void test_engine_lifecycle_move_and_dtor() {
+    teardown_callbacks();
+    {
+        QuickJSContext q;
+        CHECK(register_kwikui_module(q));
+        const char *moveFixture = "lifecycle_move_fixture.mjs";
+        {
+            std::ofstream f(moveFixture);
+            f << "import { requestAnimationFrame, theme } from 'kwikui';\n"
+                 "globalThis.__rafHits = 0;\n"
+                 "globalThis.__theme = theme({ colors: { primary: '#112233' } });\n"
+                 "globalThis.__scheduleRaf = () => requestAnimationFrame(() => { globalThis.__rafHits = 2; });\n"
+                 "requestAnimationFrame(() => { globalThis.__rafHits = 1; });\n"
+                 "export default { name: 'move-root', value: 7 };\n";
+        }
+        CHECK(q.evalFile(moveFixture));
+        {
+            std::error_code ec;
+            std::filesystem::remove(moveFixture, ec);
+        }
+        CHECK(q.hasPendingAnimationFrame());
+        CHECK(JS_IsObject(q.getRootView()));
+        CHECK(!q.loadedModuleFiles().empty());
+
+        // 移动构造：状态整体迁移，原对象不再拥有 context
+        QuickJSContext moved(std::move(q));
+        CHECK(moved.getPtr() != nullptr);
+        CHECK(q.getPtr() == nullptr);
+        CHECK(JS_IsObject(moved.getRootView()));
+        CHECK(moved.hasPendingAnimationFrame());
+        CHECK(!moved.loadedModuleFiles().empty());
+        CHECK(moved.runAnimationFrameCallbacks());
+        CHECK(globalInt(moved.getPtr(), "__rafHits") == 1);
+
+        // 移动后 opaque ThemeData 仍可解析
+        JSContext *mc = moved.getPtr();
+        JSValue g = JS_GetGlobalObject(mc);
+        JSValue th = JS_GetPropertyStr(mc, g, "__theme");
+        JS_FreeValue(mc, g);
+        const ThemeData *td = unwrapThemeData(th);
+        CHECK(td != nullptr);
+        if (td) {
+            CHECK(td->colors.primary.r == 0x11);
+            CHECK(td->colors.primary.g == 0x22);
+            CHECK(td->colors.primary.b == 0x33);
+        }
+        JS_FreeValue(mc, th);
+
+        {
+            // 目标已有自己的 context + 未消费 rAF；移动赋值先安全释放旧引擎再接管
+            QuickJSContext target;
+            CHECK(register_kwikui_module(target));
+            CHECK(target.evalModule(
+                "import { requestAnimationFrame } from 'kwikui';\n"
+                "requestAnimationFrame(() => {});\n"
+                "export default {};\n",
+                "lifecycle_target_fixture.mjs"));
+            CHECK(target.hasPendingAnimationFrame());
+
+            target = std::move(moved);
+            CHECK(target.getPtr() != nullptr);
+            CHECK(moved.getPtr() == nullptr);
+            CHECK(JS_IsObject(target.getRootView()));
+            CHECK(!target.hasPendingAnimationFrame());
+
+            // context opaque 已重新指向 target：JS 再调度 rAF 落在 target 队列
+            callGlobalVoid(target.getPtr(), "__scheduleRaf");
+            CHECK(target.hasPendingAnimationFrame());
+            CHECK(target.runAnimationFrameCallbacks());
+            CHECK(globalInt(target.getPtr(), "__rafHits") == 2);
+
+            // 留一个未消费 rAF 到析构：验证析构先清队列再 FreeContext
+            callGlobalVoid(target.getPtr(), "__scheduleRaf");
+            CHECK(target.hasPendingAnimationFrame());
+        }
+
+        // 独立 context 带未消费 rAF 直接析构（旧实现 UAF 回归点）
+        {
+            QuickJSContext d;
+            CHECK(register_kwikui_module(d));
+            CHECK(d.evalModule(
+                "import { requestAnimationFrame } from 'kwikui';\n"
+                "requestAnimationFrame(() => {});\n"
+                "export default { name: 'raf-dtor' };\n",
+                "lifecycle_raf_dtor.mjs"));
+            CHECK(d.hasPendingAnimationFrame());
+        }
+    }
+    teardown_callbacks();
+}
+
+// ── 行为锁: 150 嵌入式字节码子模块（moduleLoader 字节码分支释放 JSValue）──
+// 入口模块 import 子模块：moduleLoader 从 bytecodeMap_ 反序列化子模块后
+// 必须释放临时 JSValue（未释放会泄漏 module 引用）；模块链须能正常执行。
+static void test_bytecode_module_loader_150() {
+    teardown_callbacks();
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *c = JS_NewContext(rt);
+    auto compileModule = [&](const char *name, const char *src,
+                             std::vector<std::uint8_t> &out) -> bool {
+        JSValue mod = JS_Eval(c, src, std::string_view(src).size(), name,
+                              JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(mod)) {
+            JS_FreeValue(c, mod);
+            return false;
+        }
+        std::size_t size = 0;
+        std::uint8_t *buf = JS_WriteObject(c, &size, mod, JS_WRITE_OBJ_BYTECODE);
+        JS_FreeValue(c, mod);
+        if (!buf || size == 0) return false;
+        out.assign(buf, buf + size);
+        js_free(c, buf);
+        return true;
+    };
+    std::vector<std::uint8_t> subBc, entryBc;
+    CHECK(compileModule("sub.mjs", "export const value = 41;\n", subBc));
+    CHECK(compileModule("entry.mjs",
+                        "import { value } from './sub.mjs';\n"
+                        "globalThis.__bcValue = value + 1;\n"
+                        "export default null;\n",
+                        entryBc));
+    JS_FreeContext(c);
+    JS_FreeRuntime(rt);
+
+    BytecodeModule modules[] = {
+        {"entry.mjs", entryBc.data(), static_cast<int>(entryBc.size())},
+        {"sub.mjs", subBc.data(), static_cast<int>(subBc.size())},
+    };
+    QuickJSContext bc;
+    bc.registerBytecodeModules(modules, 2);
+    CHECK(bc.evalBytecodeModule("entry.mjs"));
+    CHECK(globalInt(bc.getPtr(), "__bcValue") == 42);
+    teardown_callbacks();
 }
 
 // ── 行为锁: Channel 卫生（flush 快照迭代 / on 去重 + off / JS handle 消费）──
@@ -7241,7 +7406,9 @@ int main() {
     test_button_runtime_setprop_strings(); // Button 运行期 setProp 字符串路径（底色/hover/文字色）
     test_reload_static_default_no_double_free();    // 置末：reload 销毁共享 ctx
 
-    kwik::println("[js_tests] total={} failed={}", g_total, g_failed);
     g_ctx.reset();
+    test_engine_lifecycle_move_and_dtor();    // 独立 context：移动语义/析构顺序（在共享 ctx 释放后）
+    test_bytecode_module_loader_150();        // 独立 context：嵌入式字节码子模块加载
+    kwik::println("[js_tests] total={} failed={}", g_total, g_failed);
     return g_failed > 0 ? 1 : 0;
 }
