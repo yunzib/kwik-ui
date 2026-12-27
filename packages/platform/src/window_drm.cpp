@@ -95,6 +95,11 @@ struct PlatformWindowDRM::Impl {
     // PresentDmabuf 的延迟回收：新帧翻页完成后才释放上一帧的 FB/GEM 句柄
     std::uint32_t pendingFb = 0;
     std::uint32_t pendingHandle = 0;
+    // 已提交 pageFlip 但 WaitFlip 超时/出错、尚未确认完成的帧：内核可能稍后
+    // 仍将它翻到扫描输出，不能立即 RmFB/关 GEM handle；确认完成（晋升为
+    // pending）或 Reset 解除 CRTC 引用后才释放。
+    std::uint32_t uncertainFb = 0;
+    std::uint32_t uncertainHandle = 0;
 
     int width = 0;
     int height = 0;
@@ -138,7 +143,7 @@ struct PlatformWindowDRM::Impl {
     bool SetupDumb();
     void FindDpms();
     bool SetDpms(std::uint32_t value);
-    bool PresentFb(std::uint32_t fb);
+    bool PresentFb(std::uint32_t fb, bool *submitted = nullptr);
     bool WaitFlip();
     bool ImportAndPresent(int dmabufFd, std::uint32_t stride, std::uint32_t offset,
                           std::uint64_t modifier);
@@ -580,8 +585,9 @@ bool PlatformWindowDRM::Impl::WaitFlip() {
     while (flipPending) {
         const std::uint64_t now = NowMs();
         if (now >= deadline) {
-            Log::warn("PlatformWindowDRM: 页翻转超时（{}ms），丢弃等待", kFlipTimeoutMs);
-            flipPending = false;
+            // 超时不清 flipPending：事件可能稍后才到，调用方须保留对应 FB，
+            // 等待下次确认或 Reset 解除 CRTC 引用后再释放。
+            Log::warn("PlatformWindowDRM: 页翻转超时（{}ms），保留挂起状态待确认", kFlipTimeoutMs);
             return false;
         }
         pollfd pfd{fd, POLLIN, 0};
@@ -589,31 +595,43 @@ bool PlatformWindowDRM::Impl::WaitFlip() {
         if (r < 0) {
             if (errno == EINTR) continue;
             Log::warn("PlatformWindowDRM: poll(drm) 失败: {}", std::strerror(errno));
-            flipPending = false;
             return false;
         }
         if (r == 0) {
-            Log::warn("PlatformWindowDRM: 页翻转超时（{}ms），丢弃等待", kFlipTimeoutMs);
-            flipPending = false;
+            Log::warn("PlatformWindowDRM: 页翻转超时（{}ms），保留挂起状态待确认", kFlipTimeoutMs);
             return false;
         }
         if (drmHandleEvent(fd, &evctx) != 0) {
             Log::warn("PlatformWindowDRM: drmHandleEvent 失败: {}", std::strerror(errno));
-            flipPending = false;
             return false;
         }
     }
     return true;
 }
 
-bool PlatformWindowDRM::Impl::PresentFb(std::uint32_t fb) {
-    if (flipPending) WaitFlip();    // 上一帧仍在飞：先收掉，避免 EBUSY
+bool PlatformWindowDRM::Impl::PresentFb(std::uint32_t fb, bool *submitted) {
+    if (submitted) *submitted = false;
+    if (flipPending) {
+        // 上一帧仍在飞：先收掉；仍超时/失败则不提交新 flip（避免 EBUSY 与
+        // 覆盖待确认的帧），由调用方保留资源稍后重试。
+        if (!WaitFlip()) return false;
+        // 上一次超时的 flip 现已确认完成：它成为当前扫描输出，旧 pending 可释放
+        if (uncertainFb != 0) {
+            if (pendingFb != 0) drmModeRmFB(fd, pendingFb);
+            if (pendingHandle != 0) drmCloseBufferHandle(fd, pendingHandle);
+            pendingFb = uncertainFb;
+            pendingHandle = uncertainHandle;
+            uncertainFb = 0;
+            uncertainHandle = 0;
+        }
+    }
     flipPending = true;
     if (drmModePageFlip(fd, crtcId, fb, DRM_MODE_PAGE_FLIP_EVENT, this) != 0) {
         flipPending = false;
         Log::warn("PlatformWindowDRM: pageFlip 失败: {}", std::strerror(errno));
         return false;
     }
+    if (submitted) *submitted = true;
     return WaitFlip();
 }
 
@@ -650,16 +668,28 @@ bool PlatformWindowDRM::Impl::ImportAndPresent(int dmabufFd, std::uint32_t strid
         drmCloseBufferHandle(fd, handle);
         return false;
     }
-    if (!PresentFb(fb)) {
-        drmModeRmFB(fd, fb);
-        drmCloseBufferHandle(fd, handle);
+    bool submitted = false;
+    if (!PresentFb(fb, &submitted)) {
+        if (submitted) {
+            // pageFlip 已入队但 WaitFlip 超时/出错：不能立即 RmFB/关 handle，
+            // 内核可能稍后仍翻到该 FB；记入待确认槽，确认或 Reset 时再释放。
+            if (uncertainFb != 0) {
+                // 理论上 PresentFb 在旧 flip 未确认前不会再提交新 flip；防御性清理
+                drmModeRmFB(fd, uncertainFb);
+                if (uncertainHandle != 0) drmCloseBufferHandle(fd, uncertainHandle);
+            }
+            uncertainFb = fb;
+            uncertainHandle = handle;
+        } else {
+            // 未提交成功（pageFlip 失败或上一 flip 仍挂起）：安全立即释放
+            drmModeRmFB(fd, fb);
+            drmCloseBufferHandle(fd, handle);
+        }
         return false;
     }
     // 新帧已完成翻转：上一帧的 FB 不再被扫描，可以安全释放
-    if (pendingFb != 0) {
-        drmModeRmFB(fd, pendingFb);
-        if (pendingHandle != 0) drmCloseBufferHandle(fd, pendingHandle);
-    }
+    if (pendingFb != 0) drmModeRmFB(fd, pendingFb);
+    if (pendingHandle != 0) drmCloseBufferHandle(fd, pendingHandle);
     pendingFb = fb;
     pendingHandle = handle;
     return true;
@@ -674,35 +704,68 @@ void PlatformWindowDRM::Impl::ReleasePending() {
         drmCloseBufferHandle(fd, pendingHandle);
         pendingHandle = 0;
     }
+    if (uncertainFb != 0) {
+        drmModeRmFB(fd, uncertainFb);
+        uncertainFb = 0;
+    }
+    if (uncertainHandle != 0) {
+        drmCloseBufferHandle(fd, uncertainHandle);
+        uncertainHandle = 0;
+    }
 }
 
 void PlatformWindowDRM::Impl::Reset() {
     CloseInput();
-    ReleasePending();
+    if (fd >= 0 && flipPending) {
+        // 尽量先收割未完成页翻转事件，避免随后解除 CRTC / 释放 FB 时内核仍引用
+        WaitFlip();
+    }
+    // 先恢复接管前的 CRTC（或关闭本窗口接管的 CRTC）解除扫描输出引用，
+    // 再释放 pending/uncertain/dumb FB 与 GEM handle——顺序反了会 RmFB
+    // 仍在扫描的帧缓冲。
+    bool detached = !haveFrame;
+    if (fd >= 0 && crtcId != 0 && haveFrame) {
+        bool restored = false;
+        if (savedCrtc && savedCrtc->buffer_id != 0 && savedCrtc->mode.clock != 0) {
+            if (drmModeSetCrtc(fd, savedCrtc->crtc_id, savedCrtc->buffer_id, savedCrtc->x,
+                               savedCrtc->y, &connectorId, 1, &savedCrtc->mode) == 0) {
+                restored = true;
+            } else {
+                Log::warn("PlatformWindowDRM: 恢复原 CRTC 失败: {}", std::strerror(errno));
+            }
+        }
+        if (!restored) {
+            // 原 CRTC 本就无 buffer/mode（关闭态）或恢复失败：显式关闭本窗口
+            // 接管的 CRTC，不能跳过，否则下面 RmFB 会释放仍在扫描的 FB。
+            if (drmModeSetCrtc(fd, crtcId, 0, 0, 0, nullptr, 0, nullptr) == 0) {
+                restored = true;
+            } else {
+                Log::warn("PlatformWindowDRM: 关闭接管 CRTC 失败: {}", std::strerror(errno));
+            }
+        }
+        detached = restored;
+    }
+    if (savedCrtc) {
+        drmModeFreeCrtc(savedCrtc);
+        savedCrtc = nullptr;
+    }
+    if (fd >= 0 && !detached) {
+        Log::warn("PlatformWindowDRM: CRTC 未成功解除引用，继续收尾释放（可能产生 EBUSY 告警）");
+    }
+    if (fd >= 0) ReleasePending();
     for (Dumb &d : dumb) {
         if (d.map) {
             ::munmap(d.map, d.size);
             d.map = nullptr;
         }
         if (d.fb != 0) {
-            drmModeRmFB(fd, d.fb);
+            if (fd >= 0) drmModeRmFB(fd, d.fb);
             d.fb = 0;
         }
         if (d.handle != 0) {
-            drmModeDestroyDumbBuffer(fd, d.handle);
+            if (fd >= 0) drmModeDestroyDumbBuffer(fd, d.handle);
             d.handle = 0;
         }
-    }
-    if (savedCrtc) {
-        // 恢复原 CRTC（Weston/控制台若已停止则 buffer_id/mode 可能为空，跳过）
-        if (savedCrtc->buffer_id != 0 && savedCrtc->mode.clock != 0) {
-            if (drmModeSetCrtc(fd, savedCrtc->crtc_id, savedCrtc->buffer_id, savedCrtc->x,
-                               savedCrtc->y, &connectorId, 1, &savedCrtc->mode) != 0) {
-                Log::warn("PlatformWindowDRM: 恢复原 CRTC 失败: {}", std::strerror(errno));
-            }
-        }
-        drmModeFreeCrtc(savedCrtc);
-        savedCrtc = nullptr;
     }
     if (fd >= 0) {
         drmDropMaster(fd);

@@ -26,10 +26,15 @@ import std;
 // ── glue C 回调 ↔ 窗口实例互认 ──
 // 生命周期/输入回调按 android_app::userData 路由（每次 Activity 新建
 // glue 实例；进程复用/多实例时不串窗）。g_androidWindow 只服务 Java
-// IME 静态 native（Java 回调不带 glue 上下文）。g_liveWindow 用于
+// IME 静态 native（Java 回调不带 glue 上下文；指针读写与回调派发由
+// g_androidWindowMutex 保护）。g_liveWindow 用于
 // Activity 重建时的新旧实例交接：新实例请求旧实例退出并等待其析构，
 // 保证两套运行时（渲染线程/QuickJS/Vulkan）不同时存活。
 static PlatformWindowAndroid *g_androidWindow = nullptr;
+// 保护 g_androidWindow 指针生命周期与 Java/IME JNI 回调派发：JNI 线程在锁内
+// 取窗口并完成入队；框架线程构造/attach/析构也在锁内发布/清空指针，避免
+// 回调读到已 delete 的窗口。
+static std::mutex g_androidWindowMutex;
 static std::mutex g_windowLifecycleMutex;
 static std::condition_variable g_windowLifecycleCv;
 static PlatformWindowAndroid *g_liveWindow = nullptr;
@@ -133,6 +138,7 @@ std::size_t utf16ToUtf8Offset(const std::u16string &text, std::size_t u16Offset)
 
 // ── JNI native 方法（Java UI 线程；只做转换/入队）──
 void JNICALL jniImeText(JNIEnv *env, jclass, jstring text, jint start, jint end, jboolean changed) {
+    std::lock_guard<std::mutex> lock(g_androidWindowMutex);
     auto *window = g_androidWindow;
     if (!window || !text) return;
     const jchar *chars = env->GetStringChars(text, nullptr);
@@ -147,18 +153,22 @@ void JNICALL jniImeText(JNIEnv *env, jclass, jstring text, jint start, jint end,
 }
 
 void JNICALL jniInsets(JNIEnv *, jclass, jfloat top, jfloat right, jfloat bottom, jfloat left, jfloat keyboard) {
+    std::lock_guard<std::mutex> lock(g_androidWindowMutex);
     if (g_androidWindow) g_androidWindow->onInsetsFromJava(top, right, bottom, left, keyboard);
 }
 
 void JNICALL jniEnter(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> lock(g_androidWindowMutex);
     if (g_androidWindow) g_androidWindow->onImeActionFromJava();
 }
 
 void JNICALL jniVisibility(JNIEnv *, jclass, jboolean visible) {
+    std::lock_guard<std::mutex> lock(g_androidWindowMutex);
     if (g_androidWindow) g_androidWindow->onImeVisibilityFromJava(visible == JNI_TRUE);
 }
 
 void JNICALL jniBack(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> lock(g_androidWindowMutex);
     if (g_androidWindow) g_androidWindow->onBackFromJava();
 }
 
@@ -460,6 +470,12 @@ public:
         if (env_->ExceptionCheck()) env_->ExceptionClear();
     }
 
+    /** @brief 框架线程停机：先隐藏再由框架线程释放 JNI 全局引用/detach */
+    void shutdown() {
+        hide();
+        detach();
+    }
+
     /** 键盘可见性变化（UI 线程回调）：非 app 主动收起 → 记为用户/系统收起 */
     void onImeHidden() {
         if (hideRequested_.exchange(false, std::memory_order_acq_rel)) return;
@@ -522,7 +538,7 @@ static void android_cmd_handler(android_app *app, std::int32_t cmd) {
         w->onNativeWindowReady(app->window);    // surface 就绪
         break;
     case APP_CMD_TERM_WINDOW:
-        w->onNativeWindowTerm();                // surface 失效 → WindowClose
+        w->onNativeWindowTerm();                // surface 失效 → WindowSurfaceLost（运行时保活）
         break;
     case APP_CMD_GAINED_FOCUS:
         w->onFocus(true);
@@ -566,11 +582,18 @@ PlatformWindowAndroid::PlatformWindowAndroid() {
         }
         g_liveWindow = this;
     }
-    g_androidWindow = this;
+    {
+        std::lock_guard<std::mutex> lock(g_androidWindowMutex);
+        g_androidWindow = this;
+    }
 }
 
 PlatformWindowAndroid::~PlatformWindowAndroid() {
-    if (g_androidWindow == this) g_androidWindow = nullptr;
+    {
+        // 与 JNI 回调互斥：等在途回调退出并摘除入口，之后才允许销毁 IME/成员
+        std::lock_guard<std::mutex> lock(g_androidWindowMutex);
+        if (g_androidWindow == this) g_androidWindow = nullptr;
+    }
     Destroy();
     // 析构末尾放行等待中的新实例（成员析构在其后，等待方只等标志位）
     {
@@ -586,7 +609,10 @@ void PlatformWindowAndroid::attach(void *app) {
     a->userData = this;    // glue 回调路由（不依赖进程级单例）
     a->onAppCmd = android_cmd_handler;
     a->onInputEvent = android_input_handler;
-    g_androidWindow = this;    // JNI IME 回调入口
+    {
+        std::lock_guard<std::mutex> lock(g_androidWindowMutex);
+        g_androidWindow = this;    // JNI IME 回调入口
+    }
     // surface natives 主注册在 JNI_OnLoad；这里按 Activity 实际类兜底一次
     registerSurfaceNativesForActivity(a->activity);
 }
@@ -617,11 +643,12 @@ void PlatformWindowAndroid::Destroy() {
         g_surfaceQueue.clear();
     }
     for (auto *window : pending) ANativeWindow_release(window);
-    if (ime_) {
-        static_cast<AndroidIme *>(ime_)->hide();
-        delete static_cast<AndroidIme *>(ime_);
-        ime_ = nullptr;
+    std::shared_ptr<void> ime;
+    {
+        std::lock_guard<std::mutex> lock(imeMutex_);
+        ime = std::move(ime_);
     }
+    if (ime) static_cast<AndroidIme *>(ime.get())->shutdown();
     ready_ = false;
 }
 
@@ -659,7 +686,10 @@ void PlatformWindowAndroid::onImeActionFromJava() { imeActionPending_.store(true
 void PlatformWindowAndroid::onImeVisibilityFromJava(bool visible) {
     imeVisible_.store(visible, std::memory_order_release);
     // 收起不是 app 主动发起的 → 记为用户/系统收起（返回手势收键盘后不再拉回）
-    if (!visible && ime_) static_cast<AndroidIme *>(ime_)->onImeHidden();
+    // 用 shared_ptr 副本跨过框架线程可能并发执行的 Destroy/ime_ 析构。
+    if (!visible) {
+        if (auto ime = getIme()) static_cast<AndroidIme *>(ime.get())->onImeHidden();
+    }
 }
 
 void PlatformWindowAndroid::onBackFromJava() { backPending_.store(true, std::memory_order_release); }
@@ -717,13 +747,24 @@ void PlatformWindowAndroid::deliverInsets() {
     if (callback) callback(in);
 }
 
+std::shared_ptr<void> PlatformWindowAndroid::ensureIme() {
+    std::lock_guard<std::mutex> lock(imeMutex_);
+    if (!ime_) ime_ = std::make_shared<AndroidIme>(this);
+    return ime_;
+}
+
+std::shared_ptr<void> PlatformWindowAndroid::getIme() {
+    std::lock_guard<std::mutex> lock(imeMutex_);
+    return ime_;
+}
+
 bool PlatformWindowAndroid::ShowKeyboard(const TextInputTraits &traits) {
-    if (!ime_) ime_ = new AndroidIme(this);
-    return static_cast<AndroidIme *>(ime_)->show(traits);
+    auto ime = ensureIme();
+    return static_cast<AndroidIme *>(ime.get())->show(traits);
 }
 
 void PlatformWindowAndroid::HideKeyboard() {
-    if (ime_) static_cast<AndroidIme *>(ime_)->hide();
+    if (auto ime = getIme()) static_cast<AndroidIme *>(ime.get())->hide();
     imeVisible_.store(false, std::memory_order_release);
 }
 
@@ -792,8 +833,10 @@ void PlatformWindowAndroid::applySurface(void *window, bool javaOwned) {
     Log::info("[android] surface 就绪 {}x{} density={:.0f}", width_, height_, density_);
     // IME 桥提前加载：安装 Java insets 监听（安全区首帧前可用）；无 Java
     // helper 的应用 fail-soft（仅系统 IME 不可用，布局/渲染不受影响）
-    if (!ime_) ime_ = new AndroidIme(this);
-    static_cast<AndroidIme *>(ime_)->ensure();
+    {
+        auto ime = ensureIme();
+        static_cast<AndroidIme *>(ime.get())->ensure();
+    }
     if (rawCallback_) {
         RawEvent ev;
         ev.device = RawEvent::Device::Window;
@@ -981,10 +1024,12 @@ void PlatformWindowAndroid::CloseWindow() {
     // 图标时直接反向成开场，不会走成“关掉再重开”。Activity 只 stop 不
     // 销毁：surface 销毁 → SurfaceLost 挂起；再次点图标热恢复（新 surface
     // 重建）。真正退出由系统销毁 Activity。
-    if (!ime_) ime_ = new AndroidIme(this);
-    if (static_cast<AndroidIme *>(ime_)->moveToBack()) {
-        Log::info("[android] CloseWindow → 任务级回退（后台保活）");
-        return;
+    {
+        auto ime = ensureIme();
+        if (static_cast<AndroidIme *>(ime.get())->moveToBack()) {
+            Log::info("[android] CloseWindow → 任务级回退（后台保活）");
+            return;
+        }
     }
     // Java 桥未打包：退化到 finish（Activity 销毁 → 进程退出）
     auto *a = static_cast<android_app *>(app_);

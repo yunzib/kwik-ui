@@ -193,7 +193,10 @@ InputMethod_EnterKeyType mapEnterKey(const TextInputTraits &t) {
 }
 
 class HarmonyIme;
+// 保护全局 IME 入口与 IMEKit 回调生命周期：IME 线程回调在锁内访问实例；
+// 框架线程析构也先在同一锁内摘除 g_ime（等待在途回调完成）再 detach。
 HarmonyIme *g_ime = nullptr;
+std::mutex g_imeMutex;
 
 /**
  * @brief 鸿蒙系统输入法桥（IMEKit TextEditorProxy）
@@ -205,9 +208,16 @@ HarmonyIme *g_ime = nullptr;
  */
 class HarmonyIme {
 public:
-    HarmonyIme() { g_ime = this; }
+    HarmonyIme() {
+        std::lock_guard<std::mutex> lk(g_imeMutex);
+        g_ime = this;
+    }
     ~HarmonyIme() {
-        if (g_ime == this) g_ime = nullptr;
+        {
+            // 等 IME 线程在途回调退出后摘除入口，后续回调见 null 直接返回
+            std::lock_guard<std::mutex> lk(g_imeMutex);
+            if (g_ime == this) g_ime = nullptr;
+        }
         detach();
     }
 
@@ -413,15 +423,18 @@ private:
     }
 
     // ── IMEKit 回调（IME 线程；只更新本地状态 + 排队）──
+    // 每个入口先锁 g_imeMutex：析构在锁内摘除 g_ime，保证回调期间对象存活。
     static void onGetTextConfig(InputMethod_TextEditorProxy *, InputMethod_TextConfig *config) {
-        if (!g_ime || !config) return;
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime || !config) return;
         TextInputTraits t;
         int s16 = 0, e16 = 0;
         {
-            std::lock_guard<std::mutex> lk(g_ime->m_);
-            t = g_ime->traits_;
-            s16 = static_cast<int>(utf8ToUtf16Offset(g_ime->text_, g_ime->selStart_));
-            e16 = static_cast<int>(utf8ToUtf16Offset(g_ime->text_, g_ime->selEnd_));
+            std::lock_guard<std::mutex> lk(ime->m_);
+            t = ime->traits_;
+            s16 = static_cast<int>(utf8ToUtf16Offset(ime->text_, ime->selStart_));
+            e16 = static_cast<int>(utf8ToUtf16Offset(ime->text_, ime->selEnd_));
         }
         OH_TextConfig_SetInputType(config, mapInputType(t));
         OH_TextConfig_SetEnterKeyType(config, mapEnterKey(t));
@@ -430,42 +443,52 @@ private:
     }
 
     static void onInsertText(InputMethod_TextEditorProxy *, const char16_t *text, size_t length) {
-        if (!g_ime || !text) return;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        g_ime->insertLocked(text, length);
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime || !text) return;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        ime->insertLocked(text, length);
     }
 
     static void onDeleteForward(InputMethod_TextEditorProxy *, int32_t length) {
-        if (!g_ime) return;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        g_ime->deleteLocked(true, length);
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime) return;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        ime->deleteLocked(true, length);
     }
 
     static void onDeleteBackward(InputMethod_TextEditorProxy *, int32_t length) {
-        if (!g_ime) return;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        g_ime->deleteLocked(false, length);
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime) return;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        ime->deleteLocked(false, length);
     }
 
     static void onKeyboardStatus(InputMethod_TextEditorProxy *, InputMethod_KeyboardStatus status) {
-        if (!g_ime) return;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        g_ime->visible_ = (status == IME_KEYBOARD_STATUS_SHOW);
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime) return;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        ime->visible_ = (status == IME_KEYBOARD_STATUS_SHOW);
     }
 
     static void onEnterKey(InputMethod_TextEditorProxy *, InputMethod_EnterKeyType type) {
-        if (!g_ime) return;
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime) return;
         bool newline = false;
         std::function<void(std::uint32_t)> sink;
         {
-            std::lock_guard<std::mutex> lk(g_ime->m_);
-            newline = g_ime->traits_.multiline || type == IME_ENTER_KEY_NEWLINE;
-            sink = g_ime->charSink_;
+            std::lock_guard<std::mutex> lk(ime->m_);
+            newline = ime->traits_.multiline || type == IME_ENTER_KEY_NEWLINE;
+            sink = ime->charSink_;
         }
         if (newline) {
             const char16_t nl[] = {u'\n'};
-            std::lock_guard<std::mutex> lk(g_ime->m_);
-            g_ime->insertLocked(nl, 1);
+            std::lock_guard<std::mutex> lk(ime->m_);
+            ime->insertLocked(nl, 1);
         } else if (sink) {
             // 单行 Done/Go/Search/Send/Next：与桌面 Enter 同源——CharInput('\n')
             // 经 Input 既有链路触发 blur → onEnter → 焦点清理（键盘随之收起）
@@ -474,11 +497,13 @@ private:
     }
 
     static void onMoveCursor(InputMethod_TextEditorProxy *, InputMethod_Direction direction) {
-        if (!g_ime) return;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        std::u16string u16 = utf8ToUtf16(g_ime->text_);
-        std::size_t a = utf8ToUtf16Offset(g_ime->text_, std::min(g_ime->selStart_, g_ime->text_.size()));
-        std::size_t b = utf8ToUtf16Offset(g_ime->text_, std::min(g_ime->selEnd_, g_ime->text_.size()));
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime) return;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        std::u16string u16 = utf8ToUtf16(ime->text_);
+        std::size_t a = utf8ToUtf16Offset(ime->text_, std::min(ime->selStart_, ime->text_.size()));
+        std::size_t b = utf8ToUtf16Offset(ime->text_, std::min(ime->selEnd_, ime->text_.size()));
         if (a > b) std::swap(a, b);
         std::size_t pos = 0;
         switch (direction) {
@@ -486,29 +511,35 @@ private:
         case IME_DIRECTION_RIGHT: pos = nextCodePoint(u16, b); break;
         default: return;    // 上下行/无方向：输入法候选场景不常用
         }
-        g_ime->setSelectionLocked(pos, pos, false);
+        ime->setSelectionLocked(pos, pos, false);
     }
 
     static void onSetSelection(InputMethod_TextEditorProxy *, int32_t start, int32_t end) {
-        if (!g_ime || start < 0 || end < 0) return;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        g_ime->setSelectionLocked(static_cast<std::size_t>(start), static_cast<std::size_t>(end), false);
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime || start < 0 || end < 0) return;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        ime->setSelectionLocked(static_cast<std::size_t>(start), static_cast<std::size_t>(end), false);
     }
 
     static void onExtendAction(InputMethod_TextEditorProxy *, InputMethod_ExtendAction action) {
-        if (!g_ime) return;
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime) return;
         if (action != IME_EXTEND_ACTION_SELECT_ALL) return;    // 剪贴板动作走框架命令面
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        g_ime->selStart_ = 0;
-        g_ime->selEnd_ = g_ime->text_.size();
-        g_ime->enqueueLocked(false);
+        std::lock_guard<std::mutex> lk(ime->m_);
+        ime->selStart_ = 0;
+        ime->selEnd_ = ime->text_.size();
+        ime->enqueueLocked(false);
     }
 
     static void onGetLeftText(InputMethod_TextEditorProxy *, int32_t number, char16_t text[], size_t *length) {
-        if (!g_ime || !length) return;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        std::u16string u16 = utf8ToUtf16(g_ime->text_);
-        std::size_t end = utf8ToUtf16Offset(g_ime->text_, g_ime->selEnd_);
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime || !length) return;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        std::u16string u16 = utf8ToUtf16(ime->text_);
+        std::size_t end = utf8ToUtf16Offset(ime->text_, ime->selEnd_);
         std::size_t n = static_cast<std::size_t>(std::max(number, 0));
         n = std::min(n, end);
         std::size_t start = end - n;
@@ -517,10 +548,12 @@ private:
     }
 
     static void onGetRightText(InputMethod_TextEditorProxy *, int32_t number, char16_t text[], size_t *length) {
-        if (!g_ime || !length) return;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        std::u16string u16 = utf8ToUtf16(g_ime->text_);
-        std::size_t start = utf8ToUtf16Offset(g_ime->text_, g_ime->selEnd_);
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime || !length) return;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        std::u16string u16 = utf8ToUtf16(ime->text_);
+        std::size_t start = utf8ToUtf16Offset(ime->text_, ime->selEnd_);
         std::size_t n = static_cast<std::size_t>(std::max(number, 0));
         n = std::min(n, u16.size() - std::min(start, u16.size()));
         for (std::size_t i = 0; i < n; ++i) text[i] = u16[start + i];
@@ -528,9 +561,11 @@ private:
     }
 
     static int32_t onGetTextIndex(InputMethod_TextEditorProxy *) {
-        if (!g_ime) return 0;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        return static_cast<int32_t>(utf8ToUtf16Offset(g_ime->text_, g_ime->selEnd_));
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime) return 0;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        return static_cast<int32_t>(utf8ToUtf16Offset(ime->text_, ime->selEnd_));
     }
 
     static int32_t onPrivateCommand(InputMethod_TextEditorProxy *, InputMethod_PrivateCommand **, size_t) {
@@ -538,16 +573,20 @@ private:
     }
 
     static int32_t onSetPreviewText(InputMethod_TextEditorProxy *, const char16_t *, size_t, int32_t, int32_t) {
-        if (!g_ime) return -1;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        g_ime->preview_ = true;    // 组合串由输入法持有，不进框架文本
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime) return -1;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        ime->preview_ = true;    // 组合串由输入法持有，不进框架文本
         return 0;
     }
 
     static void onFinishPreview(InputMethod_TextEditorProxy *) {
-        if (!g_ime) return;
-        std::lock_guard<std::mutex> lk(g_ime->m_);
-        g_ime->preview_ = false;
+        std::lock_guard<std::mutex> globalLock(g_imeMutex);
+        HarmonyIme *ime = g_ime;
+        if (!ime) return;
+        std::lock_guard<std::mutex> lk(ime->m_);
+        ime->preview_ = false;
     }
 
     InputMethod_TextEditorProxy *proxy_ = nullptr;
@@ -626,10 +665,14 @@ void PlatformWindowHarmony::onSurfaceCreated(void *window, int width, int height
     width_.store(width);
     height_.store(height);
     ready_.store(true);
-    Log::info("[harmony] surface 就绪 {}x{} density={:.0f}", width, height, densityDpi_.load());
+    const bool rebound = surfaceLost_.exchange(false, std::memory_order_acq_rel);
+    Log::info("[harmony] surface 就绪 {}x{} density={:.0f}{}", width, height, densityDpi_.load(),
+              rebound ? "（重建恢复）" : "");
     RawEvent ev;
     ev.device = RawEvent::Device::Window;
-    ev.action = RawEvent::Action::WindowResize;
+    // 初始 surface 用 WindowResize（运行时 init 已直接取原生窗口）；销毁后的
+    // 新 surface 必须发 WindowSurfaceReady 触发运行时 rebindSurface 并恢复渲染。
+    ev.action = rebound ? RawEvent::Action::WindowSurfaceReady : RawEvent::Action::WindowResize;
     ev.width = width;
     ev.height = height;
     enqueue(ev);
@@ -650,10 +693,13 @@ void PlatformWindowHarmony::onSurfaceChanged(int width, int height) {
 void PlatformWindowHarmony::onSurfaceDestroyed() {
     ready_.store(false);
     nativeWindow_ = nullptr;
-    Log::info("[harmony] surface 销毁 → WindowClose");
+    surfaceLost_.store(true, std::memory_order_release);
+    // 与 Android TERM_WINDOW 同口径：surface 失效只挂起渲染，运行时保活；
+    // 真正退出由壳/页面生命周期处理，不在这里发 WindowClose。
+    Log::info("[harmony] surface 销毁 → WindowSurfaceLost（运行时保活，挂起渲染）");
     RawEvent ev;
     ev.device = RawEvent::Device::Window;
-    ev.action = RawEvent::Action::WindowClose;
+    ev.action = RawEvent::Action::WindowSurfaceLost;
     enqueue(ev);
 }
 

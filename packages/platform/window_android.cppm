@@ -116,6 +116,9 @@ private:
 
     void deliverIme();
     void deliverInsets();
+    /// 取/建 IME 桥 shared_ptr（跨 JNI 线程与框架析构安全共享生命周期）
+    std::shared_ptr<void> ensureIme();
+    std::shared_ptr<void> getIme();
 
     /// surface 应用（glue/Java 两路来源；javaOwned=引用计数归框架 release）
     void applySurface(void *window, bool javaOwned);
@@ -145,8 +148,8 @@ private:
     bool closeDelivered_ = false;                // WindowClose 已派发（框架线程）
     float density_ = 160.0f;          // 屏幕密度（DPI 基准 160）
 
-    // ── 系统 IME（AndroidIme*，JNI 桥）──
-    void *ime_ = nullptr;
+    // ── 系统 IME（AndroidIme，JNI 桥；shared_ptr 防 Java 回调与框架析构竞态）──
+    std::shared_ptr<void> ime_;
     ImeTextCallback imeCallback_ = nullptr;
     mutable std::mutex imeMutex_;
     std::deque<PendingImeText> imeQueue_;

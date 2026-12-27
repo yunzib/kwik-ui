@@ -8,8 +8,8 @@ import std;
  *
  * 形态：ArkTS 页面挂 XComponent（type=surface）+ napi 原生模块；壳在
  * napi 初始化时构造本窗口并 attach，XComponent 回调翻译为框架 RawEvent：
- * - surface 就绪/尺寸变化 → 存 OHNativeWindow* + WindowResize（物理 px）
- * - surface 销毁           → WindowClose（当前语义 = 退出；挂起待后续）
+ * - surface 就绪/尺寸变化 → 存 OHNativeWindow* + WindowResize（初始）/WindowSurfaceReady（销毁后重建）
+ * - surface 销毁           → WindowSurfaceLost（运行时保活、挂起渲染，与 Android 同口径）
  * - 触摸                   → RawEvent::Touch（Down/Move/Up/Cancel）
  * - ArkTS onBackPress      → onBack() → WindowBack（消费与否由树决定）
  *
@@ -39,7 +39,7 @@ public:
     void onSurfaceCreated(void *window, int width, int height);
     /** surface 尺寸变化（物理 px；旋转/分屏） */
     void onSurfaceChanged(int width, int height);
-    /** surface 销毁（页面退出/切后台）→ WindowClose */
+    /** surface 销毁（页面退出/切后台）→ WindowSurfaceLost（运行时保活，挂起渲染） */
     void onSurfaceDestroyed();
     /** 触摸（action：0=Down 1=Up 2=Move 3=Cancel；坐标物理 px） */
     void onTouch(int action, float x, float y, std::uint32_t pointerId, float pressure);
@@ -103,6 +103,7 @@ private:
     std::atomic<float> densityDpi_{160.0f};
     std::atomic<bool> visible_{false};
     std::atomic<bool> ready_{false};
+    std::atomic<bool> surfaceLost_{false};    ///< 销毁后重建 surface：下次 created 发 WindowSurfaceReady
     int eventFd_ = -1;              // eventfd（Linux/OHOS；其余平台 -1）
     std::mutex queueMutex_;
     std::deque<RawEvent> queue_;
