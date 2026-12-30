@@ -1,13 +1,14 @@
-# packages/render/CMakeLists.txt — kwik_render（渲染：Graphics 2D + 文本管线 + Vulkan 后端）
+# packages/render/CMakeLists.txt — kwik_render（渲染：Graphics 2D + 文本管线 + 多后端）
 #
-# 后端选项：KWIK_RENDER_VULKAN（默认 ON）/ KWIK_RENDER_SOFTWARE；
-# Vulkan 条件段内是 backend_factory + vulkan/* 渲染器族。Slang 着色器编译
-# 在 shaders.cmake（本目录，被末尾 include——路径全部为绝对 PROJECT_SOURCE_DIR/
-# BINARY_DIR，位置无关）。
+# 后端选项：KWIK_RENDER_VULKAN（默认 ON，主线）/ KWIK_RENDER_OPENGL（桌面 GL 3.3 Core）/
+# KWIK_RENDER_GLES（Linux 嵌入式 GLES 3.0）。backend_factory 为公共模块，按启用后端
+# 条件创建；Vulkan 条件段内是 vulkan/* 渲染器族。Slang 着色器编译在 shaders.cmake
+# （仅 Vulkan 工作流启用；GL/GLES 将使用预生成 GLSL/ESSL 头文件）。
 
 # ── 渲染后端选项 ─────────────────────────────────────────────
 option(KWIK_RENDER_VULKAN "Enable Vulkan rendering backend" ON)
-option(KWIK_RENDER_SOFTWARE "Enable software rendering backend" OFF)
+option(KWIK_RENDER_OPENGL "Enable desktop OpenGL 3.3 Core backend" OFF)
+option(KWIK_RENDER_GLES "Enable OpenGL ES 3.0 backend (embedded Linux)" OFF)
 
 # ── 动态构建模块文件列表 ─────────────────────────────────────
 set(RENDER_PUBLIC_MODULES
@@ -26,8 +27,10 @@ set(RENDER_PUBLIC_MODULES
     text/text_layout.cppm
     text/text_cache.cppm
     text/text_render_pipeline.cppm
+    backend_factory.cppm
 )
 set(RENDER_PRIVATE_SOURCES
+    src/backend.cpp
     src/graphics.cpp
     src/render_thread.cpp
     src/command_queue.cpp
@@ -39,6 +42,7 @@ set(RENDER_PRIVATE_SOURCES
     src/text/text_layout.cpp
     src/text/text_cache.cpp
     src/text/text_render_pipeline.cpp
+    src/backend_factory.cpp
 )
 
 set(RENDER_COMPILE_DEFINITIONS
@@ -48,7 +52,6 @@ set(RENDER_COMPILE_DEFINITIONS
 # ── 条件添加 Vulkan 后端 ─────────────────────────────────────
 if(KWIK_RENDER_VULKAN)
     list(APPEND RENDER_PUBLIC_MODULES
-        backend_factory.cppm
         vulkan/vulkan_context.cppm
         vulkan/pipeline_factory.cppm
         vulkan/vulkan_rect_renderer.cppm
@@ -61,7 +64,6 @@ if(KWIK_RENDER_VULKAN)
         vulkan/vulkan_backdrop_renderer.cppm
     )
     list(APPEND RENDER_PRIVATE_SOURCES
-        src/backend_factory.cpp
         src/vulkan/vulkan_context.cpp
         src/vulkan/pipeline_factory.cpp
         src/vulkan/vulkan_rect_renderer.cpp
@@ -80,6 +82,22 @@ if(KWIK_RENDER_VULKAN)
 
     # 查找Vulkan
     find_package(Vulkan REQUIRED)
+endif()
+
+# ── 条件添加 GL / GLES 共享后端（共享 GL 状态机 + 预生成 GLSL/ESSL 头）──
+if(KWIK_RENDER_OPENGL OR KWIK_RENDER_GLES)
+    list(APPEND RENDER_PUBLIC_MODULES
+        gl/gl_backend.cppm
+    )
+    list(APPEND RENDER_PRIVATE_SOURCES
+        src/gl/gl_backend.cpp
+    )
+    if(KWIK_RENDER_OPENGL)
+        list(APPEND RENDER_COMPILE_DEFINITIONS KWIK_RENDER_OPENGL)
+    endif()
+    if(KWIK_RENDER_GLES)
+        list(APPEND RENDER_COMPILE_DEFINITIONS KWIK_RENDER_GLES)
+    endif()
 endif()
 
 # ── target ───────────────────────────────────────────────────
@@ -117,6 +135,18 @@ if(RENDER_COMPILE_DEFINITIONS)
     )
 endif()
 
+if(KWIK_RENDER_OPENGL OR KWIK_RENDER_GLES)
+    # Khronos GL/EGL 头与预生成 GLSL/ESSL 头仅 render 私有 include，不进入公开 SDK 接口
+    target_include_directories(kwik_render PRIVATE
+        ${PROJECT_SOURCE_DIR}/third_party/khronos
+        ${CMAKE_CURRENT_SOURCE_DIR}/gl/generated
+    )
+endif()
+
+if(WIN32 AND KWIK_RENDER_OPENGL)
+    target_link_libraries(kwik_render PRIVATE opengl32 gdi32 user32)
+endif()
+
 # Linux Wayland 后端：VulkanContext 在实现单元直接调用 wl_surface_get_display
 # （wl_surface* → VkSurfaceKHR），需链接 wayland-client；win32 不进入该分支。
 # DRM 后端：无 Wayland 依赖，Vulkan 走 surfaceless + dma-buf 呈现，
@@ -130,8 +160,10 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_DRM=1)
 endif()
 
-# ── Slang 着色器编译（本目录 shaders.cmake；依赖 kwik_render 已定义）──
-include(${CMAKE_CURRENT_SOURCE_DIR}/shaders.cmake)
+# ── Slang 着色器编译（Vulkan 路径；GL/GLES 后续使用预生成 GLSL/ESSL 头）──
+if(KWIK_RENDER_VULKAN)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/shaders.cmake)
+endif()
 
 # SDK 安装：SDK 消费者（examples/external 式独立工程）需要 render 模块接口
 # 源码才能编译其模块依赖闭包

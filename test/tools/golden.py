@@ -148,15 +148,17 @@ def read_png(path: Path):
 
 
 # ── 采集与对比 ────────────────────────────────────────────────────────────
-def run_scene(exe: str, scene: str, frames: int, work: Path, timeout: int):
+def run_scene(exe: str, scene: str, frames: int, work: Path, timeout: int, backend: str | None = None):
     ppm = work / f"{scene}.ppm"
     env = dict(os.environ)
     env.update({
         "KWIK_SMOKE_FRAMES": str(frames),
         "KWIK_SMOKE_OFFSCREEN": "1",    # 窗口不弹出（渲染照常）
         "KWIK_FORCE_SCALE": "1",        # 固定 S₀=1：基线跨机、跨 CI 可复现
-        "KWIK_CAPTURE": str(ppm),       # VulkanContext 逐帧回读（覆盖写）
+        "KWIK_CAPTURE": str(ppm),       # 后端逐帧回读（覆盖写）
     })
+    if backend:
+        env["KWIK_RENDER_BACKEND"] = backend
     t0 = time.time()
     try:
         p = subprocess.run([exe, scene], capture_output=True, text=True, timeout=timeout,
@@ -217,6 +219,7 @@ def main():
     timeout = int(take_opt("--timeout", "240"))
     max_diff = int(take_opt("--max-diff", "3"))
     max_ratio = float(take_opt("--max-ratio", "0.001"))
+    backend = take_opt("--backend", None)
     update = "--update" in argv
     keep = "--keep" in argv
     argv = [a for a in argv if not a.startswith("--")]
@@ -232,7 +235,7 @@ def main():
     try:
         failed = 0
         for scene in scenes:
-            ppm, err, secs, out = run_scene(exe, scene, frames, work, timeout)
+            ppm, err, secs, out = run_scene(exe, scene, frames, work, timeout, backend)
             if err:
                 failed += 1
                 print(f"{scene:<12} FAIL     {secs:5.1f}s  {err}")

@@ -1,5 +1,23 @@
 # 更新日志
 
+# 0.6.51 — 2026-12-30
+
+### 新增（OpenGL 3.3 Core 渲染后端 / Windows）
+- **后端选择与构建解耦**：新增 `BackendType::OpenGL` / `OpenGLES`（GLES 预留待接）；`backend_factory` 按构建期选项条件创建，支持 `KWIK_RENDER_VULKAN=OFF` + `KWIK_RENDER_OPENGL=ON` 的 GL-only 构建（不要求 Vulkan SDK，不编译 Vulkan 着色器）；`defaultBackendType()` 返回构建期确定的具体后端（单后端构建用该后端，多后端同构建默认 Vulkan），不做运行时探测/自动回退，指定未编译后端报 `unsupported backend type`。
+- **Win32 WGL 上下文与呈现**：自建 GL loader（`wglGetProcAddress` + `opengl32` 导出，含 sentinel 处理）与函数指针表；dummy context 获取 `wglCreateContextAttribsARB` 并创建 OpenGL 3.3 Core 上下文，支持 `wglSwapIntervalEXT`、`SwapBuffers`、resize、`GetDC/ReleaseDC`/`wglDeleteContext` 清理；缺失函数或低于 GL 3.3 明确报错并初始化失败。
+- **FBO 全帧渲染与回读**：持久 RGBA8 FBO 每帧全帧重绘 + `glBlitFramebuffer` 合到默认 framebuffer + swap；`KWIK_CAPTURE` 从 FBO `glReadPixels` 回读并按行翻转输出 PPM；`resize` 重建主 FBO 与 backdrop 离屏目标。
+- **共享 GL 核心 2D**：`GLBackend`（`packages/render/gl/gl_backend.cppm` + `src/gl/gl_backend.cpp`）实现 rect/rounded/stroke/shadow/gradient/segment、image 异步纹理资源通道（创建/销毁/上传回执）、glyph R8 纹理数组与 `TextRenderPipeline` 上传队列消费/重入队、AA triangles、SDF ring、圆角裁剪（嵌套 scissor 交集 + SDF clip）、SrcOver/SrcCopy。首版降级：`drawMesh`（G3D）no-op 并单次告警，`createStreamTexture` 返回 0（Video 占位）。
+- **液态玻璃 backdropBlur**：GL 路径实现画布捕获 → 1/4 降采样 capture/pingA/pingB 三目标 → 横/纵向分离高斯 → 圆角 SDF 合成 + 边缘折射/高光 + 裁剪覆盖，复用 `backdrop.slang` / `backdrop_quad.slang`。
+- **着色器预生成与后处理**：新增 `scripts/gen_gl_shaders.py`，`shaders/*.slang → SPIR-V（slangc）→ GLSL 330 / ESSL 300（spirv-cross）` 生成 `packages/render/gl/generated/gl_shaders.h`（rect/glyph/image/triangle/backdrop/backdrop_quad，支持 `--check`）；后处理剥离 420pack/binding、ESSL `precision highp float`、varying 同名化与整数 `flat`、顶点 Y 翻转与片元 top-down 坐标重建、backdrop 合成 V 翻转。
+- **Khronos 头文件**：`third_party/khronos/` 引入 Khronos 官方最小头子集（`GL/glcorearb.h`、`GL/glext.h`、`GL/wglext.h`、`EGL/egl.h`、`EGL/eglext.h`、`GLES3/gl3.h`、`KHR/khrplatform.h`；桌面 GL 统一用 `glcorearb.h`，不用 Windows SDK/mingw 旧 `gl.h`），仅 render 私有 include，不进入公开 SDK 接口。
+- **示例与测试**：`example` 支持 `KWIK_RENDER_BACKEND=gl|gles|vulkan` 显式选择后端并透传 `RunConfig.backend`；`golden.py` 支持 `--backend gl`；新增 `golden_images_gl` 测试（`ctest -L golden`）。
+- **文档**：新增 `docs/渲染后端选择指南.md`（构建/运行后端选择、能力差异、测试与排查）；`docs/依赖管理.md`、`third_party/README.md`、`third_party/khronos/README.md` 登记 Khronos 头与来源许可（本地规划文档 `docs/OpenGL-GLES后端规划.md` 更新但不入仓）。
+
+### 验证
+- GL-only 配置/编译通过；GL golden 7/7（`view/gradient/text/image/button/flex/glass`）通过现有 Vulkan 基线（`view`/`text`/`button`/`flex` 逐像素一致，`glass` maxdiff=1、超差 0 像素，`image` 0.011% 差 ≤6 在容差内）。
+- Windows 带窗口 `smoke.py --frames 40`（GL 后端）50/50 通过；`dual` 双窗口带窗 40 帧 `errors=0`；`.\example.exe view` 无环境变量默认走 GL（`[render] backend = OpenGL 3.3 Core`）；显式 `KWIK_RENDER_BACKEND=vulkan` 在 GL-only 构建报 `unsupported backend type: Vulkan`。
+- Vulkan 默认构建通过，`core_tests` / `js_tests` 通过；cxx17 快照同步按计划待收尾统一处理。
+
 # 0.6.50 — 2026-12-30
 
 ### 性能（GPU 资源延迟分配）

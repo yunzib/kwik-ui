@@ -134,17 +134,29 @@ if(KWIK_BUILD_TESTS)
     # test/golden/*.png 基线比像素。需要桌面会话/Vulkan（Linux 需 wayland
     # 合成器，CI 用 weston headless + lavapipe）；用 ctest -L golden 单独跑。
     # 依赖 example 目标：仅 TESTS=ON/EXAMPLES=OFF 时自动跳过。
-    option(KWIK_GOLDEN_TESTS "Register golden image regression (needs Vulkan + window system)" ON)
-    if(KWIK_GOLDEN_TESTS AND KWIK_RENDER_VULKAN AND TARGET example)
+    option(KWIK_GOLDEN_TESTS "Register golden image regression (needs Vulkan/GL + window system)" ON)
+    if(KWIK_GOLDEN_TESTS AND (KWIK_RENDER_VULKAN OR KWIK_RENDER_OPENGL) AND TARGET example)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
-            add_test(NAME golden_images
-                     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tools/golden.py
-                             --exe $<TARGET_FILE:example>)
-            set_tests_properties(golden_images PROPERTIES
-                WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-                LABELS golden
-                TIMEOUT 1800)
+            if(KWIK_RENDER_VULKAN)
+                add_test(NAME golden_images
+                         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tools/golden.py
+                                 --exe $<TARGET_FILE:example>)
+                set_tests_properties(golden_images PROPERTIES
+                    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+                    LABELS golden
+                    TIMEOUT 1800)
+            endif()
+            if(KWIK_RENDER_OPENGL)
+                add_test(NAME golden_images_gl
+                         COMMAND ${CMAKE_COMMAND} -E env KWIK_RENDER_BACKEND=gl
+                                 ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tools/golden.py
+                                 --exe $<TARGET_FILE:example> --backend gl)
+                set_tests_properties(golden_images_gl PROPERTIES
+                    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+                    LABELS golden
+                    TIMEOUT 1800)
+            endif()
         endif()
     endif()
 
@@ -168,10 +180,11 @@ if(KWIK_BUILD_TESTS)
     add_executable(shaper_probe unit/shaper_probe.cpp)
     target_link_libraries(shaper_probe PRIVATE kwik_render kwik_core)
 
-    # vk_smoke — 裸 Vulkan 内存冒烟测试（诊断工具, 不链接 kwik, 仅 Win32）
-    if(WIN32)
+    # vk_smoke — 裸 Vulkan 内存冒烟测试（诊断工具, 不链接 kwik, 仅 Win32；
+    # 仅 Vulkan 后端启用时构建，无 Vulkan 配置不要求 Vulkan SDK）
+    if(WIN32 AND KWIK_RENDER_VULKAN)
         add_executable(vk_smoke ${CMAKE_CURRENT_SOURCE_DIR}/vk_smoke.cpp)
-        find_package(Vulkan REQUIRED)          # 本地查找, 不依赖 Render.cmake 的启用状态
+        find_package(Vulkan REQUIRED)
         target_link_libraries(vk_smoke PRIVATE Vulkan::Vulkan user32 gdi32 psapi)
     endif()
 

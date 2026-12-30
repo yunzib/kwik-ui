@@ -13,11 +13,20 @@ import std;
  * @brief 渲染后端类型枚举
  */
 export enum class BackendType {
-    Software,    // CPU软件渲染
-    Vulkan,      // Vulkan图形API
-    OpenGL,      // OpenGL图形API
-    Metal        // Metal图形API (macOS/iOS)
+    Software,    // CPU软件渲染（占位，未实现）
+    Vulkan,      // Vulkan 图形 API（主线默认）
+    OpenGL,      // 桌面 OpenGL 3.3 Core（Win32 WGL / Linux EGL-OpenGL）
+    OpenGLES,    // OpenGL ES 3.0（Linux 嵌入式 EGL/GLES）
+    Metal        // Metal 图形 API (macOS/iOS，占位)
 };
+
+/**
+ * @brief 构建期默认渲染后端（确定的具体后端）
+ *
+ * 多后端同构建时默认 Vulkan；仅编译一个后端时返回该后端；不做运行时探测/回退。
+ * 显式指定后端：RunConfig.backend / RenderThreadConfig.backendType / KWIK_RENDER_BACKEND。
+ */
+export BackendType defaultBackendType();
 
 /**
  * @brief 渲染后端抽象基类

@@ -19,6 +19,10 @@ build-linux-gcc162
 build-release-linux
 build-linux-release
 build-cxx17-clang
+build-gl/
+
+# 本地设计规划文档（不入仓）
+docs/OpenGL-GLES后端规划.md
 
 # KwiK Serial 示例工程：本地独立 git 仓库管理（不提交到框架仓库）
 examples/serial-assistant/

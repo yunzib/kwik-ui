@@ -29,7 +29,7 @@ public:
         std::vector<std::string> fontDirs;    // 字体搜索目录
         int width = 800;                      // 渲染初始逻辑尺寸
         int height = 600;
-        BackendType backend = BackendType::Vulkan;
+        BackendType backend = defaultBackendType();
         /** 本窗口是否使用 3D（G3D/loadModel 等 mesh 渲染）：false = 后端不建
          *  全屏 depth 附件（省 4.6M @1920×1200），drawMesh 为 no-op。启动定死 */
         bool enable3D = false;

@@ -25,7 +25,7 @@ set(CMAKE_EXPERIMENTAL_MAPPED_PACKAGE_INFO "ababa1b5-7099-495f-a9cd-e22d38f274f2
 set(CMAKE_EXPERIMENTAL_GENERATE_SBOM "ca494ed3-b261-4205-a01f-603c95e4cae0")
 
 # 版本语义自 v0.1.0 启动（定版锚点，回滚/分界用）
-project(KwiKUI VERSION 0.6.50 LANGUAGES C CXX)
+project(KwiKUI VERSION 0.6.51 LANGUAGES C CXX)
 
 # ── 安装前缀（默认 <构建树>/install：哪里构建，就安装哪里）──
 # 必须在 project() 之后用 INITIALIZED_TO_DEFAULT 门控：GNUInstallDirs
@@ -270,8 +270,8 @@ message(STATUS "元素模块: kwik_element")
 message(STATUS "平台模块: kwik_platform (${KWIK_PLATFORM_BACKEND})")
 message(STATUS "渲染模块: kwik_render")
 message(STATUS "  - Vulkan: ${KWIK_RENDER_VULKAN}")
-message(STATUS "  - 软件渲染: ${KWIK_RENDER_SOFTWARE}")
-message(STATUS "  - OpenGL/GLES: OFF（按需项 146；桌面仅 Vulkan）")
+message(STATUS "  - Desktop OpenGL 3.3: ${KWIK_RENDER_OPENGL}")
+message(STATUS "  - Embedded GLES 3.0: ${KWIK_RENDER_GLES}")
 message(STATUS "引擎模块: kwik_engine")
 message(STATUS "聚合库: kwik")
 message(STATUS "Examples: ${KWIK_BUILD_EXAMPLES}")
