@@ -353,14 +353,20 @@ void LazyList::updateWindow() {
     for (int i = start; i < windowStart_; ++i) {
         auto row = std::make_unique<LazyListRow>();
         row->setItem(i, source_->buildItem(i));
+        auto *rowPtr = row.get();
         addChild(std::move(row));
+        // itemBuilder 运行期动态创建的子树：挂树后补主题默认值/ token 解析
+        // （否则 Text 等组件保留透明哨兵色，行内容不可见）
+        rowPtr->resolveThemeDefaultsTree();
     }
     // ── ⑤ 尾部补行（向下滚）：续接当前实际覆盖 [start, start+size)，
     //    用 start 而非 windowStart_（头部补行已计入 size，否则向上滚时跳索引成空洞）──
     for (int i = start + (int)children.size(); i < end; ++i) {
         auto row = std::make_unique<LazyListRow>();
         row->setItem(i, source_->buildItem(i));
+        auto *rowPtr = row.get();
         addChild(std::move(row));
+        rowPtr->resolveThemeDefaultsTree();
     }
     windowStart_ = start;
 

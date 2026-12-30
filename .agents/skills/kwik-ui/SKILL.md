@@ -15,6 +15,10 @@ compatibility: opencode
 - 实施方案中每处改动必须标注 **文件 + 大概行号**（如 `packages/bridge/src/props_parser.cpp:121-135`），
   不允许只给文件名；行号以执行前 grep/read 确认的最新文件状态为准
 - 新增代码需要有注释，变更代码注释变更也要给出更新
+- **主线纪律**：主线 = **C++26 模块构建线 + Vulkan 默认主线构建**（`packages/**` 是唯一事实源，
+  默认 `KWIK_BUILD_STD=cxx26` / `build/`）；所有功能性与修复改动只允许先在主线开发和验证，
+  主线通过（构建/单测/golden/smoke）后才允许同步到其他线（如 cxx17 的 `packages_gen17/`
+  快照、GL 后端等）；禁止在其他线先行改功能后再倒灌主线
 
 ## 项目概要
 
@@ -135,9 +139,12 @@ compatibility: opencode
 
 ## 双构建与快照纪律（0.4.0 起）
 
+- **主线定义**：C++26 模块构建线（`packages/**`，默认 Vulkan 构建）是主线；
+  **功能/修复只改主线**，先在主线完成验证，确认无问题后再同步其他线。
+  其他线（cxx17 `packages_gen17/`、其他平台/后端配置）是派生/交付线，不先行改功能。
 - **packages/ 是唯一事实源**；`packages_gen17/` 是入仓转译快照（cxx17 兼容
-  交付物），**禁手改**。改 packages/ 后：`python scripts/kwik_sync17.py`
-  （镜像式同步，源删则快照删）。
+  交付物），**禁手改**。主线验证通过后再运行：`python scripts/kwik_sync17.py`
+  （镜像式同步，源删则快照删）。禁止每改一处就频繁同步；统一收尾时同步。
 - **转译规则表驱动**（kwik_transpile.py 的 `RULES`，规则 ①-⑨）：补规则 =
   表加一项（独立函数：匹配→处置）+ `kwik_transpile_selftest.py` 加样本
   （期望手写，防自动重生成掩盖错误）。改规则后最小验证 = selftest（秒级）

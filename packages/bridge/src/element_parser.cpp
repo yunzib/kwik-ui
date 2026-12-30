@@ -751,12 +751,7 @@ static void resolveViewPropTokens(View *view) {
  * 替代旧 parse 期逐子节点解析（彼时父链未完整 → 深节点解析成 defaultTheme）。
  */
 static void resolveThemeTree(View *view) {
-    if (!view) return;
-    for (auto &c : view->children) resolveThemeTree(c.get());
-    // List/LazyList 独立 header/footer 不在 children 中，主题解析同覆盖
-    view->forEachDetachedChild([](View *detached) { resolveThemeTree(detached); });
-    resolveViewPropTokens(view);    // 通用 ViewProps token（容器可用性）
-    view->resolveThemeDefaults();   // 组件专有 token / 主题兜底
+    if (view) view->resolveThemeDefaultsTree();    // 子树 → 自身；含 header/footer 独立子树
 }
 
 // ============================================================================

@@ -749,6 +749,16 @@ public:
      */
     virtual void resolveThemeDefaults() {}
 
+    /**
+     * @brief 递归应用主题默认值（子节点 → 自身，含 detached/header-footer 子树）
+     *
+     * 在节点已挂接到树上（parent_ 链完整）后调用：先解析通用 ViewProps
+     * token（background/borderColor/borderRadius/hover/pressed），再调用
+     * 组件覆写的 resolveThemeDefaults()。供主树 parse/reconcile 与运行期
+     * 动态创建的子项（如 LazyList itemBuilder）使用。
+     */
+    void resolveThemeDefaultsTree();
+
     bool isLayerNode() const override { return drawnElsewhere_; }
 
 protected:

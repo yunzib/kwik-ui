@@ -1303,3 +1303,32 @@ const ThemeData &View::theme() const {
     if (parent_) return parent_->theme();
     return ThemeData::defaultTheme();
 }
+
+void View::resolveThemeDefaultsTree() {
+    for (auto &c : children) {
+        if (c) c->resolveThemeDefaultsTree();
+    }
+    forEachDetachedChild([](View *detached) {
+        if (detached) detached->resolveThemeDefaultsTree();
+    });
+    // 通用 ViewProps 层 token（容器同样可用；组件专用字段由覆写处理）
+    const ThemeData &t = theme();
+    for (const auto &[prop, tok] : props.themeTokens) {
+        if (prop == "background") {
+            if (auto v = t.resolveToken(tok)) props.background = *v;
+        } else if (prop == "borderColor") {
+            if (auto v = t.resolveToken(tok)) props.borderColor = *v;
+        } else if (prop == "borderRadius") {
+            if (auto v = t.resolveFloat(tok)) props.borderRadius = *v;
+        } else if (prop == "hover.background") {
+            if (auto v = t.resolveToken(tok)) props.hover.background = *v;
+        } else if (prop == "hover.borderColor") {
+            if (auto v = t.resolveToken(tok)) props.hover.borderColor = *v;
+        } else if (prop == "pressed.background") {
+            if (auto v = t.resolveToken(tok)) props.pressed.background = *v;
+        } else if (prop == "pressed.borderColor") {
+            if (auto v = t.resolveToken(tok)) props.pressed.borderColor = *v;
+        }
+    }
+    resolveThemeDefaults();
+}
