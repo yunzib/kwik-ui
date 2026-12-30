@@ -16,7 +16,7 @@ import kwik.engine.js_value;    // JSValueRef（定时器/rAF 回调托管）
 import kwik.animation.engine;
 import kwik.engine.vm_callbacks;
 import kwik.element.view;       // View
-import kwik.element.textview;   // TextView（findText/highlightAll/clearHighlight 命令面）
+import kwik.element.text_search;   // TextSearchTarget（findText/highlightAll/clearHighlight/reveal 命令面）
 import kwik.element.scroll_view;    // ScrollView（revealText → ensureVisible 滚动定位）
 import kwik.element.lazy_list;      // LazyList（refreshItems 显式刷新）
 import kwik.element.element_type;   // ElementType（祖先链滚动容器判定）
@@ -756,10 +756,10 @@ static JSValue js_blur(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
 }
 
 // ── findText(id, needle, from?) / highlightAll(id, needle) / clearHighlight(id)
-//    — TextView 查找高亮命令面（findById 定位，同 focus/blur 模式）──
+//    — 文本查找高亮命令面（面向 TextSearchTarget 能力，RichText/TextEditor 等通用）──
 //    findText 返回首个匹配字节偏移（-1 = 无匹配）；highlightAll 返回命中数
 //    并全量高亮（编辑后偏移自动重算）；clearHighlight 清空高亮。
-static TextView *textViewById(JSContext *ctx, JSValueConst idArg) {
+static View *textTargetViewById(JSContext *ctx, JSValueConst idArg) {
     if (!JS_IsString(idArg)) return nullptr;
     const char *id = JS_ToCString(ctx, idArg);
     if (!id) return nullptr;
@@ -767,18 +767,24 @@ static TextView *textViewById(JSContext *ctx, JSValueConst idArg) {
     View *root = qctx ? static_cast<View *>(qctx->getUserPointer()) : nullptr;
     View *target = root ? root->findById(id) : nullptr;
     JS_FreeCString(ctx, id);
-    if (target && target->type() == ElementType::TextView) return static_cast<TextView *>(target);
-    return nullptr;
+    return (target && dynamic_cast<TextSearchTarget *>(target)) ? target : nullptr;
 }
+
+static TextSearchTarget *textTargetById(JSContext *ctx, JSValueConst idArg) {
+    View *target = textTargetViewById(ctx, idArg);
+    return target ? dynamic_cast<TextSearchTarget *>(target) : nullptr;
+}
+
+
 
 static JSValue js_findText(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     if (argc < 2 || !JS_IsString(argv[0]) || !JS_IsString(argv[1])) {
         Log::warn("findText: 需要 (id, needle[, from]) 参数——忽略");
         return JS_UNDEFINED;
     }
-    TextView *tv = textViewById(ctx, argv[0]);
+    TextSearchTarget *tv = textTargetById(ctx, argv[0]);
     if (!tv) {
-        Log::warn("findText: 未找到 TextView 组件——跳过");
+        Log::warn("findText: 未找到可查找文本组件——跳过");
         return JS_UNDEFINED;
     }
     const char *needle = JS_ToCString(ctx, argv[1]);
@@ -799,9 +805,9 @@ static JSValue js_findPrev(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         Log::warn("findPrev: 需要 (id, needle[, before]) 参数——忽略");
         return JS_UNDEFINED;
     }
-    TextView *tv = textViewById(ctx, argv[0]);
+    TextSearchTarget *tv = textTargetById(ctx, argv[0]);
     if (!tv) {
-        Log::warn("findPrev: 未找到 TextView 组件——跳过");
+        Log::warn("findPrev: 未找到可查找文本组件——跳过");
         return JS_UNDEFINED;
     }
     const char *needle = JS_ToCString(ctx, argv[1]);
@@ -814,9 +820,10 @@ static JSValue js_findPrev(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return JS_NewInt32(ctx, pos == std::string::npos ? -1 : (std::int32_t)pos);
 }
 
-// ── textViewIds(rootId?)：先序枚举子树内带 id 的 TextView（整篇查找入口）──
+// ── textViewIds(rootId?)：先序枚举子树内带 id 的可查找文本组件（整篇查找入口）──
 // 整篇查找 = 枚举 → 逐组件 highlightAll/findText → 汇总 [(id, offset)] →
 // revealText 导航。缺省根 = 整棵树；rootId 不存在 = 空数组（安全）。
+// 名称保留兼容旧调用；实现面向 TextSearchTarget（RichText/TextEditor）。
 static JSValue js_textViewIds(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     QuickJSContext *qctx = static_cast<QuickJSContext *>(JS_GetContextOpaque(ctx));
     View *root = qctx ? static_cast<View *>(qctx->getUserPointer()) : nullptr;
@@ -827,7 +834,7 @@ static JSValue js_textViewIds(JSContext *ctx, JSValueConst this_val, int argc, J
         JS_FreeCString(ctx, id);
     }
     std::vector<std::string> ids;
-    if (root) collectTextViewIds(*root, ids);
+    if (root) collectTextSearchIds(*root, ids);
     JSValue arr = JS_NewArray(ctx);
     for (std::uint32_t i = 0; i < ids.size(); ++i) {
         JS_SetPropertyUint32(ctx, arr, i, JS_NewString(ctx, ids[i].c_str()));
@@ -898,9 +905,9 @@ static JSValue js_highlightAll(JSContext *ctx, JSValueConst this_val, int argc, 
         Log::warn("highlightAll: 需要 (id, needle) 参数——忽略");
         return JS_UNDEFINED;
     }
-    TextView *tv = textViewById(ctx, argv[0]);
+    TextSearchTarget *tv = textTargetById(ctx, argv[0]);
     if (!tv) {
-        Log::warn("highlightAll: 未找到 TextView 组件——跳过");
+        Log::warn("highlightAll: 未找到可查找文本组件——跳过");
         return JS_UNDEFINED;
     }
     const char *needle = JS_ToCString(ctx, argv[1]);
@@ -917,7 +924,7 @@ static JSValue js_setActiveMatch(JSContext *ctx, JSValueConst this_val, int argc
         Log::warn("setActiveMatch: 需要 (id, offset, len) 参数——忽略");
         return JS_UNDEFINED;
     }
-    TextView *tv = textViewById(ctx, argv[0]);
+    TextSearchTarget *tv = textTargetById(ctx, argv[0]);
     if (!tv) return JS_UNDEFINED;
     std::int64_t off = 0, len = 0;
     JS_ToInt64(ctx, &off, argv[1]);
@@ -931,7 +938,7 @@ static JSValue js_clearHighlight(JSContext *ctx, JSValueConst this_val, int argc
         Log::warn("clearHighlight: 需要组件 id 参数——忽略");
         return JS_UNDEFINED;
     }
-    TextView *tv = textViewById(ctx, argv[0]);
+    TextSearchTarget *tv = textTargetById(ctx, argv[0]);
     if (tv) tv->clearHighlight();
     return JS_UNDEFINED;
 }
@@ -945,16 +952,18 @@ static JSValue js_revealText(JSContext *ctx, JSValueConst this_val, int argc, JS
         Log::warn("revealText: 需要 (id, offset) 参数——忽略");
         return JS_NewBool(ctx, false);
     }
-    TextView *tv = textViewById(ctx, argv[0]);
+    View *tvView = textTargetViewById(ctx, argv[0]);
+    TextSearchTarget *tv = tvView ? dynamic_cast<TextSearchTarget *>(tvView) : nullptr;
     if (!tv) {
-        Log::warn("revealText: 未找到 TextView 组件——跳过");
+        Log::warn("revealText: 未找到可查找文本组件——跳过");
         return JS_NewBool(ctx, false);
     }
     std::int64_t off = 0;
     JS_ToInt64(ctx, &off, argv[1]);
     if (off < 0) return JS_NewBool(ctx, false);
-    Rect r = tv->offsetRect((std::size_t)off);
-    for (View *p = tv->parent(); p; p = p->parent()) {
+    if (tv->revealByte(static_cast<std::size_t>(off))) return JS_NewBool(ctx, true);
+    Rect r = tv->offsetRect(static_cast<std::size_t>(off));
+    for (View *p = tvView->parent(); p; p = p->parent()) {
         if (p->type() == ElementType::ScrollView) {
             static_cast<ScrollView *>(p)->ensureVisible(r);
             return JS_NewBool(ctx, true);
@@ -1211,9 +1220,9 @@ static JSValue js_table(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     return makeElement(ctx, "Table", props, (argc >= 2) ? argv[1] : JS_UNDEFINED);
 }
 
-static JSValue js_textview(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+static JSValue js_richtext(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     JSValue props = (argc >= 1) ? argv[0] : JS_UNDEFINED;
-    return makeElement(ctx, "TextView", props, (argc >= 2) ? argv[1] : JS_UNDEFINED);
+    return makeElement(ctx, "RichText", props, (argc >= 2) ? argv[1] : JS_UNDEFINED);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2484,7 +2493,7 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JS_CFUNC_DEF("Line", 1, js_line),
         JS_CFUNC_DEF("Spinner", 1, js_spinner),
         JS_CFUNC_DEF("Table", 1, js_table),
-        JS_CFUNC_DEF("TextView", 1, js_textview),
+        JS_CFUNC_DEF("RichText", 1, js_richtext),
         JS_CFUNC_DEF("animate", 3, js_animate),
         JS_CFUNC_DEF("stop", 2, js_stop),
         JS_CFUNC_DEF("isAnimating", 2, js_isAnimating),

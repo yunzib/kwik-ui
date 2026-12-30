@@ -51,7 +51,7 @@ docsite: textarea（五节：非受控读写 / ref 绑定与 onChange / 外观�
 - **Ctrl+A** 全选 / **Ctrl+X** 剪选区（无选区/只读不操作；onChange 触发）
 - **Ctrl+C**：有选区复制选区，无选区复制全值（旧语义兼容）
 - 编辑/键盘导航即折叠选区
-- 与 Text `selectable` / TextView / Input 共用全树唯一选区
+- 与 Text `selectable` / RichText / Input 共用全树唯一选区
 
 ## 数据读写
 

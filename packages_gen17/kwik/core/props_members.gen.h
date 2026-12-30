@@ -177,6 +177,16 @@ template <> struct PropsMembers<RadioGroupProps> {
     }
 };
 
+template <> struct PropsMembers<RichTextProps> {
+    static constexpr std::size_t count = 8;
+    template <typename F> static void each(F &&f, RichTextProps &p) {
+        f("content", p.content), f("selectable", p.selectable), f("lineHeight", p.lineHeight), f("textAlign", p.textAlign), f("selectionColor", p.selectionColor), f("selectionPadY", p.selectionPadY), f("linkColor", p.linkColor), f("highlightColor", p.highlightColor);
+    }
+    template <typename F> static void each2(F &&f, const RichTextProps &a, const RichTextProps &b) {
+        f("content", a.content, b.content), f("selectable", a.selectable, b.selectable), f("lineHeight", a.lineHeight, b.lineHeight), f("textAlign", a.textAlign, b.textAlign), f("selectionColor", a.selectionColor, b.selectionColor), f("selectionPadY", a.selectionPadY, b.selectionPadY), f("linkColor", a.linkColor, b.linkColor), f("highlightColor", a.highlightColor, b.highlightColor);
+    }
+};
+
 template <> struct PropsMembers<ScrollViewProps> {
     static constexpr std::size_t count = 7;
     template <typename F> static void each(F &&f, ScrollViewProps &p) {
@@ -287,6 +297,16 @@ template <> struct PropsMembers<TextContent> {
     }
 };
 
+template <> struct PropsMembers<TextEditorProps> {
+    static constexpr std::size_t count = 15;
+    template <typename F> static void each(F &&f, TextEditorProps &p) {
+        f("content", p.content), f("value", p.value), f("placeholder", p.placeholder), f("placeholderFontSize", p.placeholderFontSize), f("placeholderColor", p.placeholderColor), f("cursorColor", p.cursorColor), f("selectionColor", p.selectionColor), f("selectionPadY", p.selectionPadY), f("focusedBorderColor", p.focusedBorderColor), f("maxLength", p.maxLength), f("readOnly", p.readOnly), f("lineHeight", p.lineHeight), f("textAlign", p.textAlign), f("linkColor", p.linkColor), f("highlightColor", p.highlightColor);
+    }
+    template <typename F> static void each2(F &&f, const TextEditorProps &a, const TextEditorProps &b) {
+        f("content", a.content, b.content), f("value", a.value, b.value), f("placeholder", a.placeholder, b.placeholder), f("placeholderFontSize", a.placeholderFontSize, b.placeholderFontSize), f("placeholderColor", a.placeholderColor, b.placeholderColor), f("cursorColor", a.cursorColor, b.cursorColor), f("selectionColor", a.selectionColor, b.selectionColor), f("selectionPadY", a.selectionPadY, b.selectionPadY), f("focusedBorderColor", a.focusedBorderColor, b.focusedBorderColor), f("maxLength", a.maxLength, b.maxLength), f("readOnly", a.readOnly, b.readOnly), f("lineHeight", a.lineHeight, b.lineHeight), f("textAlign", a.textAlign, b.textAlign), f("linkColor", a.linkColor, b.linkColor), f("highlightColor", a.highlightColor, b.highlightColor);
+    }
+};
+
 template <> struct PropsMembers<TextStyleToken> {
     static constexpr std::size_t count = 2;
     template <typename F> static void each(F &&f, TextStyleToken &p) {
@@ -304,16 +324,6 @@ template <> struct PropsMembers<TextTheme> {
     }
     template <typename F> static void each2(F &&f, const TextTheme &a, const TextTheme &b) {
         f("heading", a.heading, b.heading), f("body", a.body, b.body), f("caption", a.caption, b.caption);
-    }
-};
-
-template <> struct PropsMembers<TextViewProps> {
-    static constexpr std::size_t count = 15;
-    template <typename F> static void each(F &&f, TextViewProps &p) {
-        f("content", p.content), f("value", p.value), f("placeholder", p.placeholder), f("placeholderFontSize", p.placeholderFontSize), f("placeholderColor", p.placeholderColor), f("cursorColor", p.cursorColor), f("selectionColor", p.selectionColor), f("selectionPadY", p.selectionPadY), f("focusedBorderColor", p.focusedBorderColor), f("maxLength", p.maxLength), f("readOnly", p.readOnly), f("lineHeight", p.lineHeight), f("textAlign", p.textAlign), f("linkColor", p.linkColor), f("highlightColor", p.highlightColor);
-    }
-    template <typename F> static void each2(F &&f, const TextViewProps &a, const TextViewProps &b) {
-        f("content", a.content, b.content), f("value", a.value, b.value), f("placeholder", a.placeholder, b.placeholder), f("placeholderFontSize", a.placeholderFontSize, b.placeholderFontSize), f("placeholderColor", a.placeholderColor, b.placeholderColor), f("cursorColor", a.cursorColor, b.cursorColor), f("selectionColor", a.selectionColor, b.selectionColor), f("selectionPadY", a.selectionPadY, b.selectionPadY), f("focusedBorderColor", a.focusedBorderColor, b.focusedBorderColor), f("maxLength", a.maxLength, b.maxLength), f("readOnly", a.readOnly, b.readOnly), f("lineHeight", a.lineHeight, b.lineHeight), f("textAlign", a.textAlign, b.textAlign), f("linkColor", a.linkColor, b.linkColor), f("highlightColor", a.highlightColor, b.highlightColor);
     }
 };
 

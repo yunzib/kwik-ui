@@ -46,9 +46,10 @@ void stopAnim(ActiveAnimation &anim, bool writeFinal) {
 }
 
 /// 通知组完成（如果组内所有动画都已完成）
-void notifyGroupComplete(AnimationEngine &engine, std::uint64_t groupId,
+void notifyGroupComplete(std::uint64_t groupId,
                          std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> &groups,
                          std::unordered_map<std::uint64_t, AnimationCallback> &callbacks,
+                         std::unordered_map<std::uint64_t, bool> &allCompleted,
                          const std::vector<std::unique_ptr<ActiveAnimation>> &anims) {
     auto git = groups.find(groupId);
     if (git == groups.end()) return;
@@ -60,19 +61,20 @@ void notifyGroupComplete(AnimationEngine &engine, std::uint64_t groupId,
         if (it != anims.end()) return;    // 还有未完成的
     }
 
-    // 所有完成 → 先摘除组条目与回调，最后触发回调。原版只清 callbacks，
-    // groups_ 条目永久残留 = 每次 startMulti 泄漏一个 map 节点 + vector；
-    // 且"先触发回调再 erase"在回调内 startMulti（带 onComplete）重入时，
-    // 插入会使 erase 所持迭代器因 rehash 失效（UB）——摘除提前、回调殿后。
-    // 组条目擦除对外零行为差：完成后成员动画本就被 erase_if 删除，组操作
-    // （pause/seek/stop 等）对陈旧条目本就是 findAnim 落空的 no-op
+    // 所有完成 → 先摘除组条目/回调/完成态，最后触发回调（回调内可重入
+    // startMulti 修改 groups_，摘除提前、回调殿后保证迭代器安全）。
+    bool completed = true;
+    if (auto fit = allCompleted.find(groupId); fit != allCompleted.end()) {
+        completed = fit->second;
+        allCompleted.erase(fit);
+    }
     groups.erase(git);
     AnimationCallback cb;
     if (auto cit = callbacks.find(groupId); cit != callbacks.end()) {
         cb = std::move(cit->second);
         callbacks.erase(cit);
     }
-    if (cb) { cb(AnimationResult{/*completed*/ true}); }
+    if (cb) { cb(AnimationResult{completed}); }
 }
 
 }    // anonymous namespace
@@ -137,11 +139,18 @@ AnimationHandle AnimationEngine::start(const std::string& viewId, const Animatio
 }
 
 AnimationHandle AnimationEngine::startResolved(const std::string& viewId, const AnimationDesc& desc, void* target) {
-    // 若该 viewId + 属性上已有动画 → 先停止旧动画
+    // 若该 viewId + 属性上已有动画 → 先按正常 stop 收口旧动画：
+    // 触发旧 onComplete(completed=false) 并通知所属组，旧 Promise 不悬挂。
+    // 先快照匹配 id 再逐个 stop：回调可能重入 start/stop 修改 animations_
+    std::vector<std::uint64_t> conflicts;
     for (auto& a : animations_) {
         if (a->viewId == viewId && a->prop == desc.prop && a->state != ActiveAnimation::Finished) {
-            a->state = ActiveAnimation::Finished;
+            conflicts.push_back(a->id);
         }
+    }
+    for (auto cid : conflicts) {
+        auto it = findAnim(cid);
+        if (it != animations_.end()) stopAnim(**it, false);
     }
 
     auto anim = std::make_unique<ActiveAnimation>();
@@ -182,7 +191,12 @@ AnimationHandle AnimationEngine::startResolved(const std::string& viewId, const 
 
 AnimationGroup AnimationEngine::startMulti(const std::vector<AnimationDesc> &descs, AnimationCallback onComplete, void* root) {
     std::uint64_t groupId = nextId_++;    // 组 ID 与动画 ID 共享同一个计数器
+    if (descs.empty()) {
+        if (onComplete) onComplete(AnimationResult{/*completed*/ true});
+        return AnimationGroup{.id = groupId};
+    }
     std::vector<std::uint64_t> animIds;
+    groupAllCompleted_[groupId] = true;
 
     // 同批按 viewId 缓存一次 findById：N 条动画 / 多属性同目标时不再 N 次全树扫
     std::unordered_map<std::string, void *> targetCache;
@@ -199,10 +213,13 @@ AnimationGroup AnimationEngine::startMulti(const std::vector<AnimationDesc> &des
         // 将动画绑定到组
         animToGroup_[handle.id] = groupId;
 
-        // 每个动画完成时检查整组是否完成
+        // 每个动画完成时标记组结果并检查整组是否完成
         auto *animPtr = findAnim(handle.id)->get();
-        animPtr->onComplete = [this, groupId](const AnimationResult &) {
-            notifyGroupComplete(*this, groupId, groups_, groupCallbacks_, animations_);
+        animPtr->onComplete = [this, groupId](const AnimationResult &result) {
+            if (!result.completed) {
+                if (auto it = groupAllCompleted_.find(groupId); it != groupAllCompleted_.end()) it->second = false;
+            }
+            notifyGroupComplete(groupId, groups_, groupCallbacks_, groupAllCompleted_, animations_);
         };
     }
 
@@ -248,12 +265,22 @@ void AnimationEngine::setDirection(std::uint64_t id, AnimDirection dir) {
 void AnimationEngine::stopAllGroup(std::uint64_t groupId) {
     auto git = groups_.find(groupId);
     if (git == groups_.end()) return;
-    for (auto id : git->second) { stop(id, true); }
+    // 快照组内 id：stop 触发 onComplete→notifyGroupComplete 会擦除 groups_
+    // 条目/回调重入修改 map，直接遍历 git->second 是 UAF
+    std::vector<std::uint64_t> ids = git->second;
+    for (auto id : ids) { stop(id, true); }
 }
 
 void AnimationEngine::stopAll() {
+    // 快照活跃 id：onComplete 回调可能重入 start/stop 导致 animations_ 扩容失效
+    std::vector<std::uint64_t> ids;
+    ids.reserve(animations_.size());
     for (auto& a : animations_) {
-        if (a->state != ActiveAnimation::Finished) { stopAnim(*a, true); }
+        if (a->state != ActiveAnimation::Finished) ids.push_back(a->id);
+    }
+    for (auto id : ids) {
+        auto it = findAnim(id);
+        if (it != animations_.end()) stopAnim(**it, true);
     }
 }
 
@@ -262,23 +289,35 @@ void AnimationEngine::stopAll() {
 // ═══════════════════════════════════════════════════════════════════════════
 
 void AnimationEngine::stopByView(const std::string& viewId) {
+    std::vector<std::uint64_t> ids;
     for (auto& a : animations_) {
-        if (a->viewId == viewId && a->state != ActiveAnimation::Finished)
-            stopAnim(*a, false);    // JS stop() = 停在原地（不写期末值，往复动画不瞬跳端点）
+        if (a->viewId == viewId && a->state != ActiveAnimation::Finished) ids.push_back(a->id);
+    }
+    for (auto id : ids) {
+        auto it = findAnim(id);
+        if (it != animations_.end()) stopAnim(**it, false);    // 停在原地（不写期末值）
     }
 }
 
 void AnimationEngine::stopByTarget(const void* target) {
+    std::vector<std::uint64_t> ids;
     for (auto& a : animations_) {
-        if (a->target_ == target && a->state != ActiveAnimation::Finished)
-            stopAnim(*a, false);    // 目标将析构：不写期末值（writeFinal 经 target 写属性即悬垂写）
+        if (a->target_ == target && a->state != ActiveAnimation::Finished) ids.push_back(a->id);
+    }
+    for (auto id : ids) {
+        auto it = findAnim(id);
+        if (it != animations_.end()) stopAnim(**it, false);    // 目标将析构：不写期末值
     }
 }
 
 void AnimationEngine::stopByViewAndProp(const std::string& viewId, PropId prop) {
+    std::vector<std::uint64_t> ids;
     for (auto& a : animations_) {
-        if (a->viewId == viewId && a->prop == prop && a->state != ActiveAnimation::Finished)
-            stopAnim(*a, false);    // 同上：停在当前插值位置
+        if (a->viewId == viewId && a->prop == prop && a->state != ActiveAnimation::Finished) ids.push_back(a->id);
+    }
+    for (auto id : ids) {
+        auto it = findAnim(id);
+        if (it != animations_.end()) stopAnim(**it, false);    // 同上：停在当前插值位置
     }
 }
 
@@ -338,6 +377,7 @@ std::int64_t AnimationEngine::nextDelayMs(double realtimeSec) const {
 // AnimationEngine — 驱动
 // ═══════════════════════════════════════════════════════════════════════════
 void AnimationEngine::update(double realtimeSec, void* root) {
+    (void)root;
     // ——— Phase 1: Pending → Running 切换 ———
     for (auto &a : animations_) {
         if (a->state == ActiveAnimation::Pending) {
@@ -349,30 +389,42 @@ void AnimationEngine::update(double realtimeSec, void* root) {
     }
 
     // ——— Phase 2: 驱动 Running 状态的动画 ———
-    bool hadLayoutChange = false;
+    // 快照 id 逐项现查：tick 的同步 onComplete 回调可能 start() 新动画使
+    // animations_ 扩容，直接范围 for 引用旧迭代器/元素即 UAF；回调中
+    // stop/start 后的状态以 findAnim 现查为准，新启动动画留待下一帧驱动
+    std::vector<std::uint64_t> runningIds;
+    runningIds.reserve(animations_.size());
     for (auto &a : animations_) {
-        if (a->state == ActiveAnimation::Running) {
-            bool changed = a->tick(realtimeSec);
-            if (changed && (getPropMeta(a->prop).flags & PropFlags::Layout)) { hadLayoutChange = true; }
-        }
+        if (a->state == ActiveAnimation::Running) runningIds.push_back(a->id);
     }
+    bool hadLayoutChange = false;
+    for (auto id : runningIds) {
+        auto it = findAnim(id);
+        if (it == animations_.end()) continue;
+        ActiveAnimation *anim = it->get();
+        if (anim->state != ActiveAnimation::Running) continue;
+        const bool isLayout = (getPropMeta(anim->prop).flags & PropFlags::Layout) != 0;
+        const bool changed = anim->tick(realtimeSec);
+        // tick 内回调可能重入修改容器：此后不再触碰 anim 指针/引用
+        if (changed && isLayout) { hadLayoutChange = true; }
+    }
+    (void)hadLayoutChange;
 
     // ——— Phase 3: 清除 Finished 动画 ———
-    // 需要推迟清除，因为 tick 中可能触发 onComplete 回调，
-    // 回调中可能启动新动画 → 叠代器失效风险。
-    // 清理逻辑移到末尾执行。
-    kwik::erase_if(animations_, [this](auto &a) {
-        if (a->state == ActiveAnimation::Finished) {
-            // 从组中移除
-            auto it = animToGroup_.find(a->id);
-            if (it != animToGroup_.end()) {
-                std::uint64_t gid = it->second;
-                notifyGroupComplete(*this, gid, groups_, groupCallbacks_, animations_);
-                animToGroup_.erase(it);
-            }
-            Log::debug("[AnimationEngine] finished id={}", a->id);
-            return true;    // 删除
+    // 先从 animations_ 摘除 Finished 并收集待通知组，再在容器之外触发
+    // notifyGroupComplete（组回调可能 startMulti 重入扩容 animations_/
+    // rehash groups_），避免 erase_if 迭代器失效。
+    std::vector<std::uint64_t> finishedGroups;
+    kwik::erase_if(animations_, [this, &finishedGroups](auto &a) {
+        if (a->state != ActiveAnimation::Finished) return false;
+        if (auto it = animToGroup_.find(a->id); it != animToGroup_.end()) {
+            finishedGroups.push_back(it->second);
+            animToGroup_.erase(it);
         }
-        return false;
+        Log::debug("[AnimationEngine] finished id={}", a->id);
+        return true;    // 删除
     });
+    for (auto gid : finishedGroups) {
+        notifyGroupComplete(gid, groups_, groupCallbacks_, groupAllCompleted_, animations_);
+    }
 }

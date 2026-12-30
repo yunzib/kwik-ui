@@ -15,8 +15,8 @@ State；轨道/滑块配色支持 `@token` 主题引用。
 {
     "checked": "boolean | ref(state, key)",       // 选中状态 / 双向绑定 (点击即写回)
     "checkedColor": "#rrggbb | @token",           // 选中轨道色 (默认透明 → primary 回填)
-    "uncheckedColor": "#rrggbb | @token",         // 未选中轨道色 (默认透明 → surfaceVariant 回填)
-    "thumbColor": "#rrggbb | @token",             // 滑块颜色 (默认透明 → onSurface 回填)
+    "uncheckedColor": "#rrggbb | @token",         // 未选中轨道色 (默认透明 → outline 回填)
+    "thumbColor": "#rrggbb | @token",             // 滑块颜色 (默认透明 → 选中 onPrimary / 未选亮色 surface·暗色 onSurface 回填)
     "trackHeight": "number",                      // 轨道高度 px (默认 24, 自然宽 48)
     "thumbSize": "number",                        // 滑块直径 px (默认 20)
     "onChange": "(e) => {}"                       // 状态变更回调 e={checked: bool}
@@ -39,7 +39,7 @@ Switch 自身不渲染文字标签：需要标签文字时，由外部
   属性类型化返回，勿与 `"true"` 字符串比较——恒不等）；`setProp(id,
   'checked', v)`（接受 `true/false/"1"/"0"`）
 - **主题 token**：`checkedColor` / `uncheckedColor` / `thumbColor` 可用
-  `@primary` / `@surfaceVariant` / `@onSurface` 引用（需 ThemeProvider 祖先，
+  `@primary` / `@outline` / `@onSurface` 引用（需 ThemeProvider 祖先，
   见 [主题系统](../6.%20主题系统.md)）
 
 ## 关联

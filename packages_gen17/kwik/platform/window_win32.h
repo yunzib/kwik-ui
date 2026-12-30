@@ -66,7 +66,7 @@ public:
 
     // 剪贴板
     bool GetClipboardText(std::string &out) override;
-    void SetClipboardText(const std::string &text) override;
+    bool SetClipboardText(const std::string &text) override;
     bool GetClipboardCustom(const char *fmtName, std::string &out) override;
     bool SetClipboardCustom(const char *fmtName, const std::string &bytes) override;
 
@@ -80,8 +80,8 @@ private:
     bool ApplyIconPath(const std::string &path);
     /// 从 exe 资源段按 ID 加载图标并应用（app.rc 的 ICON；失败返回 false）
     bool ApplyIconResource(int id);
-    /// 应用图标句柄对（替换成员 + WM_SETICON + 类图标 + 释放旧句柄）——
-    /// 文件/资源两条加载路径共用
+    /// 应用图标句柄对（替换成员 + 仅本窗 WM_SETICON + 释放旧句柄）——
+    /// 文件/资源两条加载路径共用；不写共享窗口类图标
     bool ApplyIconHandles(HICON big, HICON small);
     /// 当前窗口显示系数 S（工作区 ÷ 基准屏，与 GetSize 同源）
     float CurrentS0() const;
@@ -97,8 +97,8 @@ private:
     int designHeight_ = 600;        // Create() 传入的原始逻辑高度（缩放前）
     WindowDecoration decoration_ = WindowDecoration::Normal;
     std::vector<DragRegion> dragRegions_;    // 无边框拖拽区（逻辑像素、窗口坐标）
-    HICON hIconLarge_ = nullptr;             // 窗口/任务栏大图标（WM_SETICON + 类图标）
-    HICON hIconSmall_ = nullptr;             // 标题栏/Alt-Tab 小图标
+    HICON hIconLarge_ = nullptr;             // 窗口/任务栏大图标（仅 WM_SETICON，每窗独立）
+    HICON hIconSmall_ = nullptr;             // 标题栏/Alt-Tab 小图标（仅 WM_SETICON，每窗独立）
     std::uint8_t windowState_ = 0;                // 0=普通 1=最大化 2=最小化（变化时发 WindowStateChanged）
     RawEventCallback rawCallback_ = nullptr;
     float grabRelX_ = 0.5f;   // 抓取点在窗口内的归一化位置（0~1）：ENTERSIZEMOVE 时记录，

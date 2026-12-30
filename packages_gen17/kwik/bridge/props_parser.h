@@ -58,7 +58,8 @@ RadioGroupProps parseRadioGroupProps(const JSValueRef &props);
 CheckboxProps parseCheckboxProps(const JSValueRef &props);
 TextAreaProps parseTextAreaProps(const JSValueRef &props);
 DropdownProps parseDropdownProps(const JSValueRef &props);
-TextViewProps parseTextViewProps(const JSValueRef &props);
+RichTextProps parseRichTextProps(const JSValueRef &props);
+TextEditorProps parseTextEditorProps(const JSValueRef &props);
 DateTimePickerProps parseDateTimePickerProps(const JSValueRef &props);
 
 // ============================================================================
@@ -358,7 +359,8 @@ SwitchProps parseSwitchProps(PropsExtractor &ex);
 LineProps parseLineProps(PropsExtractor &ex);
 SpinnerProps parseSpinnerProps(PropsExtractor &ex);
 TableProps parseTableProps(PropsExtractor &ex);
-TextViewProps parseTextViewProps(PropsExtractor &ex);
+RichTextProps parseRichTextProps(PropsExtractor &ex);
+TextEditorProps parseTextEditorProps(PropsExtractor &ex);
 TabsProps parseTabsProps(PropsExtractor &ex);
 StackIndexProps parseStackIndexProps(PropsExtractor &ex);
 LayerProps parseLayerProps(PropsExtractor &ex);

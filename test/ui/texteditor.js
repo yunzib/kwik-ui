@@ -1,6 +1,6 @@
-// TextEditor 富文本扩展示例（./example.exe texteditor；需 KWIK_ENABLE_RICHTEXT=ON）
+// TextEditor 富文本扩展示例（./example.exe texteditor；需 KWIK_ENABLE_TEXTEDITOR=ON）
 // 左：可编辑富文本（content runs / Ctrl+B/I/U / 链接 Ctrl+点击 / 撤销）
-// 右：readOnly 只读文档（替代 TextView 阅读态）+ 查找高亮由 C++/JS 命令驱动
+// 右：readOnly 只读文档（替代旧文本阅读态）+ 查找高亮由 C++/JS 命令驱动
 import { Root, Flex, Text, TextEditor, State } from 'kwikui';
 
 const state = new State({ count: 0 });
@@ -24,7 +24,7 @@ const doc = [
     { text: '链接示例：', fontSize: 14, textColor: '#c9d1d9' },
     { text: 'KwiK UI 仓库', fontSize: 14, link: 'https://github.com/metarealm/kwik-ui' },
     { text: '（readOnly 或 Ctrl+点击触发 onLinkClick）\n', fontSize: 14, textColor: '#8b949e' },
-    { text: '中文排版 / 软换行 / 空行 / 行高 / 对齐 与 TextView parity', fontSize: 14, textColor: '#c9d1d9' },
+    { text: '中文排版 / 软换行 / 空行 / 行高 / 对齐 与 RichText/TextEditor 排版一致', fontSize: 14, textColor: '#c9d1d9' },
 ];
 
 const panel = {
@@ -60,7 +60,7 @@ export default () => Root(Flex({
         }),
     ]),
     Flex({ direction: 'column', width: 580, gap: 8 }, [
-        Text({ text: 'TextEditor · readOnly（替代 TextView 只读阅读态）', fontSize: 14, color: '#58a6ff' }),
+        Text({ text: 'TextEditor · readOnly（只读字段态）', fontSize: 14, color: '#58a6ff' }),
         TextEditor({
             id: 'richRead',
             ...panel,

@@ -25,6 +25,7 @@
 
 
 #include "kwik/std_umbrella.h"
+#include "kwik/core/log.h"
 
 /** @brief 数据源种类（JS 快照/View 适配按此分派） */
 enum class SourceKind { Series, Table, Value, Custom };
@@ -926,6 +927,21 @@ struct SourceRegistry::Impl {
         Refresh refresh;
     };
 
+    // 通知任务未执行即被销毁（dispatch 丢任务/队列关闭）时兜底清 pending，
+    // 否则同名源后续通知永久被合并吞掉（界面不再刷新）
+    struct PendingGuard {
+        std::weak_ptr<Impl> weak;
+        std::string name;
+        std::atomic<bool> fired{true};    // 入队成功后置 false；任务开始执行即置 true
+        ~PendingGuard() {
+            if (fired.load(std::memory_order_acquire)) return;
+            if (auto impl = weak.lock()) {
+                std::lock_guard lock(impl->mutex);
+                impl->pending.erase(name);
+            }
+        }
+    };
+
     mutable std::mutex mutex;
     std::unordered_map<std::string, std::shared_ptr<DataSource>> sources;
     std::unordered_map<std::string, std::vector<Attachment>> attachments;
@@ -951,12 +967,16 @@ inline std::function<void()> SourceRegistry::makeNotify(const std::string &name)
         auto impl = weak.lock();
         if (!impl) return;
 
+        auto guard = std::make_shared<Impl::PendingGuard>();
+        guard->weak = weak;
+        guard->name = name;
+
         Dispatch dispatch;
-        std::function<void()> task;
         {
             std::lock_guard lock(impl->mutex);
             // 同名字在途通知合并：一次 flush 最多刷新一次（高频 append 背压）
             if (!impl->pending.insert(name).second) return;
+            guard->fired.store(false, std::memory_order_release);
             const auto stampNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                      std::chrono::steady_clock::now().time_since_epoch())
                                      .count();
@@ -965,25 +985,68 @@ inline std::function<void()> SourceRegistry::makeNotify(const std::string &name)
                    !impl->notifyStampNs.compare_exchange_weak(expected, stampNs, std::memory_order_relaxed)) {
             }
             dispatch = impl->dispatch;
-            task = [weak, name]() {
-                auto impl = weak.lock();
-                if (!impl) return;
-                std::vector<Refresh> refreshes;
+        }
+        std::function<void()> task = [weak, name, guard]() {
+            guard->fired.store(true, std::memory_order_release);
+            auto impl = weak.lock();
+            if (!impl) return;
+            // 只快照 token，逐个回调前按 token 重新确认附件仍存活：
+            // 前一个 refresh 可能触发树重建销毁后续 owner（已 detach），
+            // 直接快照 std::function 会调用悬空 capture-this 回调
+            std::vector<std::uint64_t> tokens;
+            {
+                std::lock_guard lock(impl->mutex);
+                impl->pending.erase(name);
+                auto it = impl->attachments.find(name);
+                if (it != impl->attachments.end()) {
+                    tokens.reserve(it->second.size());
+                    for (const auto &attachment : it->second) tokens.push_back(attachment.token);
+                }
+            }
+            for (std::uint64_t token : tokens) {
+                Refresh refresh;
                 {
                     std::lock_guard lock(impl->mutex);
-                    impl->pending.erase(name);
-                    auto it = impl->attachments.find(name);
-                    if (it != impl->attachments.end()) {
-                        refreshes.reserve(it->second.size());
-                        for (const auto &attachment : it->second) refreshes.push_back(attachment.refresh);
+                    auto nameIt = impl->tokenToName.find(token);
+                    if (nameIt == impl->tokenToName.end()) continue;    // 已被 detach：owner 已销毁
+                    auto attIt = impl->attachments.find(nameIt->second);
+                    if (attIt == impl->attachments.end()) continue;
+                    for (const auto &attachment : attIt->second) {
+                        if (attachment.token == token) {
+                            refresh = attachment.refresh;
+                            break;
+                        }
                     }
                 }
-                for (auto &refresh : refreshes)
-                    if (refresh) refresh();
-            };
+                if (!refresh) continue;
+                try {
+                    refresh();
+                } catch (const std::exception &e) {
+                    Log::error("SourceRegistry refresh '{}' 异常收场: {}", name, e.what());
+                } catch (...) {
+                    Log::error("SourceRegistry refresh '{}' 异常收场: 未知异常", name);
+                }
+            }
+        };
+        if (!dispatch) {
+            task();
+            return;
         }
-        if (dispatch) dispatch(std::move(task));
-        else task();
+        try {
+            dispatch(std::move(task));
+        } catch (const std::exception &e) {
+            Log::error("SourceRegistry dispatch '{}' 异常收场: {}", name, e.what());
+            if (!guard->fired.exchange(true, std::memory_order_acq_rel)) {
+                std::lock_guard lock(impl->mutex);
+                impl->pending.erase(name);
+            }
+        } catch (...) {
+            Log::error("SourceRegistry dispatch '{}' 异常收场: 未知异常", name);
+            if (!guard->fired.exchange(true, std::memory_order_acq_rel)) {
+                std::lock_guard lock(impl->mutex);
+                impl->pending.erase(name);
+            }
+        }
     };
 }
 

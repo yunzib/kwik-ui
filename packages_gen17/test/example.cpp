@@ -39,8 +39,8 @@
 #ifdef KWIK_HAVE_CODEEDITOR
 #include "kwik/ext/codeeditor/interface/codeeditor.h"
 #endif
-#ifdef KWIK_HAVE_RICHTEXT
-#include "kwik/ext/richtext/interface/richtext.h"
+#ifdef KWIK_HAVE_TEXTEDITOR
+#include "kwik/ext/texteditor/interface/texteditor.h"
 #endif
 #include "kwik/render/video_stream.h"
 #include "kwik/core/timer.h"
@@ -671,7 +671,7 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "line") return "../../test/ui/line.js";
         if (arg == "spinner") return "../../test/ui/spinner.js";
         if (arg == "table") return "../../test/ui/table.js";
-        if (arg == "textview") return "../../test/ui/textview.js";
+        if (arg == "richtext") return "../../test/ui/richtext.js";
         if (arg == "button") return "../../test/ui/button.js";
         if (arg == "animation") return "../../test/ui/animation.js";
         if (arg == "tabs") return "../../test/ui/tabs.js";
@@ -690,8 +690,8 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "keyboard") return "../../test/ui/keyboard.js";
         if (arg == "datepicker") return "../../test/ui/datepicker.js";
         if (arg == "chart") return "../../test/ui/chart.js";
-        if (arg == "textview_m0") return "../../test/ui/textview_m0.js";
-        if (arg == "textview_scroll") return "../../test/ui/textview_scroll.js";    // M2 预览：页面滚动 + revealText 查找翻滚
+        if (arg == "richtext_m0") return "../../test/ui/richtext_m0.js";
+        if (arg == "richtext_scroll") return "../../test/ui/richtext_scroll.js";    // 页面滚动 + revealText 查找翻滚
         if (arg == "frameless") return "../../test/ui/frameless.js";    // 无边框窗口：自绘标题栏/拖拽区/窗口控制/任务栏图标
         if (arg == "scope_bench") return "../../test/ui/scope_bench.js";    // 示波器/频谱仪 60Hz 基准
         if (arg == "rotate") return "../../test/ui/rotate.js";
@@ -760,7 +760,7 @@ int main(int argc, char *argv[]) {
 #ifdef KWIK_HAVE_CODEEDITOR
     registerCodeEditorElement();    // CodeEditor 扩展（JS 工厂 CodeEditor({...})）
 #endif
-#ifdef KWIK_HAVE_RICHTEXT
+#ifdef KWIK_HAVE_TEXTEDITOR
     registerTextEditorElement();    // TextEditor 扩展（JS 工厂 TextEditor({...})）
 #endif
 

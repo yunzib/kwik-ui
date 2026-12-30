@@ -56,7 +56,7 @@ bool isReservedProp(const std::string &key) {
         return true;
     }
     if (key.size() > 2 && key[0] == 'o' && key[1] == 'n' && key[2] >= 'A' && key[2] <= 'Z') return true;
-    if (key.rfind("__", 0) == 0) return true;    // __bind_* / __g2d_ptr 等内部键
+    if (key.rfind("__", 0) == 0) return true;    // __bind_* / __g2d_owner / __g3d_owner 等内部键
     return false;
 }
 
@@ -163,6 +163,47 @@ std::string trimPropsString(std::string s) {
     while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
     while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
     return s.substr(b, e - b);
+}
+
+// 非抛出数值解析：完整消费 + 有限值才成功。parseViewProps 在 reconcile 正常
+// 路径上执行，不能像 std::stof 那样对非法串抛 C++ 异常（旧实现旧 View 已
+// 析构但 BindingRegistry 未解绑、树半更新）；非法值按未提供处理。
+bool parsePropsFloat(std::string s, float &out, bool allowPx = false) {
+    s = trimPropsString(std::move(s));
+    if (allowPx && s.size() > 2) {
+        std::string suffix = s.substr(s.size() - 2);
+        for (char &c : suffix) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (suffix == "px") s = trimPropsString(s.substr(0, s.size() - 2));
+    }
+    if (s.empty()) return false;
+    char *end = nullptr;
+    double d = std::strtod(s.c_str(), &end);
+    if (end == s.c_str() || *end != '\0' || !std::isfinite(d)) return false;
+    out = static_cast<float>(d);
+    return true;
+}
+
+// "tx,ty" / "tx,ty,rot" / "tx,ty,rot,scale" 非抛出解析（空段/非法数整串拒绝）
+bool parseTransformStringSafe(const std::string &s, Transform &out) {
+    float vals[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    int count = 0;
+    std::size_t start = 0;
+    for (;;) {
+        std::size_t comma = s.find(',', start);
+        std::string part = comma == std::string::npos ? s.substr(start) : s.substr(start, comma - start);
+        if (count >= 4 || !parsePropsFloat(part, vals[count])) return false;
+        ++count;
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    if (count < 1) return false;
+    Transform t;
+    t.translateX = vals[0];
+    if (count >= 2) t.translateY = vals[1];
+    if (count >= 3) t.rotate = vals[2];
+    if (count >= 4) t.scale = vals[3];
+    out = t;
+    return true;
 }
 // 解析单个边距值：数字/数字串 → px；"10%" → pct=0.1；非法值保持 0
 void parseEdgeSide(const JSValueRef &v, float &px, float &pct) {
@@ -311,13 +352,14 @@ ViewProps parseViewProps(PropsExtractor &ex) {
         if (ex.has("width")) {
             auto v = ex.raw().getProperty("width");
             if (v.isString()) {
-                std::string s = v.toString();
+                std::string s = trimPropsString(v.toString());
                 if (s.size() > 1 && s.back() == '%') {
-                    float pct = std::stof(s.substr(0, s.size() - 1)) / 100.0f;    // "50%" → 0.5
-                    if (std::isfinite(pct)) result.widthPct = pct;    // "nan%" 串拒绝
+                    float pct = 0;
+                    if (parsePropsFloat(s.substr(0, s.size() - 1), pct, false))
+                        result.widthPct = pct / 100.0f;    // "50%" → 0.5；非法串忽略
                 } else {
-                    float px = std::stof(s);    // 非百分比字符串按 px 数字解析
-                    if (std::isfinite(px)) result.width = px;    // "nan"/"inf" 串拒绝
+                    float px = 0;
+                    if (parsePropsFloat(s, px, true)) result.width = px;    // 非百分比字符串按 px 数字解析
                 }
             } else if (v.isNumber()) {
                 float f = v.toFloat();
@@ -330,13 +372,14 @@ ViewProps parseViewProps(PropsExtractor &ex) {
         if (ex.has("height")) {
             auto v = ex.raw().getProperty("height");
             if (v.isString()) {
-                std::string s = v.toString();
+                std::string s = trimPropsString(v.toString());
                 if (s.size() > 1 && s.back() == '%') {
-                    float pct = std::stof(s.substr(0, s.size() - 1)) / 100.0f;
-                    if (std::isfinite(pct)) result.heightPct = pct;
+                    float pct = 0;
+                    if (parsePropsFloat(s.substr(0, s.size() - 1), pct, false))
+                        result.heightPct = pct / 100.0f;
                 } else {
-                    float px = std::stof(s);
-                    if (std::isfinite(px)) result.height = px;
+                    float px = 0;
+                    if (parsePropsFloat(s, px, true)) result.height = px;
                 }
             } else if (v.isNumber()) {
                 float f = v.toFloat();
@@ -425,6 +468,10 @@ ViewProps parseViewProps(PropsExtractor &ex) {
             if (!result.transform) result.transform = Transform{};
             result.transform->rotate = tmp;
         }
+        if (ex.get("translateX", tmp) && std::isfinite(tmp)) {
+            if (!result.transform) result.transform = Transform{};
+            result.transform->translateX = tmp;
+        }
         if (ex.get("translateY", tmp) && std::isfinite(tmp)) {
             if (!result.transform) result.transform = Transform{};
             result.transform->translateY = tmp;
@@ -432,32 +479,11 @@ ViewProps parseViewProps(PropsExtractor &ex) {
     }
 
     if (ex.has("transform")) {
-        // transform 序列化为 "tx,ty,rot,scale"（逗号分隔，向后兼容 "tx,ty"）
+        // transform 序列化为 "tx,ty,rot,scale"（逗号分隔，向后兼容 "tx,ty"）；
+        // 非抛出解析，非法串整串拒绝
         std::string s = ex.raw().getProperty("transform").toString();
         Transform t;
-        std::size_t c1 = s.find(',');
-        if (c1 == std::string::npos) {
-            t.translateX = std::stof(s);
-        } else {
-            t.translateX = std::stof(s.substr(0, c1));
-            std::size_t c2 = s.find(',', c1 + 1);
-            if (c2 == std::string::npos) {
-                t.translateY = std::stof(s.substr(c1 + 1));
-            } else {
-                t.translateY = std::stof(s.substr(c1 + 1, c2 - c1 - 1));
-                std::size_t c3 = s.find(',', c2 + 1);
-                if (c3 == std::string::npos) {
-                    t.rotate = std::stof(s.substr(c2 + 1));
-                } else {
-                    t.rotate = std::stof(s.substr(c2 + 1, c3 - c2 - 1));
-                    t.scale = std::stof(s.substr(c3 + 1));
-                }
-            }
-        }
-        // NaN/±Inf 拒绝（"nan" 串可被 stof 正常解析）：transform 会进
-        // AABB/命中数学，非有限值沿图形链传播
-        if (std::isfinite(t.translateX) && std::isfinite(t.translateY) && std::isfinite(t.rotate) && std::isfinite(t.scale))
-            result.transform = t;
+        if (parseTransformStringSafe(s, t)) result.transform = t;
     }
 
     if (ex.has("shadow")) result.shadow = parseShadow(ex.raw().getProperty("shadow").toString());
@@ -860,10 +886,11 @@ InputProps parseInputProps(PropsExtractor &ex) {
         ip.isNumber   = (t == "number");
         if (!ip.isPassword && !ip.isNumber && t != "text") ex.warnEnum("type", t);
     }
-    // 数字模式约束 (optional, 未写则不生效)
-    if (ex.has("min"))  ip.min  = ex.raw().getProperty("min").toFloat();
-    if (ex.has("max"))  ip.max  = ex.raw().getProperty("max").toFloat();
-    if (ex.has("step")) ip.step = ex.raw().getProperty("step").toFloat();
+    // 数字模式约束 (optional, 未写则不生效)；走 get<float> 有限性拒绝（NaN/Inf 不落）
+    float num = 0;
+    if (ex.get("min", num)) ip.min = num;
+    if (ex.get("max", num)) ip.max = num;
+    if (ex.get("step", num)) ip.step = num;
     return ip;
 }
 
@@ -1053,10 +1080,85 @@ TableProps parseTableProps(PropsExtractor &ex) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// parseTextViewProps
 // ═══════════════════════════════════════════════════════════════════════════
-TextViewProps parseTextViewProps(PropsExtractor &ex) {
-    TextViewProps r;
+// parseRichTextProps / parseTextEditorProps
+// ═══════════════════════════════════════════════════════════════════════════
+static std::vector<TextRun> parseTextRuns(PropsExtractor &ex) {
+    std::vector<TextRun> out;
+    if (!ex.has("content")) return out;
+    auto arr = ex.raw().getProperty("content");
+    if (!arr.isArray()) return out;
+    int len = arr.getArrayLength();
+    for (int i = 0; i < len; ++i) {
+        auto item = arr.getArrayElement(i);
+        if (!item.isObject()) continue;
+        PropsExtractor iex(item);
+        TextRun run;
+        iex.get("text", run.text);
+        iex.get("fontSize", run.style.fontSize);
+        iex.getEnum("fontWeight", run.style.fontWeight,
+                    {
+                        {"thin", FontWeight::Thin},
+                        {"extralight", FontWeight::ExtraLight},
+                        {"light", FontWeight::Light},
+                        {"normal", FontWeight::Normal},
+                        {"regular", FontWeight::Normal},
+                        {"medium", FontWeight::Medium},
+                        {"semibold", FontWeight::SemiBold},
+                        {"bold", FontWeight::Bold},
+                        {"extrabold", FontWeight::ExtraBold},
+                        {"black", FontWeight::Black},
+                        {"100", FontWeight::Thin},
+                        {"200", FontWeight::ExtraLight},
+                        {"300", FontWeight::Light},
+                        {"400", FontWeight::Normal},
+                        {"500", FontWeight::Medium},
+                        {"600", FontWeight::SemiBold},
+                        {"700", FontWeight::Bold},
+                        {"800", FontWeight::ExtraBold},
+                        {"900", FontWeight::Black},
+                    });
+        iex.getEnum("fontStyle", run.style.fontStyle,
+                    {{"italic", FontStyle::Italic},
+                     {"oblique", FontStyle::Oblique},
+                     {"normal", FontStyle::Normal}});
+        iex.get("textColor", run.style.textColor);
+        iex.get("underline", run.style.underline);
+        iex.get("strikethrough", run.style.strikethrough);
+        iex.get("link", run.link);
+        out.push_back(std::move(run));
+    }
+    return out;
+}
+
+static int parseTextAlignValue(PropsExtractor &ex) {
+    int align = 0;
+    if (ex.has("textAlign")) {
+        std::string ta;
+        ex.get("textAlign", ta);
+        if (ta == "center" || ta == "middle")
+            align = 1;
+        else if (ta == "right" || ta == "end")
+            align = 2;
+    }
+    return align;
+}
+
+RichTextProps parseRichTextProps(PropsExtractor &ex) {
+    RichTextProps r;
+    r.content = parseTextRuns(ex);
+    ex.get("selectable", r.selectable);
+    ex.get("selectionColor", r.selectionColor);
+    ex.get("selectionPadY", r.selectionPadY);
+    ex.get("linkColor", r.linkColor);
+    ex.get("highlightColor", r.highlightColor);
+    ex.get("lineHeight", r.lineHeight);
+    r.textAlign = parseTextAlignValue(ex);
+    return r;
+}
+
+TextEditorProps parseTextEditorProps(PropsExtractor &ex) {
+    TextEditorProps r;
     ex.get("value", r.value);
     ex.get("cursorColor", r.cursorColor);
     ex.get("selectionColor", r.selectionColor);
@@ -1070,75 +1172,21 @@ TextViewProps parseTextViewProps(PropsExtractor &ex) {
     ex.get("linkColor", r.linkColor);
     ex.get("highlightColor", r.highlightColor);
     ex.get("lineHeight", r.lineHeight);
-    if (ex.has("textAlign")) {
-        std::string ta;
-        ex.get("textAlign", ta);
-        if (ta == "center" || ta == "middle")
-            r.textAlign = 1;
-        else if (ta == "right" || ta == "end")
-            r.textAlign = 2;
-        else
-            r.textAlign = 0;
-    }
-
-    // ── 解析 content 数组 ──
-    if (ex.has("content")) {
-        auto arr = ex.raw().getProperty("content");
-        if (arr.isArray()) {
-            int len = arr.getArrayLength();
-            for (int i = 0; i < len; ++i) {
-                auto item = arr.getArrayElement(i);
-                if (!item.isObject()) continue;
-
-                PropsExtractor iex(item);
-                TextRun run;
-
-                iex.get("text", run.text);
-                iex.get("fontSize", run.style.fontSize);
-
-                iex.getEnum("fontWeight", run.style.fontWeight,
-                            {
-                                {"thin", FontWeight::Thin},
-                                {"extralight", FontWeight::ExtraLight},
-                                {"light", FontWeight::Light},
-                                {"normal", FontWeight::Normal},
-                                {"regular", FontWeight::Normal},
-                                {"medium", FontWeight::Medium},
-                                {"semibold", FontWeight::SemiBold},
-                                {"bold", FontWeight::Bold},
-                                {"extrabold", FontWeight::ExtraBold},
-                                {"black", FontWeight::Black},
-                                {"100", FontWeight::Thin},
-                                {"200", FontWeight::ExtraLight},
-                                {"300", FontWeight::Light},
-                                {"400", FontWeight::Normal},
-                                {"500", FontWeight::Medium},
-                                {"600", FontWeight::SemiBold},
-                                {"700", FontWeight::Bold},
-                                {"800", FontWeight::ExtraBold},
-                                {"900", FontWeight::Black},
-                            });
-                iex.getEnum("fontStyle", run.style.fontStyle,
-                            {{"italic", FontStyle::Italic},
-                             {"oblique", FontStyle::Oblique},
-                             {"normal", FontStyle::Normal}});
-                iex.get("textColor", run.style.textColor);
-                iex.get("underline", run.style.underline);
-                iex.get("strikethrough", run.style.strikethrough);
-                iex.get("link", run.link);
-
-                r.content.push_back(std::move(run));
-            }
-        }
-    }
+    r.textAlign = parseTextAlignValue(ex);
+    r.content = parseTextRuns(ex);
     return r;
 }
 
-// TextViewProps parseTextViewProps(const JSValueRef &pv) — JSValueRef 兼容重载
-TextViewProps parseTextViewProps(const JSValueRef &pv) {
+RichTextProps parseRichTextProps(const JSValueRef &pv) {
     TypedPropMap meta;
     PropsExtractor ex(pv, &meta);
-    return parseTextViewProps(ex);
+    return parseRichTextProps(ex);
+}
+
+TextEditorProps parseTextEditorProps(const JSValueRef &pv) {
+    TypedPropMap meta;
+    PropsExtractor ex(pv, &meta);
+    return parseTextEditorProps(ex);
 }
 
 // ════════════════════════════════════════════════════════
@@ -1385,9 +1433,10 @@ SpinBoxProps parseSpinBoxProps(PropsExtractor &ex) {
     ex.get("cursorColor", sp.cursorColor);
     ex.get("focusedBorderColor", sp.focusedBorderColor);
     ex.get("readOnly", sp.readOnly);
-    // min/max/step 为 optional, 用 ex.has 模式 (与 Input 数字模式一致)
-    if (ex.has("min"))  sp.min  = ex.raw().getProperty("min").toFloat();
-    if (ex.has("max"))  sp.max  = ex.raw().getProperty("max").toFloat();
-    if (ex.has("step")) sp.step = ex.raw().getProperty("step").toFloat();
+    // min/max/step 为 optional；get<float> 统一拒绝 NaN/Inf（与 Input 数字模式一致）
+    float num = 0;
+    if (ex.get("min", num)) sp.min = num;
+    if (ex.get("max", num)) sp.max = num;
+    if (ex.get("step", num)) sp.step = num;
     return sp;
 }

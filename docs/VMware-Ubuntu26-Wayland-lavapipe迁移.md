@@ -531,7 +531,7 @@ cd build-linux-gcc162/test
 | 类别 | 示例名 |
 |---|---|
 | 基础 2D | `view` `text` `flex` `grid` `stack` `gradient` `line` `g2d` |
-| 组件 | `button` `checkbox` `radiobutton` `slider` `switch` `progress` `spinner` `input` `textarea` `textview` `dropdown` `table` `tabs` `datepicker` `spinbox` `gauge` `progressring` `expansion` `treemenu` `lazylist` `scrollview` |
+| 组件 | `button` `checkbox` `radiobutton` `slider` `switch` `progress` `spinner` `input` `textarea` `richtext` `dropdown` `table` `tabs` `datepicker` `spinbox` `gauge` `progressring` `expansion` `treemenu` `lazylist` `scrollview` |
 | 动效/主题 | `animation` `transition` `rotate` `theme` `glass` `frameless`（自绘标题栏） |
 | 图形/图表 | `g3d`（3D depth 路径） `chart` |
 | 视频 | `video` `video_stream`（C++ 推流） `video_media`（Null player） |

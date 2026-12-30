@@ -19,21 +19,22 @@ FrameSubmit &CommandQueue::currentFrame() {
 }
 
 bool CommandQueue::submit() {
-    std::size_t w = writeIdx_.load(std::memory_order_relaxed);
-    std::size_t r;
+    std::size_t w = 0;
 
-    // 等待 GPU 释放槽位
+    // 等待 GPU 释放槽位（统一以 wakeSeq_ 为等待字：停止/释放都会推进）
     while (true) {
+        const std::uint64_t seq = wakeSeq_.load(std::memory_order_acquire);
         if (stopping_.load(std::memory_order_acquire)) return false;
-        r = releaseIdx_.load(std::memory_order_acquire);
+        w = writeIdx_.load(std::memory_order_relaxed);
+        const std::size_t r = releaseIdx_.load(std::memory_order_acquire);
         if (w - r < kMaxInFlight) break;
-        releaseIdx_.wait(r, std::memory_order_acquire);
+        wakeSeq_.wait(seq, std::memory_order_acquire);
     }
 
     writeIdx_.store(w + 1, std::memory_order_release);
     // 递增唤醒序号：等待方以该序号为等待字，提交与停止共用同一唤醒通道
     wakeSeq_.fetch_add(1, std::memory_order_release);
-    wakeSeq_.notify_one();
+    wakeSeq_.notify_all();
     return true;
 }
 
@@ -77,22 +78,35 @@ void CommandQueue::releaseRead() {
 void CommandQueue::releaseGPU() {
     releaseIdx_.store(releaseIdx_.load(std::memory_order_relaxed) + 1,
                       std::memory_order_release);
-    releaseIdx_.notify_one();
+    // 槽位释放推进统一等待字，唤醒写端背压等待（submit/waitWritable）
+    wakeSeq_.fetch_add(1, std::memory_order_release);
+    wakeSeq_.notify_all();
 }
 
 void CommandQueue::wake() {
     stopping_.store(true, std::memory_order_release);
     // 同步改变等待字：仅 notify 时若接收方尚未进入 wait，唤醒会丢失
     wakeSeq_.fetch_add(1, std::memory_order_release);
-    wakeSeq_.notify_one();
-    releaseIdx_.notify_one();
+    wakeSeq_.notify_all();
+}
+
+void CommandQueue::reset() {
+    // 无并发生产/消费前提：复位游标与前次残留的槽位负载，清除停止状态
+    writeIdx_.store(0, std::memory_order_relaxed);
+    readIdx_.store(0, std::memory_order_relaxed);
+    releaseIdx_.store(0, std::memory_order_release);
+    wakeSeq_.store(0, std::memory_order_release);
+    interrupted_.store(false, std::memory_order_release);
+    stopping_.store(false, std::memory_order_release);
+    pendingIdx_ = 0;
+    for (auto &frame : frames_) frame = FrameSubmit{};
 }
 
 void CommandQueue::interrupt() {
     // 只改等待字 + 中断位，不置 stopping_：处理完 surface 请求后队列继续消费
     interrupted_.store(true, std::memory_order_release);
     wakeSeq_.fetch_add(1, std::memory_order_release);
-    wakeSeq_.notify_one();
+    wakeSeq_.notify_all();
 }
 
 /**
@@ -100,14 +114,16 @@ void CommandQueue::interrupt() {
  *
  * 条件与 submit() 相同（w - releaseIdx < kMaxInFlight），二者幂等：
  * 此处先等一次，submit() 内的等待随后会直接通过。
- * stopping 时返回 false，避免退出阶段死等。
+ * stopping 时返回 false，避免退出阶段死等；等待字用 wakeSeq_ 防
+ * wake() 的 notify 落在“检查停止/槽位”与 wait 之间丢唤醒。
  */
 bool CommandQueue::waitWritable() {
-    std::size_t w = writeIdx_.load(std::memory_order_relaxed);
     while (true) {
+        const std::uint64_t seq = wakeSeq_.load(std::memory_order_acquire);
         if (stopping_.load(std::memory_order_acquire)) return false;
-        std::size_t rel = releaseIdx_.load(std::memory_order_acquire);
+        const std::size_t w = writeIdx_.load(std::memory_order_relaxed);
+        const std::size_t rel = releaseIdx_.load(std::memory_order_acquire);
         if (w - rel < kMaxInFlight) return true;    // 槽位空闲：3 帧窗口内
-        releaseIdx_.wait(rel, std::memory_order_acquire);    // 等渲染线程 releaseGPU
+        wakeSeq_.wait(seq, std::memory_order_acquire);    // 等 releaseGPU 或 wake
     }
 }

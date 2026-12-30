@@ -69,7 +69,7 @@ Input({ type:"number", min:0, max:100, step:5,
 - **Ctrl+A** 全选 / **Ctrl+X** 剪选区（无选区不操作；onChange 触发）
 - **Ctrl+C**：有选区复制选区，无选区复制全值（旧语义兼容）
 - 编辑/键盘导航（方向键、Home/End、输入、删除）即折叠选区
-- 与 Text `selectable` / TextView / TextArea 共用全树唯一选区（他处开
+- 与 Text `selectable` / RichText / TextArea 共用全树唯一选区（他处开
   新选区时自动折叠）
 - **密码模式（type:"password"）不参与选区**（拖选/双击/Ctrl+A/X/C 跳过，
   防掩码串复制歧义；Ctrl+C 不写入剪贴板）
@@ -77,7 +77,7 @@ Input({ type:"number", min:0, max:100, step:5,
 ## 焦点面（focus/blur + Tab 遍历）
 
 - **通报**：`onFocus` / `onBlur` 载荷 `e={mode: "text"|"number"}`（输入模式，
-  与会话快照同源；TextView 等无特征可聚焦件回退 `"text"`）——点选、Tab 键、
+  与会话快照同源；RichText 等无特征可聚焦件回退 `"text"`）——点选、Tab 键、
   程序化聚焦（命令面）、Enter 提交的统一失焦同源经 FocusManager 统一通路
   直派（组件内部聚焦布尔只是渲染反馈，不作为焦点事实源）
 - **Enter 提交**（`onEnter`）：仅回车触发（隐式失焦永不触发），载荷
@@ -89,7 +89,7 @@ Input({ type:"number", min:0, max:100, step:5,
   - `focus(id)`：聚焦指定组件（如同点选；光标随组件内聚逻辑落位）
   - `blur(id?)`：定点失焦（该 id 正持有焦点才收）；缺省失焦当前焦点
   - 聚焦边框/光标反馈由组件自身渲染（程序化聚焦不改组件内聚行为）
-- **Tab 遍历**：Tab 键在 acceptsFocus 表单焦序（Input/TextArea/TextView/
+- **Tab 遍历**：Tab 键在 acceptsFocus 表单焦序（Input/TextArea/TextEditor/
   SpinBox 数字框）顺 W3C DOM 挂载序前移一步，Shift+Tab 后移；头尾环绕，
   无焦点或焦点在非表单节点时前移从首起/后移从末起
 - **失活感知（窗口级）**：应用失焦（点其他应用/系统面板夺前台，win32

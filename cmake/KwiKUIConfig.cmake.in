@@ -37,7 +37,7 @@ target_link_libraries(kwik-ui::kwik INTERFACE Threads::Threads)
 set(_kwik_libs "")
 foreach(_name IN ITEMS
     kwik_ext_video kwik_ext_chart kwik_ext_gauge kwik_ext_g3d kwik_ext_trend
-    kwik_ext_codeeditor kwik_ext_richtext
+    kwik_ext_codeeditor kwik_ext_texteditor
     kwik_app kwik_bridge kwik_element kwik_render kwik_engine kwik_platform
     kwik_event kwik_core kwik_utils TernMath)
     file(GLOB _one "${PACKAGE_PREFIX_DIR}/lib/lib${_name}*.a")

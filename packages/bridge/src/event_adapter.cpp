@@ -20,7 +20,6 @@ import kwik.element.view;
 import kwik.element.table;    // Table — onRowClick 数据源通道
 import kwik.element.table_data_source; // TableDataSource 基类跨 cast
 import kwik.core.data_source;    // DataValue / NamedTableDataSource rowValueAt
-import kwik.element.textview; // TextView::runs — 富文本事件负载
 import kwik.engine.js_value;
 import kwik.core.props; // TextRun, FontWeight, FontStyle
 import kwik.core.types;
@@ -108,39 +107,6 @@ JSValue makePointerEvent(JSContext *ctx, const PointerArgs &a) {
 }
 
 /**
- * @brief 构造 TextView 富文本事件 (runs 数组)
- *
- * 逻辑整体迁移自原 TextView::fireChange_, 字段逐一对齐:
- * [{ text, fontSize, fontWeight, fontStyle, underline, strikethrough, textColor }, ...]
- */
-JSValue makeTextViewRunsEvent(JSContext *ctx, TextView &tv) {
-    JSValue arr = JS_NewArray(ctx);
-    const auto &runs = tv.runs();
-    for (std::size_t i = 0; i < runs.size(); ++i) {
-        auto &run = runs[i];
-        JSValue obj = JS_NewObject(ctx);
-
-        JS_SetPropertyStr(ctx, obj, "text", JS_NewString(ctx, run.text.c_str()));
-
-        char buf[32];
-        kwik_snprintf(buf, sizeof(buf), "%.1f", run.style.fontSize);
-        JS_SetPropertyStr(ctx, obj, "fontSize", JS_NewString(ctx, buf));
-
-        JS_SetPropertyStr(ctx, obj, "fontWeight", JS_NewString(ctx, fontWeightName(run.style.fontWeight)));
-        JS_SetPropertyStr(ctx, obj, "fontStyle", JS_NewString(ctx, fontStyleName(run.style.fontStyle)));
-        JS_SetPropertyStr(ctx, obj, "underline", JS_NewBool(ctx, run.style.underline ? 1 : 0));
-        JS_SetPropertyStr(ctx, obj, "strikethrough", JS_NewBool(ctx, run.style.strikethrough ? 1 : 0));
-
-        auto cs =
-            kwik::format("#{:02X}{:02X}{:02X}", run.style.textColor.r, run.style.textColor.g, run.style.textColor.b);
-        JS_SetPropertyStr(ctx, obj, "textColor", JS_NewString(ctx, cs.c_str()));
-
-        JS_SetPropertyUint32(ctx, arr, static_cast<std::uint32_t>(i), obj);
-    }
-    return arr;
-}
-
-/**
  * @brief 构造 onFocus / onBlur 的 JS 事件参数
  *
  * JS 契约: { mode: "text" | "number" }（输入模式=会话快照；非编辑器 Text）
@@ -161,7 +127,6 @@ JSValue makeFocusEvent(JSContext *ctx, const FocusArgs &a) {
  *   Tabs/Dropdown               → { value: string, index: int }
  *   Slider                      → { value: number }
  *   RadioGroup                  → { value: string }
- *   TextView                    → runs 数组 (payload 仅作触发, 现场拉取)
  *   TreeMenu                    → { checked: string[], count: int }
  *   其余                        → 按 variant 实际类型兜底包装 { value: ... }
  */
@@ -197,8 +162,6 @@ JSValue makeChangeEvent(JSContext *ctx, View &view, const ChangeArgs &a) {
         JS_SetPropertyStr(ctx, obj, "value", JS_NewString(ctx, std::get<std::string>(a.value).c_str()));
         return obj;
     }
-
-    case ElementType::TextView: return makeTextViewRunsEvent(ctx, static_cast<TextView &>(view));
 
     case ElementType::StackIndex: {
         // JS 事件形状: { index: number } (无文本 value)
@@ -466,7 +429,7 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     }
 
     // ── onFocus / onBlur (焦点获得/失去, e={mode 输入模式}; FocusManager 注入直投) ──
-    // 表单校验常用：Input/TextArea/TextView 等可聚焦组件声明即生效。
+    // 表单校验常用：Input/TextArea/RichText/TextEditor 等可聚焦组件声明即生效。
     // 载荷 mode 与会话快照同源（View::publishedTraits()）；旧无参形状升级
     if (auto h = dupHandler(ctx, props, "onFocus")) {
         view.handlers.onFocus = [ctx, h](const FocusArgs &a) { callJs1(ctx, h, makeFocusEvent(ctx, a), "onFocus"); };
@@ -525,7 +488,7 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     bindScroll("onScroll", view.handlers.onScroll);
     bindScroll("onReachEnd", view.handlers.onReachEnd);
 
-    // ── onLinkClick (TextView 行内链接, e={url}) ──
+    // ── onLinkClick (RichText/TextEditor 行内链接, e={url}) ──
     // readOnly 点击 / 编辑态 Ctrl+点击 落在 link run 上触发（编辑态普通
     // 点击仍走光标定位——编辑优先）。url 为 run.link 原样回传
     if (auto h = dupHandler(ctx, props, "onLinkClick")) {

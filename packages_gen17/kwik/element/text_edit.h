@@ -149,7 +149,7 @@ private:
     std::uint64_t revision_ = 0;       ///< 文本修订号
 };
 
-// ── 文档 sidecar 契约（element 定义；ext/richtext 的 RichSidecar 实现）─────────
+// ── 文档 sidecar 契约（element 定义；ext/texteditor 的 RichSidecar 实现）─────────
 /**
  * @brief sidecar 单次变更的撤销/重做单元（不透明多态对象）
  *

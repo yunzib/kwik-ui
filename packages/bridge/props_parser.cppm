@@ -58,7 +58,8 @@ export RadioGroupProps parseRadioGroupProps(const JSValueRef &props);
 export CheckboxProps parseCheckboxProps(const JSValueRef &props);
 export TextAreaProps parseTextAreaProps(const JSValueRef &props);
 export DropdownProps parseDropdownProps(const JSValueRef &props);
-export TextViewProps parseTextViewProps(const JSValueRef &props);
+export RichTextProps parseRichTextProps(const JSValueRef &props);
+export TextEditorProps parseTextEditorProps(const JSValueRef &props);
 export DateTimePickerProps parseDateTimePickerProps(const JSValueRef &props);
 
 // ============================================================================
@@ -358,7 +359,8 @@ export SwitchProps parseSwitchProps(PropsExtractor &ex);
 export LineProps parseLineProps(PropsExtractor &ex);
 export SpinnerProps parseSpinnerProps(PropsExtractor &ex);
 export TableProps parseTableProps(PropsExtractor &ex);
-export TextViewProps parseTextViewProps(PropsExtractor &ex);
+export RichTextProps parseRichTextProps(PropsExtractor &ex);
+export TextEditorProps parseTextEditorProps(PropsExtractor &ex);
 export TabsProps parseTabsProps(PropsExtractor &ex);
 export StackIndexProps parseStackIndexProps(PropsExtractor &ex);
 export LayerProps parseLayerProps(PropsExtractor &ex);

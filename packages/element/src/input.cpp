@@ -383,7 +383,7 @@ bool Input::onEvent(const DispatchEvent &event) {
                                          event.globalX, event.globalY});
         }
         // 双击选词（非密码；连续 Tap 间隔 <400ms 且位移 <6px，事件层
-        // 已产 DoubleTap/JS onDoubleTap；组件保留内联判逐帧同步吞第二击并选词同 Text/TextView）
+        // 已产 DoubleTap/JS onDoubleTap；组件保留内联判逐帧同步吞第二击并选词同 Text/RichText）
         if (!input_.isPassword) {
             std::size_t off = tapCursorByte(event);
             bool dbl = lastTapMs_ != 0 && (event.timestamp - lastTapMs_ < 400)
@@ -456,7 +456,7 @@ bool Input::onEvent(const DispatchEvent &event) {
     case DispatchEvent::Type::KeyAction: {
         if (!focused_) return false;
         std::uint32_t vk = event.keyCode;
-        bool ctrl = (event.modifiers & kKeyModCtrl) != 0;    // bit0=Ctrl（TextView 同款填法）
+        bool ctrl = (event.modifiers & kKeyModCtrl) != 0;    // bit0=Ctrl（RichText 同款填法）
         bool shift = (event.modifiers & kKeyModShift) != 0;   // bit1=Shift → 扩展选区
         switch (vk) {
         case keyValue(Key::Backspace):    // VK_BACK

@@ -215,7 +215,7 @@ const C5 = `// 选区与键盘交互内建，无需额外 API：
 //   Ctrl+A 全选 / Ctrl+X 剪选区 / Ctrl+C 复制 / Ctrl+V 光标处粘贴
 //   Enter 换行；←→↑↓ 行内/行间移动；Home/End 当前行首/行尾；粘贴过滤控制符并遵守 maxLength
 //   Backspace / Delete 删除；编辑即折叠选区；光标 ~530ms 闪烁
-// 选区全树唯一：与 Text / TextView / Input 互斥
+// 选区全树唯一：与 Text / RichText / TextEditor / Input 互斥
 
 TextArea({ value: '单击定位光标\\n拖动可跨行拖选\\n双击选中一个词',
         rows: 5, width: 440 });`;

@@ -99,50 +99,89 @@ VulkanContext::~VulkanContext() {
     drm_ = nullptr;
 #endif
 }
-void VulkanContext::shutdown() {
-    if (vkDevice_ == VK_NULL_HANDLE) return;
-    vkDeviceWaitIdle(vkDevice_);
-    destroyCanvas();    // scFramebuffers_ + depth（SC 图归 swapchain，随链销毁）
-    for (auto &s : imageAvailableSemaphores_)
-        if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
-    imageAvailableSemaphores_.clear();
-    for (auto &s : renderFinishedSemaphores_)
-        if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
-    renderFinishedSemaphores_.clear();
-    for (auto &f : inFlightFences_)
-        if (f != VK_NULL_HANDLE) vkDestroyFence(vkDevice_, f, nullptr);
-    inFlightFences_.clear();
-    if (commandPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(vkDevice_, commandPool_, nullptr);
-    if (indexBufferMemory_ != VK_NULL_HANDLE) {
-        vkDestroyBuffer(vkDevice_, indexBuffer_, nullptr);
-        vkFreeMemory(vkDevice_, indexBufferMemory_, nullptr);
-    }
-    if (vertexBufferMemory_ != VK_NULL_HANDLE) {
-        vkDestroyBuffer(vkDevice_, vertexBuffer_, nullptr);
-        vkFreeMemory(vkDevice_, vertexBufferMemory_, nullptr);
-    }
-    if (renderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(vkDevice_, renderPass_, nullptr);
-    if (renderPassPlain_ != VK_NULL_HANDLE) vkDestroyRenderPass(vkDevice_, renderPassPlain_, nullptr);
-    renderPass_ = renderPassPlain_ = VK_NULL_HANDLE;
-    if (pipelineCache_ != VK_NULL_HANDLE) {
-        vkDestroyPipelineCache(vkDevice_, pipelineCache_, nullptr);
-        pipelineCache_ = VK_NULL_HANDLE;
-    }
-    // [测试专用] golden image：回读缓冲（未开启时恒空）
-    destroyCaptureBuffer();
-
-    cleanupSwapchain();
-    if (vkSurface_ != VK_NULL_HANDLE) vkDestroySurfaceKHR(vkInstance_, vkSurface_, nullptr);
-    if (vkDevice_ != VK_NULL_HANDLE) vkDestroyDevice(vkDevice_, nullptr);
-    if (debugMessenger_ != VK_NULL_HANDLE) {
+void VulkanContext::destroyDebugMessenger() {
+    if (debugMessenger_ == VK_NULL_HANDLE) return;
+    if (vkInstance_ != VK_NULL_HANDLE) {
         auto destroyFn =
             (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(vkInstance_, "vkDestroyDebugUtilsMessengerEXT");
         if (destroyFn) destroyFn(vkInstance_, debugMessenger_, nullptr);
+        else Log::warn("destroyDebugMessenger: vkDestroyDebugUtilsMessengerEXT 入口缺失");
     }
-    if (vkInstance_ != VK_NULL_HANDLE) vkDestroyInstance(vkInstance_, nullptr);
-    vkDevice_ = VK_NULL_HANDLE;
+    debugMessenger_ = VK_NULL_HANDLE;
+}
+
+void VulkanContext::shutdown() {
+    if (vkDevice_ != VK_NULL_HANDLE) {
+        VkResult idle = vkDeviceWaitIdle(vkDevice_);
+        if (idle != VK_SUCCESS)
+            Log::warn("VulkanContext::shutdown: vkDeviceWaitIdle failed {}", static_cast<int>(idle));
+        destroyCanvas();    // scFramebuffers_ + depth（SC 图归 swapchain，随链销毁）
+        for (auto &s : imageAvailableSemaphores_)
+            if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
+        imageAvailableSemaphores_.clear();
+        for (auto &s : renderFinishedSemaphores_)
+            if (s != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, s, nullptr);
+        renderFinishedSemaphores_.clear();
+        for (auto &f : inFlightFences_)
+            if (f != VK_NULL_HANDLE) vkDestroyFence(vkDevice_, f, nullptr);
+        inFlightFences_.clear();
+        if (commandPool_ != VK_NULL_HANDLE) {
+            vkDestroyCommandPool(vkDevice_, commandPool_, nullptr);
+            commandPool_ = VK_NULL_HANDLE;
+        }
+        if (indexBuffer_ != VK_NULL_HANDLE) {
+            vkDestroyBuffer(vkDevice_, indexBuffer_, nullptr);
+            indexBuffer_ = VK_NULL_HANDLE;
+        }
+        if (indexBufferMemory_ != VK_NULL_HANDLE) {
+            vkFreeMemory(vkDevice_, indexBufferMemory_, nullptr);
+            indexBufferMemory_ = VK_NULL_HANDLE;
+        }
+        if (vertexBuffer_ != VK_NULL_HANDLE) {
+            vkDestroyBuffer(vkDevice_, vertexBuffer_, nullptr);
+            vertexBuffer_ = VK_NULL_HANDLE;
+        }
+        if (vertexBufferMemory_ != VK_NULL_HANDLE) {
+            vkFreeMemory(vkDevice_, vertexBufferMemory_, nullptr);
+            vertexBufferMemory_ = VK_NULL_HANDLE;
+        }
+        if (renderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(vkDevice_, renderPass_, nullptr);
+        if (renderPassPlain_ != VK_NULL_HANDLE) vkDestroyRenderPass(vkDevice_, renderPassPlain_, nullptr);
+        renderPass_ = renderPassPlain_ = VK_NULL_HANDLE;
+        if (pipelineCache_ != VK_NULL_HANDLE) {
+            vkDestroyPipelineCache(vkDevice_, pipelineCache_, nullptr);
+            pipelineCache_ = VK_NULL_HANDLE;
+        }
+        // [测试专用] golden image：回读缓冲（未开启时恒空）
+        destroyCaptureBuffer();
+
+        cleanupSwapchain();
+        vkDestroyDevice(vkDevice_, nullptr);
+        vkDevice_ = VK_NULL_HANDLE;
+    }
+
+    // 即使 device 从未建成（initialize 中途失败），instance 级对象也须按依赖
+    // 逆序释放；debug messenger 必须先于 instance 销毁。
+    if (vkSurface_ != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(vkInstance_, vkSurface_, nullptr);
+        vkSurface_ = VK_NULL_HANDLE;
+    }
+    destroyDebugMessenger();
+    if (vkInstance_ != VK_NULL_HANDLE) {
+        vkDestroyInstance(vkInstance_, nullptr);
+        vkInstance_ = VK_NULL_HANDLE;
+    }
+    vkPhysicalDevice_ = VK_NULL_HANDLE;
+    vkQueue_ = VK_NULL_HANDLE;
+    queueFamilyIndex_ = 0;
+    getHostPointerProps_ = nullptr;
+    hostImportAlignment_ = 0;
+    nativeHandle_ = nullptr;
+    justRecreated_ = false;
+    suboptimalPending_ = false;
+    surfaceLostPending_ = false;
 #if defined(KWIK_RENDER_DRM)
-    delete drm_;    // 图像环已在 cleanupSwapchain 释放
+    delete drm_;    // 图像环已在 cleanupSwapchain 释放；部分初始化失败也可收尾
     drm_ = nullptr;
 #endif
 }
@@ -151,6 +190,10 @@ void VulkanContext::shutdown() {
 // ================================================================
 bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int height) {
     depthEnabled_ = enable3D;    // 114：静态声明，pass/framebuffer/depth 全链据此
+    nativeHandle_ = nativeHandle;    // surface lost 自愈重绑同窗口用；rebindSurface 会更新
+    justRecreated_ = false;
+    suboptimalPending_ = false;
+    surfaceLostPending_ = false;
 #if defined(KWIK_RENDER_DRM)
     // DRM 构建：nativeHandle 是 PlatformWindow*（RenderThread 下发），换成
     // KMS 扫描输出端；没有它就无法呈现，直接失败而不是建出不能上屏的链
@@ -177,12 +220,18 @@ bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int
         swapchainExtent_ = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
     }
     auto t0 = std::chrono::steady_clock::now();
-    if (!createInstance(nativeHandle)) return false;
+    if (!createInstance(nativeHandle)) {
+        shutdown();
+        return false;
+    }
     Log::info("[startup] ctx.createInstance = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
 
     auto t1 = std::chrono::steady_clock::now();
-    if (!pickPhysicalDevice()) return false;
+    if (!pickPhysicalDevice()) {
+        shutdown();
+        return false;
+    }
     Log::info("[startup] ctx.pickPhysicalDevice = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count());
 
@@ -194,6 +243,11 @@ bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int
     Log::info("[startup] ctx.createLogicalDevice = {} ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t2).count());
     vkGetDeviceQueue(vkDevice_, queueFamilyIndex_, 0, &vkQueue_);
+    if (vkQueue_ == VK_NULL_HANDLE) {
+        Log::error("initialize: vkGetDeviceQueue 返回空队列");
+        shutdown();
+        return false;
+    }
 
     // ── 管线缓存（§四）：14 条管线工厂共用，加速同源派生（blurH/blurV 等）；
     //    进程内生效，磁盘持久化留作后续 ──
@@ -286,18 +340,21 @@ bool VulkanContext::initialize(void *nativeHandle, bool enable3D, int width, int
 // 短路判断改用 surface 实际尺寸（caps.currentExtent），事件参数 w/h 仅作日志参考；
 // 成功重建后置位 justRecreated_，通知下一成功帧强制全量重绘。
 // ================================================================
-bool VulkanContext::resize(int w, int h) {
+bool VulkanContext::resize(int w, int h, bool force) {
 #if defined(KWIK_RENDER_DRM)
     // KMS mode 固定（面板原生分辨率）：窗口不可缩放，扫描输出图必须与 mode
     // 同尺寸。尺寸事件与当前 extent 不一致也不重建，保持既有图像环。
     (void)w;
     (void)h;
+    (void)force;
     return drm_ && !drm_->images.empty();
 #endif
+    if (vkDevice_ == VK_NULL_HANDLE || vkPhysicalDevice_ == VK_NULL_HANDLE || vkSurface_ == VK_NULL_HANDLE) return false;
     // ── ① 查询 surface 当前真实尺寸（Windows 上 currentExtent 恒为窗口客户区）──
-    VkSurfaceCapabilitiesKHR caps;
+    VkSurfaceCapabilitiesKHR caps{};
     VkResult capsResult = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
     if (capsResult != VK_SUCCESS) {
+        if (capsResult == VK_ERROR_SURFACE_LOST_KHR) surfaceLostPending_ = true;
         Log::error("resize: vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed: {}", static_cast<int>(capsResult),
                    kwik::source_location::current());
         return false;
@@ -319,7 +376,13 @@ bool VulkanContext::resize(int w, int h) {
         extentDefined ? caps.currentExtent.width : (w > 0 ? static_cast<std::uint32_t>(w) : swapchainExtent_.width);
     const std::uint32_t targetH =
         extentDefined ? caps.currentExtent.height : (h > 0 ? static_cast<std::uint32_t>(h) : swapchainExtent_.height);
-    if (swapchain_ != VK_NULL_HANDLE && swapchainExtent_.width == targetW && swapchainExtent_.height == targetH) {
+    if (targetW == 0 || targetH == 0) {
+        Log::error("resize: 无法确定有效 swapchain 尺寸（event {}x{}），拒绝退化重建", w, h,
+                   kwik::source_location::current());
+        return false;
+    }
+    if (!force && swapchain_ != VK_NULL_HANDLE && swapchainExtent_.width == targetW &&
+        swapchainExtent_.height == targetH) {
         Log::debug("resize: extent unchanged {}x{} (event {}x{}), skip", swapchainExtent_.width,
                    swapchainExtent_.height, w, h, kwik::source_location::current());
         return true;
@@ -328,7 +391,11 @@ bool VulkanContext::resize(int w, int h) {
     const std::uint32_t oldW = swapchainExtent_.width;
     const std::uint32_t oldH = swapchainExtent_.height;
 
-    vkDeviceWaitIdle(vkDevice_);
+    VkResult idle = vkDeviceWaitIdle(vkDevice_);
+    if (idle != VK_SUCCESS) {
+        Log::error("resize: vkDeviceWaitIdle failed {}", static_cast<int>(idle), kwik::source_location::current());
+        return false;
+    }
 
     // ── ④ 仅释放 + 重建 swapchain 和 canvas（不碰 sync objects / command buffers）──
     destroyCanvas();
@@ -376,19 +443,22 @@ bool VulkanContext::resize(int w, int h) {
     if (depthEnabled_ && !createDepthImage()) {
         Log::error("resize: depth recreation failed ({}x{})", targetW, targetH, kwik::source_location::current());
         cleanupSwapchain();
+        destroyCanvas();
         return false;
     }
     if (!createScFramebuffers()) {
         Log::error("resize: sc framebuffer recreation failed ({}x{})", targetW, targetH,
                    kwik::source_location::current());
         // 帧缓冲缺失新链同样不可呈现——释放进"无 swapchain"恢复态
-        // （beginFrame 帧首重试，残件由下次 resize 的 destroyCanvas 清理）
         cleanupSwapchain();
+        destroyCanvas();
         return false;
     }
 
     currentImageIndex_ = 0;
     frameIndex_ = 0;
+    suboptimalPending_ = false;
+    surfaceLostPending_ = false;
     justRecreated_ = true;    // ← 下一成功帧强制全量重绘（新链各图 layout UNDEFINED，内容全部失效）
 
     Log::info("resize: recreated swapchain+framebuffers {}x{} → {}x{} (event {}x{})", oldW, oldH, swapchainExtent_.width,
@@ -408,16 +478,21 @@ void VulkanContext::releaseSurface() {
     return;
 #endif
     if (vkDevice_ == VK_NULL_HANDLE) return;
-    vkDeviceWaitIdle(vkDevice_);
+    VkResult idle = vkDeviceWaitIdle(vkDevice_);
+    if (idle != VK_SUCCESS)
+        Log::warn("releaseSurface: vkDeviceWaitIdle failed {}", static_cast<int>(idle));
     destroyCanvas();
     cleanupSwapchain();
     if (vkSurface_ != VK_NULL_HANDLE) {
         vkDestroySurfaceKHR(vkInstance_, vkSurface_, nullptr);
         vkSurface_ = VK_NULL_HANDLE;
     }
-    // 图像数量/尺寸随新 surface 走；resize 的短路比较不能沿用旧值
-    swapchainExtent_ = {0, 0};
-    Log::info("[surface] Vulkan surface 已释放（设备/管线保留）");
+    // 保留最后一次有效 extent：新 surface 在 Wayland 等 currentExtent
+    // undefined 平台若未带尺寸 rebind，需沿用该值，不能归零后 clamp 成 1×1。
+    suboptimalPending_ = false;
+    surfaceLostPending_ = false;
+    Log::info("[surface] Vulkan surface 已释放（设备/管线保留，保留 extent {}x{}）", swapchainExtent_.width,
+              swapchainExtent_.height);
 }
 
 /**
@@ -436,10 +511,17 @@ bool VulkanContext::rebindSurface(void *nativeHandle, int width, int height) {
     (void)height;
     return drm_ && !drm_->images.empty();
 #endif
-    (void)width;
-    (void)height;
     if (vkDevice_ == VK_NULL_HANDLE || vkInstance_ == VK_NULL_HANDLE) return false;
-    vkDeviceWaitIdle(vkDevice_);
+    // 新 surface 的目标尺寸：width/height > 0 时优先采用；<=0 沿用最近有效 extent
+    if (width > 0 && height > 0) {
+        swapchainExtent_ = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
+    }
+    nativeHandle_ = nativeHandle;
+    VkResult idle = vkDeviceWaitIdle(vkDevice_);
+    if (idle != VK_SUCCESS) {
+        Log::error("[surface] vkDeviceWaitIdle failed {}", static_cast<int>(idle));
+        return false;
+    }
     destroyCanvas();
     cleanupSwapchain();
     if (vkSurface_ != VK_NULL_HANDLE) {
@@ -452,15 +534,29 @@ bool VulkanContext::rebindSurface(void *nativeHandle, int width, int height) {
     }
     if (!createSwapchain()) {
         Log::error("[surface] 重建 swapchain 失败");
+        cleanupSwapchain();
         return false;
     }
     // present 等待信号量按图像数索引：新链图像数可能变化，整体重建
-    if (!createRenderFinishedSemaphores()) return false;
-    if (depthEnabled_ && !createDepthImage()) return false;
-    if (!createScFramebuffers()) return false;
+    if (!createRenderFinishedSemaphores()) {
+        cleanupSwapchain();
+        return false;
+    }
+    if (depthEnabled_ && !createDepthImage()) {
+        cleanupSwapchain();
+        destroyCanvas();
+        return false;
+    }
+    if (!createScFramebuffers()) {
+        cleanupSwapchain();
+        destroyCanvas();
+        return false;
+    }
 
     currentImageIndex_ = 0;
     frameIndex_ = 0;
+    suboptimalPending_ = false;
+    surfaceLostPending_ = false;
     justRecreated_ = true;    // 新链内容全部失效 → 下一成功帧全量重绘
     Log::info("[surface] 重建 swapchain 完成 {}x{}", swapchainExtent_.width, swapchainExtent_.height);
     return true;
@@ -495,18 +591,21 @@ bool VulkanContext::createInstance(void *nativeHandle) {
     // 带 pNext 的格式查询。1.1 实例上已核心化，但显式启用无害。
     {
         std::uint32_t n = 0;
-        vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
-        std::vector<VkExtensionProperties> props(n);
-        vkEnumerateInstanceExtensionProperties(nullptr, &n, props.data());
-        auto has = [&props](const char *name) {
-            for (const auto &p : props)
-                if (strcmp(p.extensionName, name) == 0) return true;
-            return false;
-        };
-        for (const char *name :
-             {VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
-              VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME}) {
-            if (has(name)) ext.push_back(name);
+        VkResult enumRes = vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+        if (enumRes == VK_SUCCESS && n > 0) {
+            std::vector<VkExtensionProperties> props(n);
+            enumRes = vkEnumerateInstanceExtensionProperties(nullptr, &n, props.data());
+            if (enumRes != VK_SUCCESS) props.clear();
+            auto has = [&props](const char *name) {
+                for (const auto &p : props)
+                    if (strcmp(p.extensionName, name) == 0) return true;
+                return false;
+            };
+            for (const char *name :
+                 {VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
+                  VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME}) {
+                if (has(name)) ext.push_back(name);
+            }
         }
     }
 #endif
@@ -518,15 +617,19 @@ bool VulkanContext::createInstance(void *nativeHandle) {
 
     // 条件启用 validation layer
     const char *validationLayers[] = {"VK_LAYER_KHRONOS_validation"};
-    std::uint32_t layerCount;
-    vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
-    std::vector<VkLayerProperties> available(layerCount);
-    vkEnumerateInstanceLayerProperties(&layerCount, available.data());
+    std::uint32_t layerCount = 0;
     bool hasValidation = false;
-    for (auto &l : available) {
-        if (strcmp(l.layerName, "VK_LAYER_KHRONOS_validation") == 0) {
-            hasValidation = true;
-            break;
+    VkResult layerEnum = vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+    if (layerEnum == VK_SUCCESS && layerCount > 0) {
+        std::vector<VkLayerProperties> available(layerCount);
+        layerEnum = vkEnumerateInstanceLayerProperties(&layerCount, available.data());
+        if (layerEnum == VK_SUCCESS) {
+            for (auto &l : available) {
+                if (strcmp(l.layerName, "VK_LAYER_KHRONOS_validation") == 0) {
+                    hasValidation = true;
+                    break;
+                }
+            }
         }
     }
     // KWIK_VALIDATION 环境变量覆盖编译期开关：=1 强制开（自查/冒烟），=0 强制关，
@@ -542,9 +645,12 @@ bool VulkanContext::createInstance(void *nativeHandle) {
     }
 
     // 创建实例（若不支持 VK_EXT_debug_utils 则降级重试）
+    vkInstance_ = VK_NULL_HANDLE;
+    bool debugUtilsEnabled = true;
     VkResult instResult = vkCreateInstance(&ci, nullptr, &vkInstance_);
     if (instResult == VK_ERROR_EXTENSION_NOT_PRESENT) {
         ext.pop_back();    // 去掉 VK_EXT_debug_utils
+        debugUtilsEnabled = false;
         ci.enabledExtensionCount = (std::uint32_t)ext.size();
         instResult = vkCreateInstance(&ci, nullptr, &vkInstance_);
     }
@@ -558,20 +664,24 @@ bool VulkanContext::createInstance(void *nativeHandle) {
     // ── 注册 Debug Messenger ──
     auto vkCreateDebugUtilsMessengerEXT =
         (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(vkInstance_, "vkCreateDebugUtilsMessengerEXT");
-    if (vkCreateDebugUtilsMessengerEXT && hasValidation) {
+    if (debugUtilsEnabled && vkCreateDebugUtilsMessengerEXT && hasValidation) {
         VkDebugUtilsMessengerCreateInfoEXT dci{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
         dci.messageSeverity =
             VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
         dci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
                           | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
         dci.pfnUserCallback = debugCallback;
-        if (vkCreateDebugUtilsMessengerEXT(vkInstance_, &dci, nullptr, &debugMessenger_) != VK_SUCCESS) {
+        VkResult messengerResult = vkCreateDebugUtilsMessengerEXT(vkInstance_, &dci, nullptr, &debugMessenger_);
+        if (messengerResult != VK_SUCCESS) {
+            debugMessenger_ = VK_NULL_HANDLE;
             // 验证层仍会运行，但消息无出口；不阻断初始化，仅提示
-            Log::warn("debug messenger 创建失败（验证层输出不可用）");
+            Log::warn("debug messenger 创建失败 result={}（验证层输出不可用）", static_cast<int>(messengerResult));
         }
     }
 
     if (!createSurface(nativeHandle)) {
+        // 部分初始化失败：debug messenger 必须先于 instance 销毁，避免泄漏/校验报错
+        destroyDebugMessenger();
         vkDestroyInstance(vkInstance_, nullptr);
         vkInstance_ = VK_NULL_HANDLE;
         return false;
@@ -587,38 +697,73 @@ bool VulkanContext::createInstance(void *nativeHandle) {
  */
 bool VulkanContext::createSurface(void *nativeHandle) {
     if (vkSurface_ != VK_NULL_HANDLE) return true;
+    auto fail = [](const char *what, VkResult r) {
+        Log::error("createSurface: {} failed {}", what, static_cast<int>(r));
+        return false;
+    };
+    VkResult surfaceResult = VK_SUCCESS;
 #if defined(_WIN32)
+    if (!nativeHandle) {
+        Log::error("createSurface: HWND 为空");
+        return false;
+    }
     VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
     si.hinstance = GetModuleHandle(nullptr);
     si.hwnd = static_cast<HWND>(nativeHandle);
-    if (vkCreateWin32SurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) return false;
+    surfaceResult = vkCreateWin32SurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_);
+    if (surfaceResult != VK_SUCCESS) {
+        vkSurface_ = VK_NULL_HANDLE;
+        return fail("vkCreateWin32SurfaceKHR", surfaceResult);
+    }
 #elif defined(__ANDROID__)
     // Android 原生：nativeHandle 即 ANativeWindow*（窗口壳经
     // GetNativeHandle 下发，glue 的 APP_CMD_INIT_WINDOW 时取得）
     auto *anWindow = static_cast<ANativeWindow *>(nativeHandle);
-    if (!anWindow) return false;
+    if (!anWindow) {
+        Log::error("createSurface: ANativeWindow 为空");
+        return false;
+    }
     VkAndroidSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     si.window = anWindow;
-    if (vkCreateAndroidSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) return false;
+    surfaceResult = vkCreateAndroidSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_);
+    if (surfaceResult != VK_SUCCESS) {
+        vkSurface_ = VK_NULL_HANDLE;
+        return fail("vkCreateAndroidSurfaceKHR", surfaceResult);
+    }
 #elif defined(__OHOS__)
     // 鸿蒙原生：nativeHandle 即 OHNativeWindow*（XComponent surface 回调下发）
     auto *ohWindow = static_cast<OHNativeWindow *>(nativeHandle);
-    if (!ohWindow) return false;
+    if (!ohWindow) {
+        Log::error("createSurface: OHNativeWindow 为空");
+        return false;
+    }
     VkSurfaceCreateInfoOHOS si{VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS};
     si.window = ohWindow;
-    if (vkCreateSurfaceOHOS(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) return false;
+    surfaceResult = vkCreateSurfaceOHOS(vkInstance_, &si, nullptr, &vkSurface_);
+    if (surfaceResult != VK_SUCCESS) {
+        vkSurface_ = VK_NULL_HANDLE;
+        return fail("vkCreateSurfaceOHOS", surfaceResult);
+    }
 #elif defined(__linux__) && defined(KWIK_RENDER_DRM)
     // DRM surfaceless：无 VkSurfaceKHR；呈现走 dma-buf → KMS 页翻转
     (void)nativeHandle;
+    (void)surfaceResult;
 #elif defined(__linux__)
     // Wayland 原生：nativeHandle 即 wl_surface*；wl_display 由 surface 反查，
     // 与窗口后端同一连接（合成器要求 surface 与 display 同源）
     auto *wlSurface = static_cast<wl_surface *>(nativeHandle);
-    if (!wlSurface) return false;
+    if (!wlSurface) {
+        Log::error("createSurface: wl_surface 为空");
+        return false;
+    }
     VkWaylandSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR};
     si.display = wl_proxy_get_display(reinterpret_cast<wl_proxy *>(wlSurface));
     si.surface = wlSurface;
-    if (vkCreateWaylandSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_) != VK_SUCCESS) return false;
+    surfaceResult = vkCreateWaylandSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_);
+    if (surfaceResult != VK_SUCCESS) {
+        vkSurface_ = VK_NULL_HANDLE;
+        return fail("vkCreateWaylandSurfaceKHR", surfaceResult);
+    }
 #endif
     return true;
 }
@@ -633,10 +778,18 @@ bool VulkanContext::pickPhysicalDevice() {
         return false;
     }
     std::vector<VkPhysicalDevice> devs(n);
-    vkEnumeratePhysicalDevices(vkInstance_, &n, devs.data());
+    enumResult = vkEnumeratePhysicalDevices(vkInstance_, &n, devs.data());
+    if (enumResult != VK_SUCCESS || n == 0) {
+        Log::error("pickPhysicalDevice: 二次枚举设备失败 result={} n={}", static_cast<int>(enumResult), n);
+        return false;
+    }
     vkPhysicalDevice_ = devs[0];
     std::uint32_t fn = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(vkPhysicalDevice_, &fn, nullptr);
+    if (fn == 0) {
+        Log::error("pickPhysicalDevice: 设备无队列族");
+        return false;
+    }
     std::vector<VkQueueFamilyProperties> fams(fn);
     vkGetPhysicalDeviceQueueFamilyProperties(vkPhysicalDevice_, &fn, fams.data());
     for (std::uint32_t i = 0; i < fn; i++) {
@@ -647,7 +800,12 @@ bool VulkanContext::pickPhysicalDevice() {
             return true;
 #else
             VkBool32 present = VK_FALSE;
-            vkGetPhysicalDeviceSurfaceSupportKHR(vkPhysicalDevice_, i, vkSurface_, &present);
+            VkResult supportResult = vkGetPhysicalDeviceSurfaceSupportKHR(vkPhysicalDevice_, i, vkSurface_, &present);
+            if (supportResult != VK_SUCCESS) {
+                Log::warn("pickPhysicalDevice: 队列族 {} surface support 查询失败 result={}", i,
+                          static_cast<int>(supportResult));
+                continue;
+            }
             if (present) {
                 queueFamilyIndex_ = i;
                 return true;
@@ -655,7 +813,7 @@ bool VulkanContext::pickPhysicalDevice() {
 #endif
         }
     }
-    Log::error("pickPhysicalDevice: 无图形队列（队列族数={}，设备={}）", fn, n);
+    Log::error("pickPhysicalDevice: 无满足 present 支持的图形队列（队列族数={}，设备={}）", fn, n);
     return false;
 }
 // ================================================================
@@ -670,9 +828,13 @@ bool VulkanContext::createLogicalDevice() {
     std::vector<const char *> exts;
     {
         std::uint32_t n = 0;
-        vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, nullptr);
-        std::vector<VkExtensionProperties> props(n);
-        vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, props.data());
+        VkResult enumRes = vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> props;
+        if (enumRes == VK_SUCCESS && n > 0) {
+            props.resize(n);
+            enumRes = vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, props.data());
+            if (enumRes != VK_SUCCESS) props.clear();
+        }
         auto has = [&props](const char *name) {
             for (const auto &p : props)
                 if (strcmp(p.extensionName, name) == 0) return true;
@@ -709,9 +871,13 @@ bool VulkanContext::createLogicalDevice() {
     {
         const char *off = std::getenv("KWIK_VK_NO_HOST_IMPORT");
         std::uint32_t n = 0;
-        vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, nullptr);
-        std::vector<VkExtensionProperties> props(n);
-        vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, props.data());
+        VkResult enumRes = vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> props;
+        if (enumRes == VK_SUCCESS && n > 0) {
+            props.resize(n);
+            enumRes = vkEnumerateDeviceExtensionProperties(vkPhysicalDevice_, nullptr, &n, props.data());
+            if (enumRes != VK_SUCCESS) props.clear();
+        }
         for (const auto &p : props)
             if (strcmp(p.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0) hostImport = true;
         if (off && off[0] == '1') hostImport = false;
@@ -796,20 +962,38 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
         return std::nullopt;
     }
 #else
-    // ── ⓪' swapchain 缺失（上次 resize 失败遗留）：先尝试重建——缺失态下
-    //    每帧对 NULL 句柄 acquire 属非法调用（画面永久冻结且无法自愈）；
-    //    surface 仍不可用（最小化等）则跳帧，下帧再试 ──
-    if (swapchain_ == VK_NULL_HANDLE) {
-        Log::info("beginFrame: swapchain missing -> try recreate");
-        if (!resize(0, 0)) return std::nullopt;
+    const int recoverW = static_cast<int>(swapchainExtent_.width);
+    const int recoverH = static_cast<int>(swapchainExtent_.height);
+    // ── ⓪'' 上一帧报告过 SURFACE_LOST（acquire/present）：必须销毁重建
+    //    VkSurface + swapchain 链，否则旧 surface 永久失效、画面无法恢复 ──
+    if (surfaceLostPending_) {
+        surfaceLostPending_ = false;
+        Log::info("beginFrame: surface lost pending -> recreate surface + swapchain");
+        if (!rebindSurface(nativeHandle_, recoverW > 0 ? recoverW : 0, recoverH > 0 ? recoverH : 0)) {
+            Log::error("beginFrame: surface recovery failed（下帧按缺失链继续重试）");
+        }
+        return std::nullopt;    // 重建后跳过本帧，下一帧使用新链
     }
-    // ── ⓪ 上一帧报告过 SUBOPTIMAL：surface 与 swapchain 已不匹配 ──
+    // ── ⓪' swapchain/surface 缺失（上次 resize/rebind 失败遗留）：先尝试
+    //    重建——缺失态下每帧对 NULL 句柄 acquire 属非法调用（画面永久冻结
+    //    且无法自愈）；仍不可用（最小化等）则跳帧，下帧再试 ──
+    if (swapchain_ == VK_NULL_HANDLE) {
+        if (vkSurface_ == VK_NULL_HANDLE) {
+            Log::info("beginFrame: surface + swapchain missing -> try rebind");
+            if (!rebindSurface(nativeHandle_, recoverW > 0 ? recoverW : 0, recoverH > 0 ? recoverH : 0))
+                return std::nullopt;
+        } else {
+            Log::info("beginFrame: swapchain missing -> try recreate");
+            if (!resize(0, 0)) return std::nullopt;
+        }
+    }
+    // ── ⓪ 上一帧报告过 SUBOPTIMAL/OUT_OF_DATE：surface 与 swapchain 已不匹配 ──
     // 主动重建（resize 内部以 caps.currentExtent 为准，参数仅作日志），
     // 本帧跳过；重建置位 justRecreated_，下一帧强制全量重绘。
     if (suboptimalPending_) {
         suboptimalPending_ = false;
-        Log::info("beginFrame: suboptimal pending -> recreate swapchain");
-        resize(0, 0);
+        Log::info("beginFrame: suboptimal/out-of-date pending -> recreate swapchain");
+        resize(0, 0, true);    // 强制重建：链已过期，即使同尺寸也不能跳过
         return std::nullopt;
     }
 #endif
@@ -831,8 +1015,19 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
 
     // ── swapchain out-of-date → 重建后跳过当前帧 ──
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-        VkSurfaceCapabilitiesKHR caps;
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
+        VkSurfaceCapabilitiesKHR caps{};
+        VkResult capsRes = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
+        if (capsRes != VK_SUCCESS) {
+            if (capsRes == VK_ERROR_SURFACE_LOST_KHR) {
+                Log::error("beginFrame: OUT_OF_DATE 后查询 surface 能力报告 SURFACE_LOST -> schedule surface recovery",
+                           kwik::source_location::current());
+                surfaceLostPending_ = true;
+            } else {
+                Log::error("beginFrame: OUT_OF_DATE 后查询 surface 能力失败: {}", static_cast<int>(capsRes),
+                           kwik::source_location::current());
+            }
+            return std::nullopt;
+        }
         if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
             return std::nullopt;    // 窗口最小化/不可见
         }
@@ -843,13 +1038,14 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
                    swapchainExtent_.height, extentDefined ? caps.currentExtent.width : swapchainExtent_.width,
                    extentDefined ? caps.currentExtent.height : swapchainExtent_.height, kwik::source_location::current());
         resize(extentDefined ? static_cast<int>(caps.currentExtent.width) : 0,
-               extentDefined ? static_cast<int>(caps.currentExtent.height) : 0);
+               extentDefined ? static_cast<int>(caps.currentExtent.height) : 0, true);
         // ── 已重建 swapchain，但当前帧命令仍按旧尺寸录制 → 跳过，下帧尺寸匹配 ──
         return std::nullopt;
     }
 
     if (r == VK_ERROR_SURFACE_LOST_KHR) {
-        Log::error("beginFrame: VK_ERROR_SURFACE_LOST_KHR", kwik::source_location::current());
+        Log::error("beginFrame: VK_ERROR_SURFACE_LOST_KHR -> schedule surface recovery", kwik::source_location::current());
+        surfaceLostPending_ = true;
         return std::nullopt;
     }
     // VK_SUBOPTIMAL_KHR 视为成功，不触发 resize
@@ -871,13 +1067,28 @@ std::optional<FrameToken> VulkanContext::beginFrame(const Rect &frameDamagePhysi
 
     // Log::info("beginFrame: acquired img={} slot={} result={}", currentImageIndex_, frameIndex_, (int)r);
 
-    vkResetFences(vkDevice_, 1, &inFlightFences_[frameIndex_]);
+    VkResult resetFenceResult = vkResetFences(vkDevice_, 1, &inFlightFences_[frameIndex_]);
+    if (resetFenceResult != VK_SUCCESS) {
+        Log::error("beginFrame: vkResetFences failed: {}", static_cast<int>(resetFenceResult),
+                   kwik::source_location::current());
+        return std::nullopt;
+    }
 
     // ── ③ 开始录制 ──
-    vkResetCommandBuffer(commandBuffers_[frameIndex_], 0);
+    VkResult resetCbResult = vkResetCommandBuffer(commandBuffers_[frameIndex_], 0);
+    if (resetCbResult != VK_SUCCESS) {
+        Log::error("beginFrame: vkResetCommandBuffer failed: {}", static_cast<int>(resetCbResult),
+                   kwik::source_location::current());
+        return std::nullopt;
+    }
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(commandBuffers_[frameIndex_], &bi);
+    VkResult beginCbResult = vkBeginCommandBuffer(commandBuffers_[frameIndex_], &bi);
+    if (beginCbResult != VK_SUCCESS) {
+        Log::error("beginFrame: vkBeginCommandBuffer failed: {}", static_cast<int>(beginCbResult),
+                   kwik::source_location::current());
+        return std::nullopt;
+    }
 
     // ── ③' 每帧显式清深度一次（depth=1；仅 enable3D 窗口）──
     // pass 用 LOAD 保留（液态玻璃中断/恢复不丢深度），清深改由帧首完成：
@@ -997,7 +1208,10 @@ void VulkanContext::endFrame() {
     if (!capturePath_.empty()) recordCapture(commandBuffers_[frameIndex_]);
 #endif
     // ── [测试专用] golden image end ──
-    vkEndCommandBuffer(commandBuffers_[frameIndex_]);
+    VkResult endCbResult = vkEndCommandBuffer(commandBuffers_[frameIndex_]);
+    if (endCbResult != VK_SUCCESS) {
+        Log::error("endFrame: vkEndCommandBuffer failed: {}", static_cast<int>(endCbResult));
+    }
 }
 
 // ================================================================
@@ -1081,12 +1295,20 @@ bool VulkanContext::present() {
 
     VkResult presentResult = vkQueuePresentKHR(vkQueue_, &pi);
     // Log::info("present: result={} img={} slot={}", (int)presentResult, currentImageIndex_, frameIndex_);
-    if (presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR) {
+    if (presentResult == VK_SUBOPTIMAL_KHR) {
+        // 帧已正常呈现但被拉伸：下一帧重建 swapchain
+        suboptimalPending_ = true;
+    } else if (presentResult == VK_ERROR_OUT_OF_DATE_KHR) {
+        // present 侧 OUT_OF_DATE：swapchain 已过期，下一帧重建链并跳到新尺寸
+        suboptimalPending_ = true;
+        Log::warn("present: OUT_OF_DATE -> schedule swapchain recreate");
+    } else if (presentResult == VK_ERROR_SURFACE_LOST_KHR) {
+        // present 侧 SURFACE_LOST：必须销毁重建 VkSurface 而非仅 swapchain
+        surfaceLostPending_ = true;
+        Log::error("present: SURFACE_LOST -> schedule surface + swapchain recovery");
+    } else if (presentResult != VK_SUCCESS) {
         Log::warn("present: failed result={} (frame not shown)", (int)presentResult);
     }
-
-    // present 侧 SUBOPTIMAL 同样安排下一帧重建（帧已正常呈现，仅是被拉伸）
-    if (presentResult == VK_SUBOPTIMAL_KHR) { suboptimalPending_ = true; }
 
     // ── [测试专用] golden image begin ──
     // 等本帧命令（含回读 COPY）完成后再映射缓冲落盘。submit 失败时没有
@@ -1252,12 +1474,26 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
     (void)oldSwapchain;    // 无 swapchain：DRM 扫描输出图像环
     return createDrmImages();
 #else
-    VkSurfaceCapabilitiesKHR caps;
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
-    std::uint32_t fmtCount;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(vkPhysicalDevice_, vkSurface_, &fmtCount, nullptr);
+    VkSurfaceCapabilitiesKHR caps{};
+    VkResult enumRes = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkPhysicalDevice_, vkSurface_, &caps);
+    if (enumRes != VK_SUCCESS) {
+        if (enumRes == VK_ERROR_SURFACE_LOST_KHR) surfaceLostPending_ = true;
+        Log::error("createSwapchain: 查询 surface 能力失败 {}", static_cast<int>(enumRes));
+        return false;
+    }
+    std::uint32_t fmtCount = 0;
+    enumRes = vkGetPhysicalDeviceSurfaceFormatsKHR(vkPhysicalDevice_, vkSurface_, &fmtCount, nullptr);
+    if (enumRes != VK_SUCCESS || fmtCount == 0) {
+        Log::error("createSwapchain: 查询 surface 格式数量失败 result={} count={}", static_cast<int>(enumRes),
+                   fmtCount);
+        return false;
+    }
     std::vector<VkSurfaceFormatKHR> fmts(fmtCount);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(vkPhysicalDevice_, vkSurface_, &fmtCount, fmts.data());
+    enumRes = vkGetPhysicalDeviceSurfaceFormatsKHR(vkPhysicalDevice_, vkSurface_, &fmtCount, fmts.data());
+    if (enumRes != VK_SUCCESS) {
+        Log::error("createSwapchain: 查询 surface 格式失败 {}", static_cast<int>(enumRes));
+        return false;
+    }
     // 使用 UNORM 而非 SRGB: SRGB 格式会导致硬件在线性空间混合, 使文字边缘偏软
     // UNORM + SRGB_NONLINEAR 色彩空间 = sRGB 空间混合, 与浏览器一致, 文字更清晰
     swapchainFormat_ = VK_FORMAT_R8G8B8A8_UNORM;
@@ -1267,10 +1503,18 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
             break;
         }
     }
-    std::uint32_t pmCount;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(vkPhysicalDevice_, vkSurface_, &pmCount, nullptr);
+    std::uint32_t pmCount = 0;
+    enumRes = vkGetPhysicalDeviceSurfacePresentModesKHR(vkPhysicalDevice_, vkSurface_, &pmCount, nullptr);
+    if (enumRes != VK_SUCCESS || pmCount == 0) {
+        Log::error("createSwapchain: 查询 present mode 数量失败 result={} count={}", static_cast<int>(enumRes), pmCount);
+        return false;
+    }
     std::vector<VkPresentModeKHR> pms(pmCount);
-    vkGetPhysicalDeviceSurfacePresentModesKHR(vkPhysicalDevice_, vkSurface_, &pmCount, pms.data());
+    enumRes = vkGetPhysicalDeviceSurfacePresentModesKHR(vkPhysicalDevice_, vkSurface_, &pmCount, pms.data());
+    if (enumRes != VK_SUCCESS) {
+        Log::error("createSwapchain: 查询 present mode 失败 {}", static_cast<int>(enumRes));
+        return false;
+    }
     VkPresentModeKHR pm = VK_PRESENT_MODE_FIFO_KHR;
     for (auto &m : pms) {
         if (m == VK_PRESENT_MODE_MAILBOX_KHR) {
@@ -1278,12 +1522,21 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
             break;
         }
     }
-    if (caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max())
+    if (caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max()) {
         swapchainExtent_ = caps.currentExtent;
-    else
+    } else {
+        if (swapchainExtent_.width == 0 || swapchainExtent_.height == 0) {
+            Log::error("createSwapchain: currentExtent undefined 且无有效目标尺寸，拒绝退化到 1×1");
+            return false;
+        }
         swapchainExtent_ = {
             std::clamp((std::uint32_t)swapchainExtent_.width, caps.minImageExtent.width, caps.maxImageExtent.width),
             std::clamp((std::uint32_t)swapchainExtent_.height, caps.minImageExtent.height, caps.maxImageExtent.height)};
+    }
+    if (swapchainExtent_.width == 0 || swapchainExtent_.height == 0) {
+        Log::error("createSwapchain: 解析到 0×0 swapchain extent，放弃创建");
+        return false;
+    }
 
     std::uint32_t imgCount = caps.minImageCount + 1;
     if (caps.maxImageCount > 0 && imgCount > caps.maxImageCount) imgCount = caps.maxImageCount;
@@ -1360,15 +1613,26 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
                    swapchainExtent_.height);
         return false;
     }
-    std::uint32_t n;
-    vkGetSwapchainImagesKHR(vkDevice_, swapchain_, &n, nullptr);
+    std::uint32_t n = 0;
+    VkResult imagesResult = vkGetSwapchainImagesKHR(vkDevice_, swapchain_, &n, nullptr);
+    if (imagesResult != VK_SUCCESS || n == 0) {
+        Log::error("createSwapchain: 查询 swapchain 图像数失败 result={} count={}", static_cast<int>(imagesResult), n);
+        return false;
+    }
     swapchainImages_.resize(n);
-
     accumulatedDirtyRects_.resize(n);
     accumulatedDamageLogical_.resize(n);
     swapchainImageLayouts_.resize(n, VK_IMAGE_LAYOUT_UNDEFINED);
 
-    vkGetSwapchainImagesKHR(vkDevice_, swapchain_, &n, swapchainImages_.data());
+    imagesResult = vkGetSwapchainImagesKHR(vkDevice_, swapchain_, &n, swapchainImages_.data());
+    if (imagesResult != VK_SUCCESS) {
+        Log::error("createSwapchain: 获取 swapchain 图像失败 {}", static_cast<int>(imagesResult));
+        return false;
+    }
+    swapchainImages_.resize(n);
+    accumulatedDirtyRects_.resize(n);
+    accumulatedDamageLogical_.resize(n);
+    swapchainImageLayouts_.resize(n, VK_IMAGE_LAYOUT_UNDEFINED);
     swapchainImageViews_.resize(n);
     for (std::uint32_t i = 0; i < n; i++) {
         VkImageViewCreateInfo iv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -1852,8 +2116,16 @@ bool VulkanContext::createRenderFinishedSemaphores() {
     if (swapchainImages_.empty()) return false;
     VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     renderFinishedSemaphores_.resize(swapchainImages_.size(), VK_NULL_HANDLE);
-    for (auto &s : renderFinishedSemaphores_)
-        if (vkCreateSemaphore(vkDevice_, &si, nullptr, &s) != VK_SUCCESS) return false;
+    for (auto &s : renderFinishedSemaphores_) {
+        VkResult r = vkCreateSemaphore(vkDevice_, &si, nullptr, &s);
+        if (r != VK_SUCCESS) {
+            Log::error("createRenderFinishedSemaphores: vkCreateSemaphore 失败 {}", static_cast<int>(r));
+            for (auto &created : renderFinishedSemaphores_)
+                if (created != VK_NULL_HANDLE) vkDestroySemaphore(vkDevice_, created, nullptr);
+            renderFinishedSemaphores_.clear();
+            return false;
+        }
+    }
     return true;
 }
 // ================================================================

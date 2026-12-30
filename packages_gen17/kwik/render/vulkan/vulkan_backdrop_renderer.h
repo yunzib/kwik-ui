@@ -11,6 +11,7 @@
 #include "kwik/render/command.h"
 #include "kwik/core/types.h"
 #include "kwik/render/vulkan/vulkan_clip_manager.h"
+#include "kwik/render/vulkan/vulkan_context.h"
 
 #include "kwik/std_umbrella.h"
 
@@ -60,20 +61,27 @@ public:
                 VkBuffer indexBuffer);
     void destroy();
 
+    /** @brief 离屏目标帧槽数（= VulkanContext::kMaxFramesInFlight，防跨帧 WAR 的契约） */
+    static constexpr std::uint32_t frameSlotCount() { return kSlots; }
+
     /** 帧内拦截：捕获 + 离屏模糊（canvas 须处于 TRANSFER_SRC 且主 pass 已结束）。
      *  目标固定为 canvas/4 尺寸（换画布才重建，帧内零重分配）；cap 为本元素捕获盒
-     *  （已 ∩ 画布/scissor，物理 px），blit 到纹理内对应子区域；sigmaScreen 为屏幕空间高斯 σ */
+     *  （已 ∩ 画布/scissor，物理 px），blit 到纹理内对应子区域；sigmaScreen 为屏幕空间高斯 σ。
+     *  frameSlot ∈ [0,kMaxFramesInFlight)：每帧槽独占 capture/pingA/pingB 目标，
+     *  与 3 帧在飞周期对齐，消除跨帧 GPU 读写同一离屏目标的 WAR 竞争 */
     bool draw(VkCommandBuffer cb, VkExtent2D ctx, VkImage canvas, std::uint32_t canvasW, std::uint32_t canvasH,
-              VkPhysicalDevice phys, const Rect &cap, float sigmaScreen);
+              VkPhysicalDevice phys, const Rect &cap, float sigmaScreen, std::uint32_t frameSlot);
 
     /** 主 pass 恢复后：合成到元素 rect（UV=世界坐标/视口，无需 cap）。
      *  0.2.10 SDF 裁剪：clip 为空 = 无圆角裁剪；非空时片元按物理屏幕空间
      *  圆角盒 SDF 乘覆盖系数（取代旧 stencil 裁剪变体管线） */
-    void composite(VkCommandBuffer cb, VkExtent2D ctx, const BackdropBlurCmd &cmd, const SdfClip *clip);
+    void composite(VkCommandBuffer cb, VkExtent2D ctx, const BackdropBlurCmd &cmd, const SdfClip *clip,
+                   std::uint32_t frameSlot);
 
 private:
+    static constexpr std::uint32_t kSlots = VulkanContext::kMaxFramesInFlight;
     void destroyTargets();
-    bool ensureTargets(VkPhysicalDevice phys, std::uint32_t w, std::uint32_t h);
+    bool ensureTargets(VkPhysicalDevice phys, std::uint32_t w, std::uint32_t h, std::uint32_t frameSlot);
     VkRenderPass createOffscreenPass(VkFormat fmt);
     std::uint32_t downsample_ = 4;
 
@@ -84,12 +92,14 @@ private:
     VkRenderPass offscreenPass_ = VK_NULL_HANDLE;
     VkFormat offscreenFormat_ = VK_FORMAT_R8G8B8A8_UNORM;
 
-    BackdropTarget capture_;
-    BackdropTarget pingA_;
-    BackdropTarget pingB_;
-    VkFramebuffer captureFbo_ = VK_NULL_HANDLE;
-    VkFramebuffer pingAFbo_ = VK_NULL_HANDLE;
-    VkFramebuffer pingBFbo_ = VK_NULL_HANDLE;
+    // 每帧槽一套目标：帧槽 N 复用时 beginFrame 已等待其 fence，GPU 完成前
+    // 该槽目标不会被重写；不同槽之间互不共享，避免跨帧 WAR。
+    BackdropTarget capture_[kSlots];
+    BackdropTarget pingA_[kSlots];
+    BackdropTarget pingB_[kSlots];
+    VkFramebuffer captureFbo_[kSlots] = {};
+    VkFramebuffer pingAFbo_[kSlots] = {};
+    VkFramebuffer pingBFbo_[kSlots] = {};
     std::uint32_t tw_ = 0, th_ = 0;
 
     VkDescriptorPool descPool_ = VK_NULL_HANDLE;

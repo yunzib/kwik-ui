@@ -56,7 +56,7 @@ import * as tabsPage from './pages/tabs.js';
 import * as chartPage from './pages/chart.js';
 import * as gaugePage from './pages/gauge.js';
 import * as treeMenuPage from './pages/treemenu.js';
-import * as textViewPage from './pages/textview.js';
+import * as richTextPage from './pages/richtext.js';
 import * as progressBarPage from './pages/progressbar.js';
 import * as progressRingPage from './pages/progressring.js';
 import * as spinnerPage from './pages/spinner.js';
@@ -75,7 +75,7 @@ const PAGES = [
     flexPage, gridPage, stackPage, listPage, scrollViewPage,
     lazyListPage, stackIndexPage, layerPage, expansionPage,
     tablePage, tabsPage, chartPage, gaugePage, treeMenuPage,
-    textViewPage, progressBarPage, progressRingPage, spinnerPage,
+    richTextPage, progressBarPage, progressRingPage, spinnerPage,
     g2dPage, g3dPage, videoPage,
 ];
 const PAGE_BY_ID = Object.fromEntries(PAGES.map(p => [p.meta.id, p]));
@@ -144,7 +144,7 @@ const NAV = [
     { id: 'progressbar', group: 'progress', title: { zh: 'ProgressBar 进度条', en: 'ProgressBar' }, doc: 'docs/components/progressbar.md' },
     { id: 'progressring', group: 'progress', title: { zh: 'ProgressRing 进度环', en: 'ProgressRing' }, doc: 'docs/components/progressring.md' },
     { id: 'spinner', group: 'progress', title: { zh: 'Spinner 加载指示', en: 'Spinner' }, doc: 'docs/components/spinner.md' },
-    { id: 'textview', group: 'adv', title: { zh: 'TextView 富文本', en: 'TextView' }, doc: 'docs/components/textview.md' },
+    { id: 'richtext', group: 'adv', title: { zh: 'RichText 富文本', en: 'RichText' }, doc: 'docs/components/richtext.md' },
     { id: 'g2d', group: 'adv', title: { zh: 'G2D 2D 绘制', en: 'G2D 2D' }, doc: 'docs/components/g2d.md' },
     { id: 'g3d', group: 'adv', title: { zh: 'G3D 3D 绘制', en: 'G3D 3D' }, doc: 'docs/components/extensions/g3d.md' },
     { id: 'video', group: 'adv', title: { zh: 'Video 视频', en: 'Video' }, doc: 'docs/components/extensions/video.md' },

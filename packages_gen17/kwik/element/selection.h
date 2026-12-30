@@ -57,7 +57,7 @@ struct SelectionModel {
 /**
  * @brief 可选文本组件能力接口 — 服务只认本接口，不出现具体组件类型
  *
- * 实现者：Text；TextView/Input/TextArea 等编辑组件实现同接口即可
+ * 实现者：Text；RichText/Input/TextArea 等编辑组件实现同接口即可
  * 并入全局选区与复制链路。offsets 一律为 displayedText 字节空间。
  */
 class Selectable {
@@ -80,7 +80,7 @@ public:
 	 * @brief 选区被驱逐回调（全局互斥：他处开新选区挤掉本节点时）
 	 *
 	 * 状态在服务的展示组件（Text）无需覆写（默认空——服务清状态即清画）；
-	 * 自持选区模型的编辑组件（TextView 等）覆写以折叠内部选区，
+	 * 自持选区模型的编辑组件（RichText 等）覆写以折叠内部选区，
 	 * 保证全树同时只有一处高亮。
 	 */
 	virtual void onSelectionEvicted() {}
@@ -211,7 +211,7 @@ inline std::size_t clampToUtf8Boundary(const std::string &text, std::size_t off)
 /**
  * @brief 双击选词区间（简化分词：ASCII 空白/标点为界，非 ASCII 连续段整体）
  *
- * 选中文本与编辑组件（Text/TextView）共用的纯函数；命中分隔符时就近
+ * 选中文本与编辑组件（Text/RichText）共用的纯函数；命中分隔符时就近
  * 取一个码点区间（避免空选区）。
  * @param text 目标文本（组件的 displayedText/plainText）
  * @param off  起始字节偏移（内部钳 UTF-8 边界 + 超界收拢）

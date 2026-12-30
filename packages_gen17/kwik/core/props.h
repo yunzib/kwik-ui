@@ -620,8 +620,8 @@ struct ProgressBarProps {
 struct SwitchProps {
     bool checked = false;                        // 选中状态
     Color checkedColor{0, 0, 0, 0};              // 选中时轨道色（透明哨兵 = primary）
-    Color uncheckedColor{0, 0, 0, 0};            // 未选中时轨道色（透明哨兵 = surfaceVariant）
-    Color thumbColor{0, 0, 0, 0};                // 滑块颜色（透明哨兵 = onSurface）
+    Color uncheckedColor{0, 0, 0, 0};            // 未选中时轨道色（透明哨兵 = outline）
+    Color thumbColor{0, 0, 0, 0};                // 滑块颜色（透明哨兵：选中 onPrimary / 未选亮色 surface·暗色 onSurface）
     float trackHeight = 24.0f;                   // 轨道高度 (像素)
     float thumbSize = 20.0f;                     // 滑块直径 (像素)
 };
@@ -711,7 +711,7 @@ struct TableProps {
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
-// TextView 属性 — 富文本编辑组件
+// RichText 属性 — 富文本编辑组件
 // ═══════════════════════════════════════════════════════════════════════════
 /**
  * @brief 文本段样式
@@ -743,9 +743,25 @@ struct TextRun {
 };
 
 /**
- * @brief TextView 专有属性
+ * @brief RichText（只读多 run 富文本展示）专有属性
+ *
+ * 只读展示：多 run 样式、可选/复制、链接、查找高亮；无编辑/占位符/光标/IME 字段。
  */
-struct TextViewProps {
+struct RichTextProps {
+    std::vector<TextRun> content;                   ///< 文档 runs（TextRun[]）
+    bool selectable = false;                        ///< 可选中（拖选/双击选词/Ctrl+C/Ctrl+A）
+    float lineHeight = 1.0f;                        ///< 行高倍率（×行内最大字号；1.0 = 默认 1.4 倍自动行高）
+    int textAlign = 0;                              ///< 段落对齐：0=左 1=居中 2=右
+    Color selectionColor{0, 0, 0, 0};               ///< 选区高亮（透明哨兵 = primary 半透明）
+    float selectionPadY = 0.0f;                     ///< 选区高亮上下扩展像素（钳制行带内）
+    Color linkColor{0, 0, 0, 0};                    ///< 链接 run 文字色（透明哨兵 = primary；强制下划线）
+    Color highlightColor{0, 0, 0, 0};               ///< 查找高亮（透明哨兵 = 琥珀半透明）
+};
+
+/**
+ * @brief TextEditor（富文本/文档编辑扩展）专有属性
+ */
+struct TextEditorProps {
     std::vector<TextRun> content;                   ///< 初始文档
     std::string value;                              // （plainText 绑定目标）
     std::string placeholder;                        ///< 占位符（content 为空时显示）

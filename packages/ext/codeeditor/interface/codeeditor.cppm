@@ -7,7 +7,7 @@
 //     本扩展只做代码专属能力：等宽文本排版、行号 gutter、语法高亮/活动行
 //     paint-only overlay（TextOverlay）、折叠/隐藏区间（DisplayMap 投影）、
 //     只读共享源（TextEditCore::setSharedText 零拷贝）。
-//   - 不依赖 ext/richtext；核心不 include 本扩展。
+//   - 不依赖 ext/texteditor；核心不 include 本扩展。
 //   - 折叠是视图状态（setFoldSpans），不改源文本；高亮/诊断不进模型/撤销/复制。
 //   - readOnly=true 可直接替代 CodeView：仅允许选择/复制/导航，不进入编辑；
 //     只读源可共享大文本不复制。

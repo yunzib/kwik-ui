@@ -19,7 +19,7 @@ import time
 DEMOS = [
     "view", "gradient", "text", "button", "flex", "grid", "stack", "image",
     "input", "textarea", "dropdown", "radiobutton", "checkbox", "slider",
-    "progress", "switch", "line", "spinner", "tabs", "table", "textview",
+    "progress", "switch", "line", "spinner", "tabs", "table", "richtext",
     "theme", "layer", "animation", "transition", "rotate", "scrollview",
     "lazylist", "scroll_events", "form_keyboard", "pointer_cursor", "gauge", "progressring", "spinbox", "glass", "timer",
     "chart", "datepicker", "car", "g2d", "g3d", "example", "selectable",

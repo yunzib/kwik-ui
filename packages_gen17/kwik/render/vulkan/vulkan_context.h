@@ -104,10 +104,18 @@ public:
      *         0 = 沿用内部兜底 800×600（Win32 恒从 caps 取，缺省无影响） */
     bool initialize(void *nativeHandle, bool enable3D = false, int width = 0, int height = 0);
     void shutdown();
-    bool resize(int width, int height);    // 返回 bool
-    /** @brief 释放 surface 绑定资源（切后台/挂起；设备/管线/纹理保留） */
+    /** @brief 重建 swapchain（force=true 时即使 extent 未变也强制重建，
+     *  用于 SUBOPTIMAL/OUT_OF_DATE 等链状态失效的自愈） */
+    bool resize(int width, int height, bool force = false);
+    /** @brief 释放 surface 绑定资源（切后台/挂起；设备/管线/纹理保留）
+     *
+     * 保留最后一次有效 swapchain extent，供后续以 0×0 尺寸 rebindSurface 时
+     * 作为 Wayland 等 currentExtent undefined 场景的尺寸来源，避免缩成 1×1。 */
     void releaseSurface();
-    /** @brief 用新原生窗口重建 surface + swapchain（回前台/窗口重建） */
+    /** @brief 用新原生窗口重建 surface + swapchain（回前台/窗口重建）
+     *
+     * width/height > 0 时作为新 swapchain 的目标尺寸（currentExtent undefined
+     * 平台必用）；<=0 沿用最近一次有效 extent。 */
     bool rebindSurface(void *nativeHandle, int width, int height);
 
     // ── 帧控制 ──
@@ -208,6 +216,7 @@ private:
     std::function<void(VkCommandBuffer)> prePassHook_;    ///< 帧首预处理（见 setPrePassHook；渲染线程调用）
     PFN_vkGetMemoryHostPointerPropertiesEXT getHostPointerProps_ = nullptr;    ///< 宿主内存导入（未启用为空）
     VkDeviceSize hostImportAlignment_ = 0;                                     ///< 导入对齐要求
+    void *nativeHandle_ = nullptr;    ///< 最近一次初始化/重绑的原生窗口句柄（surface lost 自愈用）
     VkInstance vkInstance_ = VK_NULL_HANDLE;
     VkSurfaceKHR vkSurface_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;
@@ -246,9 +255,10 @@ private:
 
     bool justRecreated_ = false;        ///< swapchain 刚重建，首个成功帧需全量重绘（旧图内容全部失效）
     bool depthEnabled_ = false;         ///< 本窗口启用 3D（initialize 入参定死；false = 不建 depth/走 plain pass）
-    bool suboptimalPending_ = false;    ///< acquire/present 报告过 SUBOPTIMAL，下帧主动重建
+    bool suboptimalPending_ = false;    ///< acquire/present 报告过 SUBOPTIMAL/OUT_OF_DATE，下帧重建 swapchain
                                         ///< （部分驱动尺寸不匹配时只报 SUBOPTIMAL 不报 OUT_OF_DATE，
                                         ///<   若无视会导致画面被驱动拉伸——本次拉伸 bug 的防御位）
+    bool surfaceLostPending_ = false;   ///< 报告过 SURFACE_LOST：下帧销毁重建 VkSurface + swapchain 链自愈
 
     std::vector<Rect> accumulatedDirtyRects_;             // per-SC-image 伤害历史（陈旧区地图 H_i，物理域）
     std::vector<Rect> accumulatedDamageLogical_;          // 同上逻辑域（回放剔除带用，与清单 bounds 同系）
@@ -275,6 +285,7 @@ private:
     std::pair<Rect, Rect> resolveFrameDamage(const Rect &frameDamagePhysical, const Rect &frameDamageLogical);
 
     bool createInstance(void *nativeHandle);
+    void destroyDebugMessenger();
     bool pickPhysicalDevice();
     bool createLogicalDevice();
     bool createDepthImage();

@@ -17,8 +17,11 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 static Channel *s_instance = nullptr;
+std::mutex Channel::s_mainMutex;
 std::function<void(std::function<void()>)> Channel::s_postToMain;
 TaskQueue* Channel::s_mainThreadQueue = nullptr;
+JSContext *Channel::s_mainCtx = nullptr;
+std::uint64_t Channel::s_mainGeneration = 0;
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 单例
@@ -34,11 +37,34 @@ Channel::~Channel() {
 }
 
 void Channel::postToMain(std::function<void()> task) {
-    if (s_postToMain) s_postToMain(std::move(task));
+    // 拷贝投递器后在锁外调用：避免投递器内同步执行任务时死锁
+    std::function<void(std::function<void()>)> poster;
+    {
+        std::lock_guard lock(s_mainMutex);
+        poster = s_postToMain;
+    }
+    if (poster) poster(std::move(task));
 }
 
 TaskQueue& Channel::getMainThreadQueue() {
+    std::lock_guard lock(s_mainMutex);
     return *s_mainThreadQueue;
+}
+
+bool Channel::hasMainThreadQueue() {
+    std::lock_guard lock(s_mainMutex);
+    return s_mainThreadQueue != nullptr;
+}
+
+std::uint64_t Channel::currentMainGeneration() {
+    std::lock_guard lock(s_mainMutex);
+    return s_mainGeneration;
+}
+
+bool Channel::isMainContextAlive(std::uint64_t generation, JSContext *ctx) {
+    if (!ctx) return false;
+    std::lock_guard lock(s_mainMutex);
+    return generation == s_mainGeneration && ctx == s_mainCtx;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -47,8 +73,13 @@ TaskQueue& Channel::getMainThreadQueue() {
 void Channel::init(JSContext* ctx,
                    std::function<void(std::function<void()>)> postToMain,
                    TaskQueue* mainThreadQueue) {
-    s_postToMain = std::move(postToMain);
-    s_mainThreadQueue = mainThreadQueue;
+    {
+        std::lock_guard lock(s_mainMutex);
+        ++s_mainGeneration;
+        s_mainCtx = ctx;
+        s_postToMain = std::move(postToMain);
+        s_mainThreadQueue = mainThreadQueue;
+    }
     inst();
     Log::info("Channel initialized");
 }
@@ -83,14 +114,17 @@ void Channel::flush(JSContext *ctx) {
     // ── 2. 通知 JS on handlers ──
     for (auto &[topic, merged] : ch.merged_) {
         if (!merged.hasPending) continue;
-        auto it = ch.jsOnHandlers_.find(topic);
-        if (it == ch.jsOnHandlers_.end()) continue;
         // 快照（Dup）后再迭代：handler 内再 channel.on 同 topic 会 push_back
         // 扩容，直接迭代原容器即迭代器失效；Dup 保证快照期间即使条目被
         // off 移除释放，快照引用仍有效
         std::vector<JSValue> snapshot;
-        snapshot.reserve(it->second.size());
-        for (auto h : it->second) snapshot.push_back(JS_DupValue(ctx, h));
+        {
+            std::lock_guard lock(ch.handlerMutex_);
+            auto it = ch.jsOnHandlers_.find(topic);
+            if (it == ch.jsOnHandlers_.end()) continue;
+            snapshot.reserve(it->second.size());
+            for (auto h : it->second) snapshot.push_back(JS_DupValue(ctx, h));
+        }
         for (auto &handler : snapshot) {
             if (!JS_IsFunction(ctx, handler)) continue;
             JSValue ret = JS_Call(ctx, handler, JS_UNDEFINED, 1, &merged.data);
@@ -185,15 +219,21 @@ void Channel::send(const std::string &topic, const char *data) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 void Channel::on(const std::string &topic, std::function<void(const Data &)> handler) {
-    inst().onHandlers_[topic].push_back(std::move(handler));
+    auto &ch = inst();
+    std::lock_guard lock(ch.handlerMutex_);
+    ch.onHandlers_[topic].push_back(std::move(handler));
 }
 
 void Channel::handle(const std::string &topic, std::function<Data(const Data &)> handler) {
-    inst().syncHandleHandlers_[topic] = std::move(handler);
+    auto &ch = inst();
+    std::lock_guard lock(ch.handlerMutex_);
+    ch.syncHandleHandlers_[topic] = std::move(handler);
 }
 
 void Channel::handle(const std::string &topic, std::function<void(const Data &, Responder)> handler) {
-    inst().asyncHandleHandlers_[topic] = std::move(handler);
+    auto &ch = inst();
+    std::lock_guard lock(ch.handlerMutex_);
+    ch.asyncHandleHandlers_[topic] = std::move(handler);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -359,16 +399,29 @@ void Channel::rejectCall(std::uint64_t callId, JSValueConst reason) {
 void Channel::jsSend(JSContext *ctx, const char *topic, JSValueConst data) {
     auto &ch = inst();
     Data d = ch.jsToData(ctx, data);
-    auto it = ch.onHandlers_.find(topic);
-    if (it != ch.onHandlers_.end()) {
-        for (auto &h : it->second) {
-            if (h) h(d);
+    const std::string key = topic ? topic : "";
+    // 快照后锁外调用：handler 内可安全再注册/抛异常，不使迭代器失效/不穿 JS 栈
+    std::vector<std::function<void(const Data &)>> snapshot;
+    {
+        std::lock_guard lock(ch.handlerMutex_);
+        if (auto it = ch.onHandlers_.find(key); it != ch.onHandlers_.end()) snapshot = it->second;
+    }
+    for (auto &h : snapshot) {
+        if (!h) continue;
+        try {
+            h(d);
+        } catch (const std::exception &e) {
+            Log::error("Channel::jsSend '{}' handler 异常收场: {}", key, e.what());
+        } catch (...) {
+            Log::error("Channel::jsSend '{}' handler 异常收场: 未知异常", key);
         }
     }
 }
 
 void Channel::jsOn(JSContext *ctx, const char *topic, JSValue handler) {
-    auto &v = inst().jsOnHandlers_[topic];
+    auto &ch = inst();
+    std::lock_guard lock(ch.handlerMutex_);
+    auto &v = ch.jsOnHandlers_[topic ? topic : ""];
     // 同函数同 topic 去重：组件工厂每轮 State 重建重复注册会导致
     // flush 重复触发同一 handler
     for (auto &h : v)
@@ -378,20 +431,27 @@ void Channel::jsOn(JSContext *ctx, const char *topic, JSValue handler) {
 
 // jsOff — 注销 on 注册的 JS handler（按 JS 值身份匹配首个命中项）
 void Channel::jsOff(JSContext *ctx, const char *topic, JSValue handler) {
-    auto it = inst().jsOnHandlers_.find(topic);
-    if (it == inst().jsOnHandlers_.end()) return;
-    auto &v = it->second;
-    for (std::size_t i = 0; i < v.size(); ++i) {
-        if (JS_VALUE_GET_PTR(v[i]) == JS_VALUE_GET_PTR(handler)) {
-            JS_FreeValue(ctx, v[i]);
-            v.erase(v.begin() + static_cast<std::ptrdiff_t>(i));
-            break;
+    auto &ch = inst();
+    JSValue removed = JS_UNDEFINED;
+    {
+        std::lock_guard lock(ch.handlerMutex_);
+        auto it = ch.jsOnHandlers_.find(topic ? topic : "");
+        if (it == ch.jsOnHandlers_.end()) return;
+        auto &v = it->second;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            if (JS_VALUE_GET_PTR(v[i]) == JS_VALUE_GET_PTR(handler)) {
+                removed = v[i];
+                v.erase(v.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            }
         }
     }
+    if (!JS_IsUndefined(removed)) JS_FreeValue(ctx, removed);
 }
 
 JSValue Channel::jsCall(JSContext *ctx, const char *topic, JSValueConst data) {
     auto &ch = inst();
+    const std::string key = topic ? topic : "";
 
     JSValue resolving_funcs[2];
     JSValue promise = JS_NewPromiseCapability(ctx, resolving_funcs);
@@ -405,24 +465,58 @@ JSValue Channel::jsCall(JSContext *ctx, const char *topic, JSValueConst data) {
 
     Data d = ch.jsToData(ctx, data);
 
+    std::function<Data(const Data &)> syncHandler;
+    std::function<void(const Data &, Responder)> asyncHandler;
+    {
+        std::lock_guard lock(ch.handlerMutex_);
+        if (auto it = ch.syncHandleHandlers_.find(key); it != ch.syncHandleHandlers_.end()) {
+            syncHandler = it->second;
+        } else if (auto ait = ch.asyncHandleHandlers_.find(key); ait != ch.asyncHandleHandlers_.end()) {
+            asyncHandler = ait->second;
+        }
+    }
+
     // 同步 handler
-    auto syncIt = ch.syncHandleHandlers_.find(topic);
-    if (syncIt != ch.syncHandleHandlers_.end()) {
-        Data result = syncIt->second(d);
-        ch.resolveCall(callId, ch.dataToJS(ctx, result));
+    if (syncHandler) {
+        Data result;
+        bool failed = false;
+        try {
+            result = syncHandler(d);
+        } catch (const std::exception &e) {
+            Log::error("Channel sync handler '{}' 异常收场: {}", key, e.what());
+            failed = true;
+        } catch (...) {
+            Log::error("Channel sync handler '{}' 异常收场: 未知异常", key);
+            failed = true;
+        }
+        if (failed) ch.rejectCall(callId, JS_NewString(ctx, "sync handler failed"));
+        else ch.resolveCall(callId, ch.dataToJS(ctx, result));
         JS_FreeValue(ctx, resolving_funcs[0]);
         JS_FreeValue(ctx, resolving_funcs[1]);
         return promise;
     }
 
-    // 异步 handler — 通过 postToMain 切回主线程 resolve
-    auto asyncIt = ch.asyncHandleHandlers_.find(topic);
-    if (asyncIt != ch.asyncHandleHandlers_.end()) {
-        asyncIt->second(d, [ctx, callId](const Data &result) {
-            Channel::postToMain([ctx, callId, result]() {
-                Channel::inst().resolveCall(callId, Channel::inst().dataToJS(ctx, result));
+    // 异步 handler — 通过 postToMain 切回主线程 resolve；捕获当前主线程世代，
+    // HMR（shutdown/init 递增世代）后旧 ctx 的迟到 responder 直接丢弃
+    if (asyncHandler) {
+        const std::uint64_t generation = currentMainGeneration();
+        bool failed = false;
+        try {
+            asyncHandler(d, [ctx, callId, generation](const Data &result) {
+                if (!isMainContextAlive(generation, ctx)) return;
+                Channel::postToMain([ctx, callId, generation, result]() {
+                    if (!isMainContextAlive(generation, ctx)) return;
+                    Channel::inst().resolveCall(callId, Channel::inst().dataToJS(ctx, result));
+                });
             });
-        });
+        } catch (const std::exception &e) {
+            Log::error("Channel async handler '{}' 异常收场: {}", key, e.what());
+            failed = true;
+        } catch (...) {
+            Log::error("Channel async handler '{}' 异常收场: 未知异常", key);
+            failed = true;
+        }
+        if (failed) ch.rejectCall(callId, JS_NewString(ctx, "async handler failed"));
         JS_FreeValue(ctx, resolving_funcs[0]);
         JS_FreeValue(ctx, resolving_funcs[1]);
         return promise;
@@ -430,12 +524,18 @@ JSValue Channel::jsCall(JSContext *ctx, const char *topic, JSValueConst data) {
 
     // JS 侧 handle 注册的处理器：同步语义，handler(data) 返回值即结果，
     // 抛错走 rejectCall 拒绝 Promise
-    auto jsIt = ch.jsCallHandlers_.find(topic);
-    if (jsIt != ch.jsCallHandlers_.end() && !jsIt->second.empty()) {
-        JSValue handler = jsIt->second.front();
+    JSValue jsHandler = JS_UNDEFINED;
+    {
+        std::lock_guard lock(ch.handlerMutex_);
+        auto it = ch.jsCallHandlers_.find(key);
+        if (it != ch.jsCallHandlers_.end() && !it->second.empty())
+            jsHandler = JS_DupValue(ctx, it->second.front());
+    }
+    if (!JS_IsUndefined(jsHandler)) {
         JSValue dataJS = ch.dataToJS(ctx, d);
-        JSValue ret = JS_Call(ctx, handler, JS_UNDEFINED, 1, &dataJS);
+        JSValue ret = JS_Call(ctx, jsHandler, JS_UNDEFINED, 1, &dataJS);
         JS_FreeValue(ctx, dataJS);
+        JS_FreeValue(ctx, jsHandler);
         if (JS_IsException(ret)) {
             ch.rejectCall(callId, JS_GetException(ctx));    // rejectCall 拥有并释放 reason
         } else {
@@ -455,7 +555,9 @@ JSValue Channel::jsCall(JSContext *ctx, const char *topic, JSValueConst data) {
 }
 
 void Channel::jsHandle(JSContext *ctx, const char *topic, JSValue handler) {
-    auto &v = inst().jsCallHandlers_[topic];
+    auto &ch = inst();
+    std::lock_guard lock(ch.handlerMutex_);
+    auto &v = ch.jsCallHandlers_[topic ? topic : ""];
     // 同函数同 topic 去重（与 jsOn 同惯用法）：同一函数对象重复注册只保留
     // 一份 dup，防叠加。跨 rebuild 新建的闭包指针不同、无法由此识别——
     // JS 侧约定：handle 注册写在模块顶层/组件工厂外
@@ -524,8 +626,13 @@ void Channel::shutdown(JSContext *ctx) {
 
     // 关闭期间阻断 respond_/异步回调继续投递主线程任务：否则 shutdown 后
     // 恢复的协程可能把捕获旧 ctx 的 resolve 任务投到队列，HMR reload 后
-    // 执行即悬垂 ctx。Channel::init 会重新绑定新的 postToMain。
-    s_postToMain = nullptr;
+    // 执行即悬垂 ctx。Channel::init 会重新绑定新的 postToMain 并递增世代。
+    {
+        std::lock_guard lock(s_mainMutex);
+        ++s_mainGeneration;
+        s_mainCtx = nullptr;
+        s_postToMain = nullptr;
+    }
 
 #if __cplusplus >= 202002L
     // ⓪ 显式失败唤醒挂起的 timeout 协程（在清空 timers_ 前）：清 timers_ 只是
@@ -561,14 +668,21 @@ void Channel::shutdown(JSContext *ctx) {
     }
 
     // ② 释放 JS on 回调（channel.on 注册的函数）
-    for (auto &[topic, handlers] : ch.jsOnHandlers_)
+    std::unordered_map<std::string, std::vector<JSValue>> onHandlers;
+    std::unordered_map<std::string, std::vector<JSValue>> callHandlers;
+    {
+        std::lock_guard lock(ch.handlerMutex_);
+        onHandlers.swap(ch.jsOnHandlers_);
+        callHandlers.swap(ch.jsCallHandlers_);
+    }
+    for (auto &[topic, handlers] : onHandlers)
         for (auto &h : handlers) JS_FreeValue(ctx, h);
-    ch.jsOnHandlers_.clear();
+    onHandlers.clear();
 
     // ③ 释放 JS handle 回调（channel.handle 注册的函数）
-    for (auto &[topic, handlers] : ch.jsCallHandlers_)
+    for (auto &[topic, handlers] : callHandlers)
         for (auto &h : handlers) JS_FreeValue(ctx, h);
-    ch.jsCallHandlers_.clear();
+    callHandlers.clear();
 
     // ④ 释放帧合并残留 data
     for (auto &[topic, merged] : ch.merged_)

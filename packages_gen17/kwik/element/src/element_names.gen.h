@@ -33,7 +33,7 @@ inline constexpr std::array<std::string_view, 36> kBuiltinNames = {
     "Line",
     "Spinner",
     "Table",
-    "TextView",
+    "RichText",
     "RootView",
     "Tabs",
     "G2D",

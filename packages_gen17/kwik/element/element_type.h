@@ -40,7 +40,7 @@ enum class ElementType : std::uint32_t {
     Line,
     Spinner,
     Table,
-    TextView,
+    RichText,
     RootView,
     Tabs,
     G2D,

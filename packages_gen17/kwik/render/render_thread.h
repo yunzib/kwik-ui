@@ -100,7 +100,11 @@ public:
 
     /**
      * @brief 停止渲染线程
-     * @param wait 是否等待线程完全停止
+     *
+     * 停止请求立即生效并同步停用命令队列（唤醒阻塞的 UI 提交方）。
+     * @param wait 是否等待运行中的线程完全停止；线程已处于 Stopped/Error
+     *             终态时无论如何都回收线程句柄，避免残留 joinable 线程
+     *             在析构或重启赋值时触发 std::terminate
      */
     void stop(bool wait = true);
 
@@ -116,8 +120,10 @@ public:
 
     /**
      * @brief 等待渲染线程进入运行状态
+     *
+     * 启动失败/停止请求/线程异常退出会立即唤醒等待并返回 false，不空等超时。
      * @param timeoutMs 超时时间（毫秒）
-     * @return 是否成功进入运行状态
+     * @return 是否成功进入运行状态（已处于 Running 才返回 true）
      */
     bool waitForRunning(int timeoutMs = 5000);
 

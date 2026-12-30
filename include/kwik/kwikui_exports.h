@@ -22,7 +22,7 @@ constexpr const char* exports[] = {
     "View", "Root", "Text", "Button", "Flex", "Grid", "Stack", "List",
     "Image", "Input", "RadioButton", "RadioGroup", "Checkbox", "TextArea",
     "Dropdown", "Slider", "ProgressBar", "Switch", "Line", "Spinner",
-    "Table", "TextView", "Tabs", "StackIndex", "Layer", "ScrollView",
+    "Table", "RichText", "Tabs", "StackIndex", "Layer", "ScrollView",
     "TreeMenu", "LazyList", "Keyboard", "DateTimePicker", "Chart",
     "ProgressRing", "SpinBox", "G2D",
     /* ── 工具函数 ── */

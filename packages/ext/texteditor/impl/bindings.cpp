@@ -1,20 +1,21 @@
 /** @brief TextEditor 扩展：属性解析 / JS 工厂 / onChange runs payload / ElementSpec 自注册。 */
+module;
 #include "quickjs.h"
 
-#include "kwik/ext/richtext/interface/richtext.h"
+module kwik.ext.texteditor;
 
-#include "kwik/element/view.h"
-#include "kwik/element/typed_prop.h"
-#include "kwik/core/props.h"
-#include "kwik/bridge/element_parser.h"
-#include "kwik/bridge/element_spec.h"
-#include "kwik/bridge/props_parser.h"
-#include "kwik/bridge/bindings.h"
-#include "kwik/bridge/event_adapter.h"
-#include "kwik/engine/js_value.h"
-#include "kwik/core/types.h"
+import kwik.element.view;
+import kwik.element.typed_prop;    // TypedPropMap
+import kwik.core.props;           // TextRun / fontWeightName / fontStyleName
+import kwik.bridge.element_parser;    // ElementParser::registerExtension / applyBindings
+import kwik.bridge.element_spec;      // ElementSpec
+import kwik.bridge.props_parser;      // PropsExtractor / parseViewProps / parseTextEditorProps
+import kwik.bridge.bindings;          // makeElementHelper
+import kwik.bridge.event_adapter;     // attachJsHandlers（通用事件；onChange 随后覆盖为 runs 数组）
+import kwik.engine.js_value;          // JSValueRef / js_log_pending_exception
+import kwik.core.types;               // ChangeArgs 所需 TypedProp
 
-#include "kwik/std_umbrella.h"
+import std;
 
 #include "kwik/compat.h"    // kwik::format（须在 import std 之后）
 
@@ -63,7 +64,7 @@ void attachTextEditorHandlers(View &view, const JSValueRef &props) {
 std::unique_ptr<View> createTextEditor(const JSValueRef &pv) {
     TypedPropMap meta;
     PropsExtractor ex(pv, &meta);
-    auto v = std::make_unique<TextEditor>(parseViewProps(ex), parseTextViewProps(ex));
+    auto v = std::make_unique<TextEditor>(parseViewProps(ex), parseTextEditorProps(ex));
     v->propMeta = std::move(meta);
     applyBindings(v.get(), pv);
     return v;
@@ -71,7 +72,7 @@ std::unique_ptr<View> createTextEditor(const JSValueRef &pv) {
 
 void reconcileTextEditor(View *view, PropsExtractor &ex) {
     auto *te = static_cast<TextEditor *>(view);
-    te->applyTextEditorProps(parseTextViewProps(ex));
+    te->applyTextEditorProps(parseTextEditorProps(ex));
     te->resolveThemeDefaults();
 }
 

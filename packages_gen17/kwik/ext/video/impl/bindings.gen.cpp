@@ -136,8 +136,11 @@ static void attachVideoHandlers(View &view, const JSValueRef &props) {
     //    载荷：onLoaded {duration,width,height,fps,hasAudio}；onTimeUpdate
     //    {currentTime}；onError {message}；其余无参 ──
     auto *video = dynamic_cast<Video *>(&view);
-    if (!video || !props.isObject()) return;
+    if (!video) return;
+    video->onMediaEvent = nullptr;    // 覆盖式重绑：旧媒体回调随 props 移除而清空
+    if (!props.isObject()) return;
     JSContext *ctx = props.context();
+    if (!ctx) return;
     auto take = [&](const char *name) -> std::shared_ptr<JSValueRef> {
         if (!props.hasProperty(name)) return nullptr;
         JSValueRef fn = props.getProperty(name);

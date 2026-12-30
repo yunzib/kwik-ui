@@ -89,15 +89,60 @@ float chartLabelWidth(const std::string &text, float fontSize) {
 // ============================================================================
 // chartFormatValue — 数值格式化（轴刻度/柱标签/仪表刻度共用）
 // ============================================================================
+namespace {
+// 严格校验数值 printf 规格：仅放行单个浮点转换
+// %[flags][width][.precision][fFeEgGaA]（可选尾随 "%%" 字面百分号），总长 ≤16，
+// flags ≤4，width/precision 各 ≤3 位数字；拒绝 %s/%n/*/长度修饰/多余 %/字面量。
+// 与 Trend safeFormatSpec 同口径（Chart 额外保留尾随 %% 兼容百分比惯例）。
+bool chartSafeFormatSpec(const std::string &format) {
+	if (format.empty() || format.size() > 16 || format[0] != '%') return false;
+	std::size_t i = 1;
+	int flags = 0;
+	while (i < format.size() && std::strchr("-+ #0", format[i]) != nullptr) {
+		++i;
+		if (++flags > 4) return false;
+	}
+	int widthDigits = 0;
+	while (i < format.size() && format[i] >= '0' && format[i] <= '9') {
+		++i;
+		if (++widthDigits > 3) return false;
+	}
+	if (i < format.size() && format[i] == '.') {
+		++i;
+		int precDigits = 0;
+		while (i < format.size() && format[i] >= '0' && format[i] <= '9') {
+			++i;
+			if (++precDigits > 3) return false;
+		}
+		if (precDigits == 0) return false;
+	}
+	if (i >= format.size() || std::strchr("feEgGaA", format[i]) == nullptr) return false;
+	++i;
+	// 尾部仅允许成对 "%%" 字面百分号
+	while (i < format.size()) {
+		if (i + 1 < format.size() && format[i] == '%' && format[i + 1] == '%') {
+			i += 2;
+			continue;
+		}
+		return false;
+	}
+	return true;
+}
+}    // namespace
+
 std::string chartFormatValue(float value, const std::string &format, const char *legacy) {
-	// 白名单：只放行 printf 浮点转换规格（"%.1f"/"%g"…）；尾部 "%%" 字面百分号
-	// 需至少 2 字符（防裸 "%" 未定义行为）。误配（如 "%s"）回退调用点历史格式。
-	char last = format.empty() ? '\0' : format.back();
-	bool ok = !format.empty()
-	          && (std::strchr("feEgGaA", last) != nullptr || (last == '%' && format.size() >= 2));
-	const char *fmt = ok ? format.c_str() : legacy;
-	char buf[32];
-	kwik_snprintf(buf, sizeof(buf), fmt, value);
+	std::string fmt;
+	if (chartSafeFormatSpec(format)) {
+		fmt = format;
+	} else if (legacy && chartSafeFormatSpec(legacy)) {
+		fmt = legacy;
+	} else {
+		fmt = "%g";    // 兜底也为安全浮点规格
+	}
+	// 消除 -0.0 刻度显示（niceTickStep/浮点取整可能产出负零）
+	const double dv = std::abs(static_cast<double>(value)) < 1e-9 ? 0.0 : static_cast<double>(value);
+	char buf[64];
+	kwik_snprintf(buf, sizeof(buf), fmt.c_str(), dv);
 	return buf;
 }
 

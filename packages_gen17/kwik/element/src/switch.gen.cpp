@@ -127,8 +127,14 @@ void Switch::onDraw(Graphics &graphics) {
     // 滑块阴影
     graphics.drawShadow(thumbRect, thumbR, {0.0f, 1.0f, 3.0f, Color{0, 0, 0, 50}});
 
-    // 滑块填充（白色圆）
-    graphics.drawRoundedRect(thumbRect, thumbR, sp_.thumbColor);
+    // 滑块填充：显式 thumbColor 直用；未显式指定时按状态/主题推导：
+    // 选中态 onPrimary（亮色白/暗色深）；未选中态亮色 surface（白）/暗色 onSurface（浅）。
+    Color thumbColor = sp_.thumbColor;
+    if (thumbColorAuto_) {
+        const auto &t = theme();
+        thumbColor = sp_.checked ? t.colors.onPrimary : (t.isDark ? t.colors.onSurface : t.colors.surface);
+    }
+    graphics.drawRoundedRect(thumbRect, thumbR, thumbColor);
 }
 
 // ============================================================================
@@ -202,8 +208,15 @@ void Switch::resolveThemeDefaults() {
             sp_.checkedColor = t.colors.primary;
     if (!c("uncheckedColor", sp_.uncheckedColor))
         if (sp_.uncheckedColor.isTransparent())
-            sp_.uncheckedColor = t.colors.surfaceVariant;
-    if (!c("thumbColor", sp_.thumbColor))
-        if (sp_.thumbColor.isTransparent())
+            sp_.uncheckedColor = t.colors.outline;    // 亮色主题不再用近白 surfaceVariant（关态轨道可见）
+    if (!c("thumbColor", sp_.thumbColor)) {
+        if (sp_.thumbColor.isTransparent()) {
             sp_.thumbColor = t.colors.onSurface;
+            thumbColorAuto_ = true;
+        } else {
+            thumbColorAuto_ = false;
+        }
+    } else {
+        thumbColorAuto_ = false;
+    }
 }

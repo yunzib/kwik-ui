@@ -412,7 +412,7 @@ export default () => Root({ onBack: () => false, background: '#EDEDED' }, [
 
 | 名称 | 说明 |
 |---|---|
-| `Root / View / Flex / Text / Button / Input / ScrollView / Image` | 内置组件（另有 List/Slider/Switch/TextView 等全量 26 型） |
+| `Root / View / Flex / Text / Button / Input / ScrollView / Image` | 内置组件（另有 List/Slider/Switch/RichText 等全量 26 型） |
 | `State` | 响应式状态；属性写入触发重建 |
 | `ref(state, key)` | 双向绑定（增量更新） |
 | `getWindowSize()` | 窗口逻辑尺寸 `{width, height}`（vp） |

@@ -1081,10 +1081,85 @@ TableProps parseTableProps(PropsExtractor &ex) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// parseTextViewProps
 // ═══════════════════════════════════════════════════════════════════════════
-TextViewProps parseTextViewProps(PropsExtractor &ex) {
-    TextViewProps r;
+// parseRichTextProps / parseTextEditorProps
+// ═══════════════════════════════════════════════════════════════════════════
+static std::vector<TextRun> parseTextRuns(PropsExtractor &ex) {
+    std::vector<TextRun> out;
+    if (!ex.has("content")) return out;
+    auto arr = ex.raw().getProperty("content");
+    if (!arr.isArray()) return out;
+    int len = arr.getArrayLength();
+    for (int i = 0; i < len; ++i) {
+        auto item = arr.getArrayElement(i);
+        if (!item.isObject()) continue;
+        PropsExtractor iex(item);
+        TextRun run;
+        iex.get("text", run.text);
+        iex.get("fontSize", run.style.fontSize);
+        iex.getEnum("fontWeight", run.style.fontWeight,
+                    {
+                        {"thin", FontWeight::Thin},
+                        {"extralight", FontWeight::ExtraLight},
+                        {"light", FontWeight::Light},
+                        {"normal", FontWeight::Normal},
+                        {"regular", FontWeight::Normal},
+                        {"medium", FontWeight::Medium},
+                        {"semibold", FontWeight::SemiBold},
+                        {"bold", FontWeight::Bold},
+                        {"extrabold", FontWeight::ExtraBold},
+                        {"black", FontWeight::Black},
+                        {"100", FontWeight::Thin},
+                        {"200", FontWeight::ExtraLight},
+                        {"300", FontWeight::Light},
+                        {"400", FontWeight::Normal},
+                        {"500", FontWeight::Medium},
+                        {"600", FontWeight::SemiBold},
+                        {"700", FontWeight::Bold},
+                        {"800", FontWeight::ExtraBold},
+                        {"900", FontWeight::Black},
+                    });
+        iex.getEnum("fontStyle", run.style.fontStyle,
+                    {{"italic", FontStyle::Italic},
+                     {"oblique", FontStyle::Oblique},
+                     {"normal", FontStyle::Normal}});
+        iex.get("textColor", run.style.textColor);
+        iex.get("underline", run.style.underline);
+        iex.get("strikethrough", run.style.strikethrough);
+        iex.get("link", run.link);
+        out.push_back(std::move(run));
+    }
+    return out;
+}
+
+static int parseTextAlignValue(PropsExtractor &ex) {
+    int align = 0;
+    if (ex.has("textAlign")) {
+        std::string ta;
+        ex.get("textAlign", ta);
+        if (ta == "center" || ta == "middle")
+            align = 1;
+        else if (ta == "right" || ta == "end")
+            align = 2;
+    }
+    return align;
+}
+
+RichTextProps parseRichTextProps(PropsExtractor &ex) {
+    RichTextProps r;
+    r.content = parseTextRuns(ex);
+    ex.get("selectable", r.selectable);
+    ex.get("selectionColor", r.selectionColor);
+    ex.get("selectionPadY", r.selectionPadY);
+    ex.get("linkColor", r.linkColor);
+    ex.get("highlightColor", r.highlightColor);
+    ex.get("lineHeight", r.lineHeight);
+    r.textAlign = parseTextAlignValue(ex);
+    return r;
+}
+
+TextEditorProps parseTextEditorProps(PropsExtractor &ex) {
+    TextEditorProps r;
     ex.get("value", r.value);
     ex.get("cursorColor", r.cursorColor);
     ex.get("selectionColor", r.selectionColor);
@@ -1098,75 +1173,21 @@ TextViewProps parseTextViewProps(PropsExtractor &ex) {
     ex.get("linkColor", r.linkColor);
     ex.get("highlightColor", r.highlightColor);
     ex.get("lineHeight", r.lineHeight);
-    if (ex.has("textAlign")) {
-        std::string ta;
-        ex.get("textAlign", ta);
-        if (ta == "center" || ta == "middle")
-            r.textAlign = 1;
-        else if (ta == "right" || ta == "end")
-            r.textAlign = 2;
-        else
-            r.textAlign = 0;
-    }
-
-    // ── 解析 content 数组 ──
-    if (ex.has("content")) {
-        auto arr = ex.raw().getProperty("content");
-        if (arr.isArray()) {
-            int len = arr.getArrayLength();
-            for (int i = 0; i < len; ++i) {
-                auto item = arr.getArrayElement(i);
-                if (!item.isObject()) continue;
-
-                PropsExtractor iex(item);
-                TextRun run;
-
-                iex.get("text", run.text);
-                iex.get("fontSize", run.style.fontSize);
-
-                iex.getEnum("fontWeight", run.style.fontWeight,
-                            {
-                                {"thin", FontWeight::Thin},
-                                {"extralight", FontWeight::ExtraLight},
-                                {"light", FontWeight::Light},
-                                {"normal", FontWeight::Normal},
-                                {"regular", FontWeight::Normal},
-                                {"medium", FontWeight::Medium},
-                                {"semibold", FontWeight::SemiBold},
-                                {"bold", FontWeight::Bold},
-                                {"extrabold", FontWeight::ExtraBold},
-                                {"black", FontWeight::Black},
-                                {"100", FontWeight::Thin},
-                                {"200", FontWeight::ExtraLight},
-                                {"300", FontWeight::Light},
-                                {"400", FontWeight::Normal},
-                                {"500", FontWeight::Medium},
-                                {"600", FontWeight::SemiBold},
-                                {"700", FontWeight::Bold},
-                                {"800", FontWeight::ExtraBold},
-                                {"900", FontWeight::Black},
-                            });
-                iex.getEnum("fontStyle", run.style.fontStyle,
-                            {{"italic", FontStyle::Italic},
-                             {"oblique", FontStyle::Oblique},
-                             {"normal", FontStyle::Normal}});
-                iex.get("textColor", run.style.textColor);
-                iex.get("underline", run.style.underline);
-                iex.get("strikethrough", run.style.strikethrough);
-                iex.get("link", run.link);
-
-                r.content.push_back(std::move(run));
-            }
-        }
-    }
+    r.textAlign = parseTextAlignValue(ex);
+    r.content = parseTextRuns(ex);
     return r;
 }
 
-// TextViewProps parseTextViewProps(const JSValueRef &pv) — JSValueRef 兼容重载
-TextViewProps parseTextViewProps(const JSValueRef &pv) {
+RichTextProps parseRichTextProps(const JSValueRef &pv) {
     TypedPropMap meta;
     PropsExtractor ex(pv, &meta);
-    return parseTextViewProps(ex);
+    return parseRichTextProps(ex);
+}
+
+TextEditorProps parseTextEditorProps(const JSValueRef &pv) {
+    TypedPropMap meta;
+    PropsExtractor ex(pv, &meta);
+    return parseTextEditorProps(ex);
 }
 
 // ════════════════════════════════════════════════════════

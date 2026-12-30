@@ -57,7 +57,7 @@ struct PointerArgs {
  * value 携带组件主值:
  *   Input/TextArea=string, Checkbox/Switch/RadioButton=bool,
  *   Slider=double, Tabs/Dropdown=string(+index), RadioGroup=string,
- *   TextView=string (plainText_, 仅作触发信号, 真实数据由适配层拉取)。
+ *   TextEditor=runs 数组 (payload 仅作触发信号, 真实数据由适配层现场拉取)。
  */
 struct ChangeArgs {
     TypedProp value;    ///< 组件主值
@@ -158,7 +158,7 @@ struct WheelArgs {
 };
 
 /**
- * @brief 行内链接点击事件参数 (TextView onLinkClick)
+ * @brief 行内链接点击事件参数 (RichText onLinkClick)
  *
  * 命中规则：readOnly 点击 / 编辑态 Ctrl+点击 落在 link 非空的 run 上；
  * 编辑态普通点击仍走光标定位（编辑优先）。
@@ -216,7 +216,7 @@ struct ViewEventHandlers {
     std::function<void(const FocusArgs &)> onFocus;          ///< 获得焦点（FocusManager 注入，presetTarget 直投；e={mode 输入模式}）
     std::function<void(const FocusArgs &)> onBlur;           ///< 失去焦点（同上；Enter 提交经统一失焦路由同源触发）
     std::function<void(const EnterArgs &)> onEnter;          ///< Enter 提交（e={value 引擎处理后值}；仅 '\n' 触发，onChange 之后 onBlur 之前）
-    std::function<void(const LinkArgs &)> onLinkClick;       ///< TextView 行内链接（e={url}；readOnly 点击 / 编辑态 Ctrl+点击）
+    std::function<void(const LinkArgs &)> onLinkClick;       ///< RichText 行内链接（e={url}；readOnly 点击 / 编辑态 Ctrl+点击）
     std::function<void(const ScrollArgs &)> onScroll;        ///< 滚动位置变化（ScrollView/LazyList；e={x,y,content*,viewport*}）
     std::function<void(const ScrollArgs &)> onReachEnd;      ///< 滚动进入末尾阈值（进入瞬间一次，离开/内容增长后重新武装）
     std::function<void()> onMount;                            ///< 挂载后回调（树构建完成，仅本轮新建节点触发）

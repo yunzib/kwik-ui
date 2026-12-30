@@ -38,9 +38,9 @@ import kwik.element.progressring;   // ProgressRing（主题覆盖锁直驱）
 import kwik.element.lazy_list;      // LazyList（ValueSource/CustomSource 适配）
 import kwik.element.lazy_list_source;    // LazyListSource（自定义列表适配）
 import kwik.layout.list_layout;     // ListLayout（header/footer reconcile 生命周期锁）
-import kwik.element.input;          // Input/TextArea/TextView 文字编辑收口锁
+import kwik.element.input;          // Input/TextArea/RichText/TextEditor 文字编辑收口锁
 import kwik.element.textarea;
-import kwik.element.textview;       // TextView（State.update 全量重建存活探针）
+import kwik.element.richtext;       // RichText（只读富文本展示；State.update 全量重建存活探针）
 import kwik.element.checkbox;
 import kwik.element.radiobutton;
 import kwik.element.slider;
@@ -94,8 +94,8 @@ import kwik.ext.trend;              // Trend 扩展（时间戳数据源 / 降�
 import kwik.ext.codeeditor;         // CodeEditor 扩展（共享源/行号/高亮/折叠/只读行为锁）
 import kwik.element.text_display;   // DisplaySpan / TextOverlay
 #endif
-#if defined(KWIK_TEST_RICHTEXT)
-import kwik.ext.richtext;           // TextEditor 扩展（RichSidecar/marks/查找/只读/撤销原子同步）
+#if defined(KWIK_TEST_TEXTEDITOR)
+import kwik.ext.texteditor;           // TextEditor 扩展（RichSidecar/marks/查找/只读/撤销原子同步）
 #endif
 #if defined(KWIK_TEST_G3D)
 import kwik.ext.g3d;                // G3D 扩展（152 eager 生命周期/参数校验行为锁）
@@ -322,12 +322,12 @@ static void countButtonsProbe_(const View *v, int &n) {
     for (auto &ch : v->children) countButtonsProbe_(ch.get(), n);
 }
 
-// 按 id 找绑定 TextView（直写目标定位，递归）
-static TextView *findTextViewProbe_(View *v, const char *id) {
+// 按 id 找绑定 Input（直写目标定位，递归）
+static Input *findInputProbe_(View *v, const char *id) {
     if (!v) return nullptr;
-    if (v->type() == ElementType::TextView && v->props.id == id) return static_cast<TextView *>(v);
+    if (v->type() == ElementType::Input && v->props.id == id) return static_cast<Input *>(v);
     for (auto &ch : v->children)
-        if (auto *t = findTextViewProbe_(ch.get(), id)) return t;
+        if (auto *t = findInputProbe_(ch.get(), id)) return t;
     return nullptr;
 }
 
@@ -374,7 +374,6 @@ static void collectFillsProbe_(const DisplayList &l, std::vector<const FillRound
 }
 
 // 绘制后逐按钮验存活：必须存在 rect≈按钮 frame 的可见填充命令（背景真的画了）。
-// 不能用"中心被任意填充覆盖"判据——根背景大矩形会覆盖全页所有中心点，假绿
 static void checkButtonsDrawn_(View *root, const std::vector<View *> &btns, const char *tag) {
     DisplayList dl;
     Graphics g;
@@ -390,10 +389,6 @@ static void checkButtonsDrawn_(View *root, const std::vector<View *> &btns, cons
         bool hit = false;
         for (auto *cmd : fills) {
             if (cmd->color.a == 0) continue;
-            // 命令 rect 为未滚动逻辑系 + 矩阵 t：此处树无滚动、无按压变换，只查几何。
-            // 背景矩形 = frame 本体（Button::onDraw drawRect = frame），±2px 容差。
-            // radius > 0.5 同锁：reconcile 主题兜底须同时回填构造期 borderRadius 6
-            //（丢失即圆角变直角——底色修复前被"整个隐形"掩盖）
             if (std::abs(cmd->rect.x - f.x) < 2.0f && std::abs(cmd->rect.y - f.y) < 2.0f
                 && std::abs(cmd->rect.width - f.width) < 2.0f && std::abs(cmd->rect.height - f.height) < 2.0f) {
                 if (cmd->radius < 0.5f)
@@ -419,14 +414,14 @@ static void test_textview_state_update_reconcile() {
     BindingRegistry reg;
     setRegisteredRegistry(&reg);
 
-    // textview.js 全结构复刻（4 区块：富文本 / 绑定+按钮 / 只读 / getProp-setProp）
+    // richtext.js 全结构复刻（4 区块：富文本 / 绑定+按钮 / 只读 / getProp-setProp）
     CHECK(eval_module("tv_state_recon.mjs",
-                      "import { Root, View, Text, Button, TextView, State, ref, expr, getProp, setProp } from 'kwikui';\n"
+                      "import { Root, View, Text, Button, RichText, Input, State, ref, expr, getProp, setProp } from 'kwikui';\n"
                       "const form = new State({ content: 'Hello World from State' });\n"
                       "globalThis.__build = () => Root(View({ id: 'root', width: 800, height: 600, background: '#FAFAFA', gap: 8 }, [\n"
                       "    View({ padding: 16 }, [\n"
                       "        Text({ text: 'Basic Rich Text (multi-run)', fontSize: 18, fontWeight: 'bold', margin: [0, 0, 8, 0] }),\n"
-                      "        TextView({ content: [\n"
+                      "        RichText({ content: [\n"
                       "            {text: 'Hello ', fontSize: 16, fontWeight: 'normal'},\n"
                       "            {text: 'Bold World', fontSize: 20, fontWeight: 'bold', textColor: '#FF0000'},\n"
                       "            {text: '\\n'},\n"
@@ -435,13 +430,12 @@ static void test_textview_state_update_reconcile() {
                       "            {text: ' 和 ', fontSize: 16},\n"
                       "            {text: '删除线', fontSize: 16, strikethrough: true},\n"
                       "        ], width: 400, height: 120, borderRadius: 6, background: '#FFFFFF',\n"
-                      "           borderColor: '#E0E0E0', borderWidth: 1,\n"
-                      "           onChange: (content) => console.log('TextView onChange:', JSON.stringify(content)) }),\n"
+                      "           borderColor: '#E0E0E0', borderWidth: 1 }),\n"
                       "    ]),\n"
                       "    View({ height: 1, background: '#E0E0E0' }),\n"
                       "    View({ padding: 16 }, [\n"
                       "        Text({ text: expr(() => `State content: ${form.content}`), fontSize: 16, margin: [0, 0, 8, 0] }),\n"
-                      "        TextView({ id: 'boundTextview', value: ref(form, 'content'), placeholder: '输入内容...',\n"
+                      "        Input({ id: 'boundTextview', value: ref(form, 'content'), placeholder: '输入内容...',\n"
                       "                   width: 400, height: 80, borderRadius: 6, background: '#FFFFFF',\n"
                       "                   borderColor: '#E0E0E0', borderWidth: 1 }),\n"
                       "        View({ flexDirection: 'row', gap: 8, margin: [8, 0, 0, 0] }, [\n"
@@ -454,10 +448,10 @@ static void test_textview_state_update_reconcile() {
                       "    View({ height: 1, background: '#E0E0E0' }),\n"
                       "    View({ padding: 16 }, [\n"
                       "        Text({ text: 'Read-only mode', fontSize: 18, fontWeight: 'bold', margin: [0, 0, 8, 0] }),\n"
-                      "        TextView({ content: [\n"
+                      "        RichText({ content: [\n"
                       "            {text: '这是一段只读文本', fontSize: 16, textColor: '#666666'},\n"
                       "            {text: '不可编辑', fontSize: 16, fontWeight: 'bold', textColor: '#999999'},\n"
-                      "        ], width: 400, height: 50, borderRadius: 6, readOnly: true, background: '#F5F5F5',\n"
+                      "        ], width: 400, height: 50, borderRadius: 6, background: '#F5F5F5',\n"
                       "           borderColor: '#E0E0E0', borderWidth: 1 }),\n"
                       "    ]),\n"
                       "    View({ height: 1, background: '#E0E0E0' }),\n"
@@ -513,7 +507,7 @@ static void test_textview_state_update_reconcile() {
     clearBtn.onEvent(tap);
     CHECK(g_renders == 0);    // expr/ref 直写不触发根 render
     CHECK(!exprFlushPending(c));
-    TextView *tv1 = findTextViewProbe_(v1.get(), "boundTextview");
+    Input *tv1 = findInputProbe_(v1.get(), "boundTextview");
     CHECK(tv1 != nullptr && tv1->value().empty());    // 真实 notify 直写已生效
 
     // ── 相 C：工厂重喂 reconcile → v2 + relayout（真机下一 tick 同序）──
@@ -1808,7 +1802,7 @@ globalThis.__treeBadScalar151 = () => Root(View({ id: 'root', width: 300, height
   View({ id: 'target', width: 'abc', height: '1x', transform: 'bad,1' }),
   Button({ id: 'btn', text: 'go' }),
 ]));
-export default null;
+ export default null;
 )JS"));
 
     JSValue d1 = callGlobalValue(c, "__tree151");
@@ -1864,7 +1858,7 @@ globalThis.__hClicks = 0;
 globalThis.__nodeFull = () => View({ id: 'h', onClick: () => { __hClicks++; }, onLongPress: () => true, onHoverEnter: () => true });
 globalThis.__nodePartial = () => View({ id: 'h', onLongPress: () => true });
 globalThis.__nodeEmpty = () => View({ id: 'h' });
-export default null;
+ export default null;
 )JS"));
     JSValue h1 = callGlobalValue(c, "__nodeFull");
     JSValueRef hn1(c, h1);
@@ -1927,7 +1921,7 @@ globalThis.__t152 = ThemeProvider({ theme: th }, [
   View({ id: 'hv', hover: { background: '@primary', borderColor: '@surfaceVariant' },
          pressed: { background: '@surfaceVariant', borderColor: '@primary' } }),
 ]);
-export default null;
+ export default null;
 )JS"));
     {
         JSValue gv = JS_GetGlobalObject(c);
@@ -2006,7 +2000,7 @@ globalThis.__trees152 = Root([
           columns: [{ title: 'ID', key: 'id' }],
           onRowClick: (e) => { __rc152.cus = (e.index === 1 && e.row && e.row.id === 'id1') ? 1 : 0; } }),
 ]);
-export default null;
+ export default null;
 )JS"));
 
     struct FixedTable152 : TableDataSource {
@@ -2059,7 +2053,7 @@ static void test_g2d_152() {
         CHECK(eval_module("g2d_gc_152.mjs", R"JS(
 import { G2D } from 'kwikui';
 globalThis.__discardG2D152 = () => { G2D({ id: 'discard152' }); };
-export default null;
+ export default null;
 )JS"));
         callGlobalVoid(c, "__discardG2D152");
         JS_RunGC(JS_GetRuntime(c));
@@ -2094,7 +2088,7 @@ if (ex(() => __g2dBare152.ellipse(0, 0, 1, 1, 0, 0))) ok++;
 if (ex(() => __g2dBare152.drawImage(0, 0, 0, 1))) ok++;
 if (ex(() => __g2dBare152.setFillStyle(Symbol('s')))) ok++;
 globalThis.__g2dArgsOk152 = (ok === 14) ? 1 : 0;
-export default null;
+ export default null;
 )JS"));
     CHECK(!JS_HasException(c));
     CHECK(globalInt(c, "__g2dArgsOk152") == 1);
@@ -2156,7 +2150,7 @@ static void test_g3d_152() {
         CHECK(eval_module("g3d_gc_152.mjs", R"JS(
 import { G3D } from 'kwikui';
 globalThis.__discardG3D152 = () => { G3D({ id: 'discard152' }); };
-export default null;
+ export default null;
 )JS"));
         callGlobalVoid(c, "__discardG3D152");
         JS_RunGC(JS_GetRuntime(c));
@@ -2195,7 +2189,7 @@ if (ex(() => __g3dBare152.fov('x'))) ok++;
 if (ex(() => __g3dBare152.clip(0.1))) ok++;
 if (ex(() => __g3dBare152.autoRotate())) ok++;
 globalThis.__g3dArgsOk152 = (ok === 10) ? 1 : 0;
-export default null;
+ export default null;
 )JS"));
     CHECK(!JS_HasException(c));
     CHECK(globalInt(c, "__g3dArgsOk152") == 1);
@@ -2283,11 +2277,11 @@ static void test_reveal_text_scroll_lock() {
 
     std::string text;
     for (int i = 0; i < 20; ++i) text += "line" + std::to_string(i) + "\n";
-    TextViewProps tvp;
-    tvp.value = text;
+    RichTextProps tvp;
+    tvp.content.push_back({text, {}});
     ViewProps tvp2;
     tvp2.width = 292.0f;
-    auto tv = std::make_unique<TextView>(std::move(tvp2), std::move(tvp));
+    auto tv = std::make_unique<RichText>(std::move(tvp2), std::move(tvp));
     tv->props.id = "log";
     sv->addChild(std::move(tv));
 
@@ -2443,7 +2437,7 @@ static void test_textview_draw_ink_in_box() {
     FontId fid = pipe_.loadFont("NotoSansSC-Regular");
     CHECK(fid != kInvalidFontId);
 
-    TextViewProps tvp;
+    RichTextProps tvp;
     tvp.content = {
         {"这段文字应该水平居中显示", {}, ""},
         {"\n", {}, ""},
@@ -2454,14 +2448,14 @@ static void test_textview_draw_ink_in_box() {
 
     ViewProps vp;
     vp.width = 850.0f;
-    auto tv = std::make_unique<TextView>(std::move(vp), std::move(tvp));
+    auto tv = std::make_unique<RichText>(std::move(vp), std::move(tvp));
     tv->props.id = "inkBox";
     tv->markAllMeasureDirty();
 
-    // 根容器承载（TextView 作子项才走自身测量值；作根会被窗口帧覆盖）
+    // 根容器承载（RichText 作子项才走自身测量值；作根会被窗口帧覆盖）
     auto root = std::make_unique<View>();
     root->addChild(std::move(tv));
-    auto *tvp2 = static_cast<TextView *>(root->children.front().get());
+    auto *tvp2 = static_cast<RichText *>(root->children.front().get());
 
     const Size kLay{1280, 800};
     relayoutMirror_(*root, kLay);
@@ -2566,23 +2560,24 @@ static void test_textview_draw_ink_in_box() {
 // Home/End 在当前 visual line 行首/行尾定位；TextView 粘贴过滤控制符且
 // 遵守 maxLength 剩余码点额度（与 CharInput 同口径）。
 static void test_textview_placeholder_linekeys_paste() {
+#if defined(KWIK_TEST_TEXTEDITOR)
     auto &pipe_ = TextRenderPipeline::instance();
     pipe_.addFontDir("resources/fonts");
     FontId fid = pipe_.loadFont("NotoSansSC-Regular");
     CHECK(fid != kInvalidFontId);
 
-    // ① TextView placeholder：自动高度 > 占位字号行高，绘制命令含占位字形与配色
+    // ① TextEditor placeholder：自动高度 > 占位字号行高，绘制命令含占位字形与配色
     {
-        TextViewProps ph;
+        TextEditorProps ph;
         ph.placeholder = "placeholder";
         ph.placeholderFontSize = 40.0f;
         ph.placeholderColor = Color{10, 20, 30, 255};
         ViewProps vp;
         vp.width = 400.0f;
-        auto tv = std::make_unique<TextView>(std::move(vp), std::move(ph));
+        auto tv = std::make_unique<TextEditor>(std::move(vp), std::move(ph));
         tv->props.id = "phTv";
         auto root = std::make_unique<View>();
-        auto *tvp = static_cast<TextView *>(tv.get());
+        auto *tvp = static_cast<TextEditor *>(tv.get());
         root->addChild(std::move(tv));
         relayoutMirror_(*root, Size{500, 300});
         CHECK(tvp->frame.height > 40.0f);    // 占位符字号参与自动高度测量
@@ -2609,15 +2604,15 @@ static void test_textview_placeholder_linekeys_paste() {
         }
     }
 
-    // ② TextView Home/End：硬换行当前行定位（End 停在本行尾、Home 回到本行首）
+    // ② TextEditor Home/End：硬换行当前行定位（End 停在本行尾、Home 回到本行首）
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.value = "ab\ncd";
         ViewProps vp;
         vp.width = 220.0f;
         vp.height = 80.0f;
         vp.padding = EdgeInsets{4};
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 80});
         View &vv = tv;
         tv.focus();
@@ -2674,7 +2669,7 @@ static void test_textview_placeholder_linekeys_paste() {
         CHECK(ta.value() == "ab\nZcd!");
     }
 
-    // ④ TextView 粘贴校验：控制符过滤 + maxLength 剩余额度截断
+    // ④ TextEditor 粘贴校验：控制符过滤 + maxLength 剩余额度截断
     {
         struct LocalClip : ClipboardService {
             std::string text;
@@ -2687,9 +2682,9 @@ static void test_textview_placeholder_linekeys_paste() {
                 return true;
             }
         } clip;
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.maxLength = 3;
-        TextView tv(ViewProps{}, tp);
+        TextEditor tv(ViewProps{}, tp);
         tv.setTreeService(View::kSvcClipboard, &clip);
         View &vv = tv;
         DispatchEvent focus;
@@ -2706,6 +2701,7 @@ static void test_textview_placeholder_linekeys_paste() {
         vv.onEvent(paste);
         CHECK(tv.value() == "中文字");    // 已满额度不再插入
     }
+#endif
 }
 
 // ── 行为锁: 26 文本编辑一致性（跨 run 删除/选区样式 + Home/End 行级边界）──
@@ -2713,6 +2709,7 @@ static void test_textview_placeholder_linekeys_paste() {
 // 跨 run 选区删除保留末 run 后缀样式；TextView 空行/未布局视觉行 Home/End；
 // TextArea 未布局（frame 宽 0）与硬换行行级 Home/End。
 static void test_text_edit_consistency_26() {
+#if defined(KWIK_TEST_TEXTEDITOR)
     auto &pipe_ = TextRenderPipeline::instance();
     pipe_.addFontDir("resources/fonts");
     FontId fid = pipe_.loadFont("NotoSansSC-Regular");
@@ -2732,9 +2729,9 @@ static void test_text_edit_consistency_26() {
         v.onEvent(ev);
     };
 
-    // ① TextView 跨 run 光标边界 Delete：删 run1 首字符而非整个 run0
+    // ① TextEditor 跨 run 光标边界 Delete：删 run1 首字符而非整个 run0
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         TextRun r0;
         r0.text = "ab";
         r0.style.fontWeight = FontWeight::Bold;
@@ -2746,7 +2743,7 @@ static void test_text_edit_consistency_26() {
         vp.width = 220;
         vp.height = 80;
         vp.padding = EdgeInsets{4};
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 80});
         tv.focus();
         View &vv = tv;
@@ -2765,16 +2762,17 @@ static void test_text_edit_consistency_26() {
 
     // ② 多字节字符跨 run Delete：按完整 UTF-8 码点从 run1 删除，不伤 run0
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         TextRun r0;
         r0.text = "ab";
         TextRun r1;
         r1.text = "你好";
+        r1.style.fontWeight = FontWeight::Bold;    // 样式不同避免归一合并，锁跨 run 删除
         tp.content = {r0, r1};
         ViewProps vp;
         vp.width = 220;
         vp.height = 80;
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 80});
         tv.focus();
         View &vv = tv;
@@ -2788,7 +2786,7 @@ static void test_text_edit_consistency_26() {
 
     // ③ 跨 run 选区删除：剩余后缀保持末 run 样式（不被并入首 run 样式）
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         TextRun r0;
         r0.text = "ab";
         r0.style.fontWeight = FontWeight::Bold;
@@ -2799,7 +2797,7 @@ static void test_text_edit_consistency_26() {
         ViewProps vp;
         vp.width = 220;
         vp.height = 80;
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 80});
         tv.focus();
         View &vv = tv;
@@ -2815,11 +2813,11 @@ static void test_text_edit_consistency_26() {
         }
     }
 
-    // ④ TextView 未布局（frame 宽 0）+ 空行：Home/End 仍按逻辑/视觉行定位
+    // ④ TextEditor 未布局（frame 宽 0）+ 空行：Home/End 仍按逻辑/视觉行定位
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.value = "ab\ncd";
-        TextView tv(ViewProps{}, tp);    // 不 layout
+        TextEditor tv(ViewProps{}, tp);    // 不 layout
         tv.focus();
         View &vv = tv;
         key(vv, 35);    // End：首行尾（"ab" 后、\n 前）
@@ -2829,12 +2827,12 @@ static void test_text_edit_consistency_26() {
         CHECK(tv.value() == "ab\nZcd");
     }
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.value = "ab\n\ncd";
         ViewProps vp;
         vp.width = 220;
         vp.height = 100;
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 100});
         tv.focus();
         View &vv = tv;
@@ -2894,15 +2892,15 @@ static void test_text_edit_consistency_26() {
         CHECK(ta.value() == "abX\ncd");
     }
 
-    // ⑦ 软换行视觉行：TextView End/TextArea Home 不退回文档首尾
+    // ⑦ 软换行视觉行：TextEditor End/TextArea Home 不退回文档首尾
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.value = "WWWWWWWWWW";
         ViewProps vp;
         vp.width = 60;
         vp.height = 120;
         vp.padding = EdgeInsets{0};
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 60, 120});
         tv.focus();
         View &vv = tv;
@@ -2927,6 +2925,7 @@ static void test_text_edit_consistency_26() {
         std::size_t pos = ta.value().find('Z');
         CHECK(pos != std::string::npos && pos > 0 && pos < 12);
     }
+#endif
 }
 
 // ── 行为锁: TextView 字形墨迹水平 bearing/x_offset（j 不再右偏压相邻字形）──
@@ -2944,17 +2943,17 @@ static void test_textview_glyph_ink_offset() {
 
     const std::string prefix = "TX >> ";
     const std::string body = "bbbjlajfaljglaaaajfjfj";    // j 负 bearing + 连续 jf/jl 相邻
-    TextViewProps tvp;
+    RichTextProps tvp;
     tvp.content = {{prefix, {}, ""}, {body, {}, ""}};
     tvp.content[0].style.fontSize = 12.0f;
     tvp.content[1].style.fontSize = 13.0f;
 
     ViewProps vp;
     vp.width = 850.0f;
-    auto tv = std::make_unique<TextView>(std::move(vp), std::move(tvp));
+    auto tv = std::make_unique<RichText>(std::move(vp), std::move(tvp));
     auto root = std::make_unique<View>();
     root->addChild(std::move(tv));
-    auto *tvp2 = static_cast<TextView *>(root->children.front().get());
+    auto *tvp2 = static_cast<RichText *>(root->children.front().get());
     relayoutMirror_(*root, Size{1280, 800});
 
     DisplayList dl;
@@ -3592,7 +3591,7 @@ globalThis.__readRooted = () => {
   return h ? Number(h.v) : -999;
 };
 globalThis.__replaceDup = () => { globalThis.__dupHolder = new HostState('dup151', { v: 1 }); };
-export default null;
+ export default null;
 )JS"));
     callGlobalVoid(c, "__makeRooted");
     JS_RunGC(JS_GetRuntime(c));
@@ -3633,7 +3632,7 @@ static void test_channel_lifecycle_151() {
 import { channel } from 'kwikui';
 channel.send('e4:cpp151', 1);
 channel.send('e4:cpp151', 2);
-export default null;
+ export default null;
 )JS"));
     CHECK(!JS_HasException(c));
     CHECK(*hits == 4);              // 两轮 × 原有两个 handler；抛异常后后续照常调用
@@ -3647,7 +3646,7 @@ export default null;
     CHECK(eval_module("channel_async_stale_151.mjs", R"JS(
 import { channel } from 'kwikui';
 channel.call('e4:async_stale_151', 'x').then(() => {}, () => {});
-export default null;
+ export default null;
 )JS"));
     CHECK(static_cast<bool>(*savedResponder));
     Channel::shutdown(c);
@@ -3669,7 +3668,7 @@ export default null;
 import { channel } from 'kwikui';
 globalThis.__live151 = 0;
 channel.call('e4:async_live_151', 'y').then((v) => { __live151 = (v === 'ok') ? 1 : 2; });
-export default null;
+ export default null;
 )JS"));
     CHECK(static_cast<bool>(*liveResponder));
     (*liveResponder)(Channel::Data(std::string("ok")));
@@ -4072,7 +4071,7 @@ const pOld = animate('a153', { opacity: 0.0 }, { duration: 10 });
 pOld.then((r) => { __a153.old = r.completed ? 1 : 0; }, () => { __a153.old = 2; });
 const pNew = animate('a153', { opacity: 0.5 }, { duration: 10 });
 pNew.then((r) => { __a153.next = r.completed ? 1 : 0; }, () => { __a153.next = 2; });
-export default null;
+ export default null;
 )JS"));
     g_ctx->processMicrotasks();
     CHECK(globalIntField(c, "__a153", "old") == 0);     // 被打断：旧 Promise 立即 settle false
@@ -5096,7 +5095,7 @@ static void test_scroll_events_js_surface() {
 }
 
 // ── 行为锁: FocusGained/Lost JS 槽（onFocus/onBlur）──
-// FocusManager 注入的焦点事件此前止步于 C++ 内部（TextView 焦点接线），
+// FocusManager 注入的焦点事件此前止步于 C++ 内部（文本组件焦点接线），
 // JS 声明 onFocus/onBlur 无槽可落。透传后：presetTarget 直投 → 无参回调，
 // 消费返回 true、未声明返回 false。
 static void test_focus_js_slots() {
@@ -5621,7 +5620,7 @@ globalThis.__tcLitA = wrap(A, litProps.line, litProps.table, litProps.tree, litP
 // ── 行为锁: 存量组件主题收口（147）──
 // 锁：
 //  ① 24 个含 Color 的 *Props 全字段哨兵回填（主题 A 12 色互异，逐字段校验语义映射）；
-//  ② 全颜色字段显式 "@primary" 全覆盖（含 Layer/Keyboard/TextView/DateTimePicker 等新迁入）；
+//  ② 全颜色字段显式 "@primary" 全覆盖（含 Layer/Keyboard/RichText/DateTimePicker 等新迁入）；
 //  ③ 字面色不被默认回填改写；
 //  ④ 运行时换肤（ThemeProvider A→B reconcile 原位复用）全部默认字段随新主题重解析；
 //  ⑤ SpinBox 内部 Input 托管外观：主题解析后仍 0 描边/透明底/透明聚焦框，字段三色同步宿主；
@@ -5632,7 +5631,7 @@ static void test_theme_stock_coverage() {
     JSContext *c = g_ctx->getPtr();
 
     CHECK(eval_module("theme_stock_fixture.mjs", R"JS(
-import { theme, ThemeProvider, View, List, Text, Button, Input, TextArea, TextView, Tabs,
+import { theme, ThemeProvider, View, List, Text, Button, Input, TextArea, RichText, Tabs,
          DateTimePicker, SpinBox, Keyboard, Layer, ScrollView, LazyList, Checkbox, RadioButton,
          Dropdown, Slider, ProgressBar, Switch, Line, Spinner, Table, TreeMenu, ProgressRing } from 'kwikui';
 const A = theme({ colors: {
@@ -5650,7 +5649,7 @@ const defs = () => [
     Button({ text: 'b' }),
     Input({}),
     TextArea({}),
-    TextView({}),
+    RichText({}),
     Tabs({ items: ['A', 'B'] }),
     DateTimePicker({}),
     SpinBox({}),
@@ -5679,8 +5678,7 @@ const toks = () => [
             focusedBorderColor: '@primary', background: '@primary', borderColor: '@primary' }),
     TextArea({ textColor: '@primary', placeholderColor: '@primary', cursorColor: '@primary',
                focusedBorderColor: '@primary' }),
-    TextView({ placeholderColor: '@primary', cursorColor: '@primary', selectionColor: '@primary',
-               focusedBorderColor: '@primary', linkColor: '@primary', highlightColor: '@primary',
+    RichText({ selectionColor: '@primary', linkColor: '@primary', highlightColor: '@primary',
                background: '@primary', borderColor: '@primary' }),
     Tabs({ items: ['A', 'B'], tabColor: '@primary', activeColor: '@primary', tabBackground: '@primary',
            activeTabBackground: '@primary', indicatorColor: '@primary' }),
@@ -5720,7 +5718,7 @@ const lits = () => [
     Button({ text: 'b', background: lit, color: '#ABCDEF', hoverBackground: lit }),
     Input({ textColor: lit, placeholderColor: '#654321', background: lit, borderColor: lit }),
     TextArea({ textColor: lit }),
-    TextView({ placeholderColor: lit, linkColor: lit }),
+    RichText({ linkColor: lit, selectionColor: lit, highlightColor: lit }),
     Tabs({ items: ['A'], tabColor: lit, tabBackground: lit }),
     DateTimePicker({ textColor: lit }),
     SpinBox({ textColor: lit }),
@@ -5819,16 +5817,11 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
             CHECK(v->textAreaProps().cursorColor == e.primary);
             CHECK(v->textAreaProps().focusedBorderColor == e.primary);
         } else CHECK(false);
-        if (auto *v = dynamic_cast<TextView *>(at(4))) {
-            const auto &p = v->textViewProps();
-            CHECK(p.placeholderColor == e.onSurfaceVariant);
-            CHECK(p.cursorColor == e.primary);
+        if (auto *v = dynamic_cast<RichText *>(at(4))) {
+            const auto &p = v->richTextProps();
             CHECK(p.selectionColor == sel);
-            CHECK(p.focusedBorderColor == e.primary);
             CHECK(p.linkColor == e.primary);
             CHECK(p.highlightColor == Color(255, 193, 7, 90));
-            CHECK(v->props.background == e.surface);
-            CHECK(v->props.borderColor == e.outline);
         } else CHECK(false);
         if (auto *v = dynamic_cast<Tabs *>(at(5))) {
             const auto &p = v->tabsProps();
@@ -5928,7 +5921,7 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
         if (auto *v = dynamic_cast<Switch *>(at(18))) {
             const auto &p = v->switchProps();
             CHECK(p.checkedColor == e.primary);
-            CHECK(p.uncheckedColor == e.surfaceVariant);
+            CHECK(p.uncheckedColor == e.outline);
             CHECK(p.thumbColor == e.onSurface);
         } else CHECK(false);
         if (auto *v = dynamic_cast<Line *>(at(19))) CHECK(v->lineProps().color == e.divider);
@@ -5993,10 +5986,9 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
                 CHECK(p.textColor == aPrimary && p.placeholderColor == aPrimary);
                 CHECK(p.cursorColor == aPrimary && p.focusedBorderColor == aPrimary);
             }
-            if (auto *v = dynamic_cast<TextView *>(at(4))) {
-                const auto &p = v->textViewProps();
-                CHECK(p.placeholderColor == aPrimary && p.cursorColor == aPrimary);
-                CHECK(p.selectionColor == aPrimary && p.focusedBorderColor == aPrimary);
+            if (auto *v = dynamic_cast<RichText *>(at(4))) {
+                const auto &p = v->richTextProps();
+                CHECK(p.selectionColor == aPrimary);
                 CHECK(p.linkColor == aPrimary && p.highlightColor == aPrimary);
                 CHECK(v->props.background == aPrimary && v->props.borderColor == aPrimary);
             }
@@ -6108,9 +6100,10 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
                 CHECK(v->props.background == lit && v->props.borderColor == lit);
             }
             if (auto *v = dynamic_cast<TextArea *>(at(3))) CHECK(v->textAreaProps().textColor == lit);
-            if (auto *v = dynamic_cast<TextView *>(at(4))) {
-                CHECK(v->textViewProps().placeholderColor == lit);
-                CHECK(v->textViewProps().linkColor == lit);
+            if (auto *v = dynamic_cast<RichText *>(at(4))) {
+                CHECK(v->richTextProps().linkColor == lit);
+                CHECK(v->richTextProps().selectionColor == lit);
+                CHECK(v->richTextProps().highlightColor == lit);
             }
             if (auto *v = dynamic_cast<Tabs *>(at(5))) {
                 CHECK(v->tabsProps().tabColor == lit && v->tabsProps().tabBackground == lit);
@@ -6173,7 +6166,7 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
         JS_FreeValue(c, nextDesc);
         CHECK(merged.get() == oldRoot);
         if (merged && merged->children.size() == 24) {
-            // Input/Button/TextView/DateTimePicker/SpinBox 的 ViewProps 默认回填
+            // Input/Button/RichText/DateTimePicker/SpinBox 的 ViewProps 默认回填
             // 仍会触发 ElementParser 层 ViewProps 差异（既有行为，未纳入本锁）
             // ListLayout(12) 的 ElementParser 分支仍无条件重建 header/footer 标脏
             const int cleanIdx[] = {0, 3, 5, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23};
@@ -6976,7 +6969,7 @@ static void test_codeeditor_extension() {
 }
 #endif
 
-#if defined(KWIK_TEST_RICHTEXT)
+#if defined(KWIK_TEST_TEXTEDITOR)
 // ── 行为锁: TextEditor 扩展（RichSidecar marks / 撤销原子同步 / 查找高亮 / 链接 / 只读）──
 static JSValue makeTextEditorNode(JSContext *c, const char *value, bool readOnly) {
     JSValue node = JS_NewObject(c);
@@ -8289,7 +8282,7 @@ int main() {
 #if defined(KWIK_TEST_CODEEDITOR)
     test_codeeditor_extension();         // 同上（CodeEditor 扩展：共享源/行号/高亮/折叠/只读/reconcile）
 #endif
-#if defined(KWIK_TEST_RICHTEXT)
+#if defined(KWIK_TEST_TEXTEDITOR)
     test_texteditor_extension();         // 同上（TextEditor 扩展：RichSidecar/查找/链接/撤销/只读/reconcile）
 #endif
 #if defined(KWIK_TEST_TREND)

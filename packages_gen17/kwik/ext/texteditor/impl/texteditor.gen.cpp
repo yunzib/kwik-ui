@@ -1,32 +1,33 @@
 // ============================================================================
-// richtext.cpp — TextEditor 富文本编辑扩展实现
+// texteditor.cpp — TextEditor 富文本编辑扩展实现
 //   TextEditSession（纯文本内核）+ RichSidecar（marks EditorSidecar）
-//   + ext 内多 run 排版 / 绘制 / 查找高亮 / 链接 / 撤销原子同步
+//   + 共享 RichTextEngine 多 run 排版/绘制/命中/选区/查找；ext 只保留编辑交互与撤销原子同步
 // ============================================================================
-module;
 #include <string.h>
 
-module kwik.ext.richtext;
+#include "kwik/ext/texteditor/interface/texteditor.h"
 
-import kwik.element.view;
-import kwik.element.clipboard_service;
-import kwik.element.selection;
-import kwik.element.text_edit;    // TextEditSession / EditSidecar / SidecarUndo
-import kwik.core.props;           // TextRun / TextViewProps
-import kwik.core.types;
-import kwik.core.constraints;
-import kwik.core.input_session;   // TextInputTraits / TextInputCaretRect
-import kwik.core.binding;         // StateBinding（blur 回写）
-import kwik.core.keys;
-import kwik.core.timer;
-import kwik.core.log;
-import kwik.render.graphics;
-import kwik.render.text.types;
-import kwik.render.text.pipeline;
-import kwik.element.typed_prop;
-import kwik.event;
+#include "kwik/element/view.h"
+#include "kwik/element/clipboard_service.h"
+#include "kwik/element/selection.h"
+#include "kwik/element/text_edit.h"
+#include "kwik/element/text_rich.h"
+#include "kwik/element/text_search.h"
+#include "kwik/core/props.h"
+#include "kwik/core/types.h"
+#include "kwik/core/constraints.h"
+#include "kwik/core/input_session.h"
+#include "kwik/core/binding.h"
+#include "kwik/core/keys.h"
+#include "kwik/core/timer.h"
+#include "kwik/core/log.h"
+#include "kwik/render/graphics.h"
+#include "kwik/render/text/text_types.h"
+#include "kwik/render/text/text_render_pipeline.h"
+#include "kwik/element/typed_prop.h"
+#include "kwik/event/event.h"
 
-import std;
+#include "kwik/std_umbrella.h"
 
 namespace {
 
@@ -79,45 +80,6 @@ std::string sanitizeTextPaste(const std::string &raw, std::size_t *budget) {
         i += len;
     }
     return out;
-}
-
-struct LineGlyph {
-    std::size_t runIndex;
-    std::size_t glyphIndex;
-    float x;
-    float advance;
-    float inkOffsetX = 0;
-    std::size_t byteOffset;
-    std::size_t byteLen;
-};
-struct LineInfo {
-    std::vector<LineGlyph> glyphs;
-    float width = 0;
-    float height = 0;
-    std::size_t startByte = 0;
-    std::size_t endByte = 0;
-};
-struct RunShape {
-    TextStyle style;
-    std::shared_ptr<TextLayoutResult> layoutResult;
-    float advance = 0;
-};
-
-constexpr const char *kKinsokuLead = "、。，．！？；：）〕〗】〉》」』”’…～‰％%)],.;:!?";
-constexpr const char *kKinsokuTrail = "（〔［｛【《〈「『“‘￥＄([{";
-
-bool charInSet(const std::string &text, std::size_t byte, const char *set) {
-    if (byte >= text.size()) return false;
-    unsigned char c = static_cast<unsigned char>(text[byte]);
-    std::size_t len = 1;
-    if ((c & 0xE0) == 0xC0)
-        len = 2;
-    else if ((c & 0xF0) == 0xE0)
-        len = 3;
-    else if ((c & 0xF8) == 0xF0)
-        len = 4;
-    if (byte + len > text.size()) len = 1;
-    return std::strstr(set, text.substr(byte, len).c_str()) != nullptr;
 }
 
 bool sameRunStyle(const TextRun &a, const TextRun &b) {
@@ -352,18 +314,15 @@ public:
 // ═══════════════════════════════════════════════════════════════════════════
 struct TextEditor::Impl {
     TextEditor *o = nullptr;
-    TextViewProps tvp_;
-    TextViewProps lastParsed_;
+    TextEditorProps tvp_;
+    TextEditorProps lastParsed_;
     TextEditSession edit_;
     std::unique_ptr<RichSidecar> sidecar = std::make_unique<RichSidecar>();
 
-    std::vector<RunShape> runShapes_;
-    std::vector<LineInfo> lines_;
-    float lastAvailWidth_ = 0;
+    RichTextEngine engine_;
+    float lastAvailWidth_ = 0.0f;
     float scrollY_ = 0.0f;
-    FontId fontId_ = kInvalidFontId;
     std::shared_ptr<TextLayoutResult> placeholderResult_;
-    std::vector<std::string> pendingRunsTextDummy_;
 
     bool focused_ = false;
     bool cursorVisible_ = true;
@@ -374,273 +333,69 @@ struct TextEditor::Impl {
     float lastTapX_ = 0;
     float lastTapY_ = 0;
 
-    std::string highlightNeedle_;
-    std::vector<std::pair<std::size_t, std::size_t>> highlights_;
-    std::size_t activeStart_ = 0;
-    std::size_t activeEnd_ = 0;
-
-    // ── helpers ──
+    // -- helpers --
     static float lh(float fs) { return std::ceil(fs * 1.4f); }
     float lhMul(float fs) const {
         const float m = tvp_.lineHeight > 0 ? tvp_.lineHeight : 1.0f;
         return std::ceil(fs * 1.4f * m);
     }
+    const std::vector<RichTextLine> &lines() const { return engine_.lines(); }
+    FontId fontId() const { return engine_.fontId(); }
+    float lineHeightDefault() const { return lhMul(16.0f); }
 
     void fireChange() {
         if (o->handlers.onChange) o->handlers.onChange(ChangeArgs{TypedProp{edit_.text()}});
     }
 
-    void refreshHighlights() {
-        highlights_.clear();
-        if (highlightNeedle_.empty()) return;
-        const std::string &t = edit_.text();
-        std::size_t pos = 0;
-        while ((pos = t.find(highlightNeedle_, pos)) != std::string::npos) {
-            highlights_.push_back({pos, pos + highlightNeedle_.size()});
-            pos += highlightNeedle_.size();
-        }
-    }
+    void syncConfig() { engine_.setConfig(RichTextConfig{tvp_.lineHeight, tvp_.textAlign}); }
 
     void rebuild() {
-        const std::string &plain = edit_.text();
-        auto &pipe = TextRenderPipeline::instance();
-        if (fontId_ == kInvalidFontId) fontId_ = pipe.activeFont();
-        TextLayoutConfig cfg;
-        cfg.wrap = WrapMode::NoWrap;
-        cfg.maxWidth = 1e10f;
-
-        std::vector<RunShape> next;
-        next.reserve(sidecar->runs.size());
-        for (const auto &run : sidecar->runs) {
-            RunShape rs;
-            rs.style = run.style;
-            const float fs = rs.style.fontSize > 0 ? rs.style.fontSize : 16.0f;
-            if (fontId_ != kInvalidFontId && !run.text.empty()) {
-                cfg.fontWeight = static_cast<int>(rs.style.fontWeight);
-                cfg.fontStyle = static_cast<int>(rs.style.fontStyle);
-                rs.layoutResult = pipe.layoutText(run.text, fontId_, fs, cfg);
-                if (rs.layoutResult)
-                    for (const auto &g : rs.layoutResult->glyphs) rs.advance += g.advanceX;
-            }
-            next.push_back(std::move(rs));
-        }
-        runShapes_ = std::move(next);
-
-        refreshHighlights();
-        activeStart_ = activeEnd_ = 0;
-        if (lastAvailWidth_ > 0) rebuildLines(lastAvailWidth_);
-        (void)plain;
+        syncConfig();
+        engine_.setRuns(sidecar->runs);
+        if (lastAvailWidth_ > 0.0f) engine_.layout(lastAvailWidth_);
         clampScroll();
         o->markDirty();
         o->requestLayout();
     }
 
+    void rebuildLines(float availWidth) {
+        lastAvailWidth_ = availWidth;
+        engine_.layout(availWidth);
+    }
+
     void clampScroll() {
         const float viewH = o->frame.height - o->props.padding.vertical();
         if (!(viewH > 0.0f)) return;
-        float contentH = 0.0f;
-        for (const auto &ln : lines_) contentH += ln.height > 0 ? ln.height : lhMul(16.0f);
-        if (lines_.empty()) contentH = lhMul(16.0f);
+        float contentH = engine_.totalHeight();
+        if (contentH <= 0.0f) contentH = lineHeightDefault();
         const float maxY = std::max(0.0f, contentH - viewH);
         scrollY_ = std::clamp(scrollY_, 0.0f, maxY);
     }
 
     void ensureCursorVisible() {
-        if (lines_.empty()) {
+        if (lines().empty()) {
             scrollY_ = 0.0f;
             return;
         }
         const float viewH = o->frame.height - o->props.padding.vertical();
         if (!(viewH > 0.0f)) return;
         const std::size_t cur = edit_.core().cursor();
-        const std::size_t li = lineForByte(cur);
-        float top = 0.0f;
-        for (std::size_t i = 0; i < li && i < lines_.size(); ++i)
-            top += lines_[i].height > 0 ? lines_[i].height : lhMul(16.0f);
-        const float h = (li < lines_.size() && lines_[li].height > 0) ? lines_[li].height : lhMul(16.0f);
-        if (top < scrollY_) scrollY_ = top;
-        else if (top + h > scrollY_ + viewH) scrollY_ = top + h - viewH;
+        const std::size_t li = engine_.lineForByte(cur);
+        const float top = engine_.lineTop(li);
+        float h = engine_.lineHeightAt(li);
+        if (h <= 0.0f) h = lhMul(16.0f);
+        if (top < scrollY_)
+            scrollY_ = top;
+        else if (top + h > scrollY_ + viewH)
+            scrollY_ = top + h - viewH;
         clampScroll();
     }
 
-    void rebuildLines(float availWidth) {
-        lastAvailWidth_ = availWidth;
-        lines_.clear();
-        if (runShapes_.empty() || availWidth <= 0) return;
-        const std::string &plain = edit_.text();
-
-        LineInfo line;
-        float lineX = 0;
-        float lineH = lhMul(16.0f);
-        std::size_t byteAcc = 0;
-        for (std::size_t ri = 0; ri < runShapes_.size(); ++ri) {
-            auto &rs = runShapes_[ri];
-            const auto &runText = sidecar->runs[ri].text;
-            if (!rs.layoutResult || rs.layoutResult->glyphs.empty()) {
-                byteAcc += runText.size();
-                continue;
-            }
-            auto &glyphs = rs.layoutResult->glyphs;
-            const float fs = rs.style.fontSize > 0 ? rs.style.fontSize : 16.0f;
-            const float lh = lhMul(fs);
-            lineH = std::max(lineH, lh);
-            const std::size_t runByteStart = byteAcc;
-            float runPen = 0.0f;
-            for (std::size_t gi = 0; gi < glyphs.size(); ++gi) {
-                auto &g = glyphs[gi];
-                const float inkOffsetX = g.x - runPen;
-                runPen += g.advanceX;
-                std::size_t gBytePos = runByteStart;
-                {
-                    std::size_t gi2 = 0, bp = runByteStart, consumed = 0;
-                    while (gi2 < gi && bp < plain.size() && consumed < runText.size()) {
-                        unsigned char c = static_cast<unsigned char>(runText[consumed]);
-                        std::size_t cl = 1;
-                        if ((c & 0x80) == 0)
-                            cl = 1;
-                        else if ((c & 0xE0) == 0xC0)
-                            cl = 2;
-                        else if ((c & 0xF0) == 0xE0)
-                            cl = 3;
-                        else if ((c & 0xF8) == 0xF0)
-                            cl = 4;
-                        consumed += cl;
-                        bp += cl;
-                        gi2++;
-                    }
-                    gBytePos = bp;
-                }
-                if (gBytePos < plain.size() && plain[gBytePos] == '\n') {
-                    line.width = lineX;
-                    line.height = lineH;
-                    line.endByte = gBytePos;
-                    lines_.push_back(line);
-                    line = LineInfo{};
-                    lineX = 0;
-                    lineH = lhMul(16.0f);
-                    line.startByte = gBytePos + 1;
-                    if (line.startByte >= plain.size()) {
-                        lines_.push_back(line);
-                        line = LineInfo{};
-                    }
-                    continue;
-                }
-                if (lineX + g.advanceX > availWidth && !line.glyphs.empty()) {
-                    bool wrapped = false;
-                    for (int j = static_cast<int>(line.glyphs.size()) - 1; j >= 0; --j) {
-                        auto &plg = line.glyphs[static_cast<std::size_t>(j)];
-                        if (plg.byteOffset < plain.size() && plain[plg.byteOffset] == ' ') {
-                            const std::size_t nextStart = plg.byteOffset + plg.byteLen;
-                            line.width = plg.x + plg.advance;
-                            line.height = lineH;
-                            line.endByte = nextStart;
-                            std::vector<LineGlyph> tail(line.glyphs.begin() + j + 1, line.glyphs.end());
-                            line.glyphs.erase(line.glyphs.begin() + j + 1, line.glyphs.end());
-                            lines_.push_back(line);
-                            float tailX = 0;
-                            for (auto &t : tail) {
-                                t.x = tailX;
-                                tailX += t.advance;
-                            }
-                            line = LineInfo{};
-                            lineX = tailX;
-                            lineH = lh;
-                            line.startByte = nextStart;
-                            line.glyphs = std::move(tail);
-                            wrapped = true;
-                            break;
-                        }
-                    }
-                    if (!wrapped) {
-                        std::size_t brk = line.glyphs.size();
-                        auto headForbidden = [&](std::size_t idx) {
-                            const std::size_t hb = (idx < line.glyphs.size()) ? line.glyphs[idx].byteOffset : gBytePos;
-                            return charInSet(plain, hb, kKinsokuLead);
-                        };
-                        auto tailForbidden = [&](std::size_t idx) {
-                            return charInSet(plain, line.glyphs[idx].byteOffset, kKinsokuTrail);
-                        };
-                        while (brk > 1 && (headForbidden(brk) || tailForbidden(brk - 1))) --brk;
-                        std::vector<LineGlyph> tail(line.glyphs.begin() + static_cast<std::ptrdiff_t>(brk),
-                                                    line.glyphs.end());
-                        const std::size_t nextStart =
-                            (brk < line.glyphs.size()) ? line.glyphs[brk].byteOffset : gBytePos;
-                        line.endByte = nextStart;
-                        line.width = brk > 0 ? line.glyphs[brk - 1].x + line.glyphs[brk - 1].advance : 0.0f;
-                        line.height = lineH;
-                        line.glyphs.erase(line.glyphs.begin() + static_cast<std::ptrdiff_t>(brk), line.glyphs.end());
-                        lines_.push_back(line);
-                        line = LineInfo{};
-                        line.startByte = nextStart;
-                        float tailX = 0;
-                        for (auto &t : tail) {
-                            t.x = tailX;
-                            tailX += t.advance;
-                        }
-                        lineX = tailX;
-                        lineH = lh;
-                        line.glyphs = std::move(tail);
-                    }
-                }
-                LineGlyph lg;
-                lg.runIndex = ri;
-                lg.glyphIndex = gi;
-                lg.x = lineX;
-                lg.advance = g.advanceX;
-                lg.inkOffsetX = inkOffsetX;
-                lg.byteOffset = gBytePos;
-                lg.byteLen = 1;
-                line.glyphs.push_back(lg);
-                lineX += g.advanceX;
-            }
-            byteAcc += runText.size();
-        }
-        if (!line.glyphs.empty() || lines_.empty()) {
-            line.width = lineX;
-            line.height = lineH;
-            line.endByte = plain.size();
-            lines_.push_back(line);
-        } else if (!lines_.empty()) {
-            lines_.back().endByte = plain.size();
-        }
-        if (tvp_.textAlign != 0) {
-            for (auto &ln : lines_) {
-                if (ln.glyphs.empty() || ln.width <= 0 || ln.width >= availWidth) continue;
-                const float off = (tvp_.textAlign == 1) ? (availWidth - ln.width) * 0.5f : (availWidth - ln.width);
-                for (auto &lg : ln.glyphs) lg.x += off;
-                ln.width += off;
-            }
-        }
-    }
-
-    std::size_t lineForByte(std::size_t pos) const {
-        for (std::size_t i = 0; i < lines_.size(); ++i) {
-            const auto &ln = lines_[i];
-            if (pos < ln.startByte) continue;
-            if (pos < ln.endByte) return i;
-            if (ln.startByte == ln.endByte && pos == ln.startByte) return i;
-            const bool sharedWithNext = (i + 1 < lines_.size() && lines_[i + 1].startByte == ln.endByte);
-            if (pos == ln.endByte && !sharedWithNext) return i;
-        }
-        if (!lines_.empty() && pos >= lines_.back().endByte) return lines_.size() - 1;
-        return 0;
-    }
-
-    float xForByte(std::size_t pos) const {
-        if (lines_.empty()) return 0;
-        const std::size_t li = lineForByte(pos);
-        if (li >= lines_.size()) return lines_.back().width;
-        const auto &line = lines_[li];
-        for (const auto &lg : line.glyphs) {
-            const std::size_t end = lg.byteOffset + lg.byteLen;
-            if (pos <= lg.byteOffset) return lg.x;
-            if (pos <= end) return lg.x + lg.advance;
-        }
-        return line.width;
-    }
+    std::size_t lineForByte(std::size_t pos) const { return engine_.lineForByte(pos); }
+    float xForByte(std::size_t pos) const { return engine_.xForByte(pos); }
 
     void ensureLinesForNavigation() {
-        if (!lines_.empty()) return;
+        if (!engine_.lines().empty()) return;
         float aw = o->frame.width - o->props.padding.horizontal();
         if (!(aw > 0.0f) || !std::isfinite(aw)) {
             if (o->props.width.has_value() && std::isfinite(*o->props.width))
@@ -749,36 +504,11 @@ struct TextEditor::Impl {
     }
 
     std::size_t hitByteForPoint(float globalX, float globalY) const {
-        const std::string &plain = edit_.text();
-        if (lines_.empty() || plain.empty()) return 0;
         const Point comp = scrollCompensationOf(*o);
-        globalX += comp.x;
-        globalY += comp.y;
-        const float innerX = o->frame.x + o->props.padding.left;
-        const float innerY = o->frame.y + o->props.padding.top;
-        const float localX = globalX - innerX;
-        std::size_t li = 0;
-        float y = innerY - scrollY_;
-        for (li = 0; li < lines_.size(); ++li) {
-            if (globalY < y + lines_[li].height) break;
-            y += lines_[li].height;
-        }
-        if (li >= lines_.size()) li = lines_.size() - 1;
-        const auto &line = lines_[li];
-        if (line.glyphs.empty()) return line.startByte;
-        std::size_t bestOff = line.startByte;
-        float bestDist = std::numeric_limits<float>::max();
-        for (const auto &lg : line.glyphs) {
-            const float d = std::abs(localX - lg.x);
-            if (d < bestDist) {
-                bestDist = d;
-                bestOff = lg.byteOffset;
-            }
-        }
-        const auto &lastGlyph = line.glyphs.back();
-        const float dEnd = std::abs(localX - (lastGlyph.x + lastGlyph.advance));
-        if (dEnd < bestDist) bestOff = line.endByte;
-        return bestOff;
+        const Rect inner = {o->frame.x + o->props.padding.left, o->frame.y + o->props.padding.top,
+                            o->frame.width - o->props.padding.horizontal(),
+                            o->frame.height - o->props.padding.vertical()};
+        return engine_.hitTestLocal(globalX + comp.x - inner.x, globalY + comp.y - inner.y + scrollY_);
     }
 
     bool updateCursorBlink() {
@@ -794,8 +524,9 @@ struct TextEditor::Impl {
     }
     void scheduleBlinkTick() {
         if (blinkTimerId_ != 0) return;
+        if (tvp_.readOnly) return;
         blinkTimerId_ = CoreTimer::setInterval(250, [this]() {
-            if (!focused_) {
+            if (!focused_ || tvp_.readOnly) {
                 stopBlinkTick();
                 return;
             }
@@ -810,10 +541,11 @@ struct TextEditor::Impl {
     ~Impl() { stopBlinkTick(); }
 
     void moveUp(bool extend) {
-        if (lines_.empty()) return;
+        const auto &ls = lines();
+        if (ls.empty()) return;
         const std::size_t cur = edit_.core().cursor();
-        const float cx = xForByte(cur);
-        const std::size_t cl = lineForByte(cur);
+        const float cx = engine_.xForByte(cur);
+        const std::size_t cl = engine_.lineForByte(cur);
         if (cl == 0) {
             if (extend)
                 edit_.core().setFocus(0);
@@ -823,8 +555,8 @@ struct TextEditor::Impl {
         }
         const std::size_t pl = cl - 1;
         float best = 1e9f;
-        std::size_t bestB = lines_[pl].startByte;
-        for (const auto &lg : lines_[pl].glyphs) {
+        std::size_t bestB = ls[pl].startByte;
+        for (const auto &lg : ls[pl].glyphs) {
             const float d = std::abs(lg.x + lg.advance * 0.5f - cx);
             if (d < best) {
                 best = d;
@@ -838,11 +570,12 @@ struct TextEditor::Impl {
     }
 
     void moveDown(bool extend) {
-        if (lines_.empty()) return;
+        const auto &ls = lines();
+        if (ls.empty()) return;
         const std::size_t cur = edit_.core().cursor();
-        const float cx = xForByte(cur);
-        const std::size_t cl = lineForByte(cur);
-        if (cl + 1 >= lines_.size()) {
+        const float cx = engine_.xForByte(cur);
+        const std::size_t cl = engine_.lineForByte(cur);
+        if (cl + 1 >= ls.size()) {
             const std::size_t end = edit_.text().size();
             if (extend)
                 edit_.core().setFocus(end);
@@ -852,8 +585,8 @@ struct TextEditor::Impl {
         }
         const std::size_t nl = cl + 1;
         float best = 1e9f;
-        std::size_t bestB = lines_[nl].startByte;
-        for (const auto &lg : lines_[nl].glyphs) {
+        std::size_t bestB = ls[nl].startByte;
+        for (const auto &lg : ls[nl].glyphs) {
             const float d = std::abs(lg.x + lg.advance * 0.5f - cx);
             if (d < best) {
                 best = d;
@@ -873,11 +606,11 @@ struct TextEditor::Impl {
         const float lh = lhMul(16.0f);
         if (inner.width <= 0.0f || inner.height <= 0.0f) return {inner.x - comp.x, inner.y - comp.y, 0.0f, 0.0f};
         const std::size_t pos = edit_.core().cursor();
-        const std::size_t li = lines_.empty() ? 0 : lineForByte(pos);
-        float cx = inner.x + (lines_.empty() ? 0.0f : xForByte(pos));
+        const std::size_t li = lines().empty() ? 0 : engine_.lineForByte(pos);
+        float cx = inner.x + (lines().empty() ? 0.0f : engine_.xForByte(pos));
         float cy = inner.y - scrollY_;
-        for (std::size_t i = 0; i < li && i < lines_.size(); ++i) cy += lines_[i].height;
-        const float h = (li < lines_.size() && lines_[li].height > 0) ? lines_[li].height : lh;
+        for (std::size_t i = 0; i < li && i < lines().size(); ++i) cy += lines()[i].height;
+        const float h = (li < lines().size() && lines()[li].height > 0) ? lines()[li].height : lh;
         cx = std::clamp(cx, inner.x, inner.x + inner.width);
         cy = std::clamp(cy, inner.y, inner.y + inner.height);
         return {cx - comp.x, cy - comp.y, 1.5f, h};
@@ -908,7 +641,7 @@ TextEditor::TextEditor() : impl_(std::make_unique<Impl>()) {
     props.padding = EdgeInsets{8, 12, 8, 12};
 }
 
-TextEditor::TextEditor(ViewProps vp, TextViewProps tp) : View(std::move(vp)), impl_(std::make_unique<Impl>()) {
+TextEditor::TextEditor(ViewProps vp, TextEditorProps tp) : View(std::move(vp)), impl_(std::make_unique<Impl>()) {
     impl_->o = this;
     impl_->edit_.setSidecar(impl_->sidecar.get());
     impl_->tvp_ = tp;
@@ -938,9 +671,9 @@ ElementType TextEditor::type() const {
     return id;
 }
 
-const TextViewProps &TextEditor::textEditorProps() const { return impl_->tvp_; }
+const TextEditorProps &TextEditor::textEditorProps() const { return impl_->tvp_; }
 
-void TextEditor::applyTextEditorProps(TextViewProps tp) {
+void TextEditor::applyTextEditorProps(TextEditorProps tp) {
     auto &im = *impl_;
     auto runsEqual = [](const std::vector<TextRun> &a, const std::vector<TextRun> &b) {
         if (a.size() != b.size()) return false;
@@ -948,7 +681,7 @@ void TextEditor::applyTextEditorProps(TextViewProps tp) {
             if (!sameRunStyle(a[i], b[i]) || a[i].text != b[i].text || a[i].link != b[i].link) return false;
         return true;
     };
-    auto propsEqual = [&](const TextViewProps &a, const TextViewProps &b) {
+    auto propsEqual = [&](const TextEditorProps &a, const TextEditorProps &b) {
         return a.value == b.value && a.placeholder == b.placeholder && a.placeholderFontSize == b.placeholderFontSize
                && a.placeholderColor == b.placeholderColor && a.cursorColor == b.cursorColor
                && a.selectionColor == b.selectionColor && a.selectionPadY == b.selectionPadY
@@ -956,7 +689,7 @@ void TextEditor::applyTextEditorProps(TextViewProps tp) {
                && a.lineHeight == b.lineHeight && a.textAlign == b.textAlign && a.linkColor == b.linkColor
                && a.highlightColor == b.highlightColor && runsEqual(a.content, b.content);
     };
-    const TextViewProps prev = im.lastParsed_;
+    const TextEditorProps prev = im.lastParsed_;
     const bool sameParsed = propsEqual(tp, prev);
     im.lastParsed_ = tp;
     if (sameParsed) {
@@ -1003,6 +736,7 @@ void TextEditor::applyTextEditorProps(TextViewProps tp) {
         im.edit_.core().setText(newText);
         im.rebuild();
     } else if (paraChanged && im.lastAvailWidth_ > 0) {
+        im.syncConfig();
         im.rebuildLines(im.lastAvailWidth_);
         markDirty();
     }
@@ -1090,12 +824,14 @@ void TextEditor::applyImeText(const std::string &text, std::size_t selectionStar
         im.rebuild();
         im.ensureCursorVisible();
     }
-    im.cursorVisible_ = true;
-    im.lastBlinkTime_ =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count();
+    if (!im.tvp_.readOnly) {
+        im.cursorVisible_ = true;
+        im.lastBlinkTime_ =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        if (im.blinkTimerId_ == 0) im.scheduleBlinkTick();
+    }
     markDirty();
-    if (im.blinkTimerId_ == 0) im.scheduleBlinkTick();
 }
 
 void TextEditor::setValue(const std::string &val) {
@@ -1109,17 +845,24 @@ void TextEditor::setValue(const std::string &val) {
 bool TextEditor::isFocused() const { return impl_->focused_; }
 bool TextEditor::canUndo() const { return impl_->edit_.canUndo(); }
 bool TextEditor::canRedo() const { return impl_->edit_.canRedo(); }
-bool TextEditor::hasActiveMatch() const { return impl_->activeStart_ < impl_->activeEnd_; }
-const std::vector<std::pair<std::size_t, std::size_t>> &TextEditor::highlights() const { return impl_->highlights_; }
+bool TextEditor::hasActiveMatch() const { return impl_->engine_.hasActiveMatch(); }
+const std::vector<std::pair<std::size_t, std::size_t>> &TextEditor::highlights() const {
+    return impl_->engine_.highlights();
+}
 
 void TextEditor::focus() {
     auto &im = *impl_;
     im.focused_ = true;
-    im.cursorVisible_ = true;
-    im.lastBlinkTime_ =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count();
-    im.scheduleBlinkTick();
+    if (im.tvp_.readOnly) {
+        im.cursorVisible_ = false;
+        im.stopBlinkTick();
+    } else {
+        im.cursorVisible_ = true;
+        im.lastBlinkTime_ =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        im.scheduleBlinkTick();
+    }
     markDirty();
 }
 
@@ -1138,33 +881,13 @@ std::size_t TextEditor::hitOffset(float globalX, float globalY) {
 
 std::vector<Rect> TextEditor::selectionRects(std::size_t startOff, std::size_t endOff) {
     auto &im = *impl_;
-    std::vector<Rect> out;
-    const std::string &plain = im.edit_.text();
-    startOff = clampUtf8Boundary(plain, startOff);
-    endOff = clampUtf8Boundary(plain, endOff);
-    if (startOff >= endOff || im.lines_.empty()) return out;
-    const float innerX = frame.x + props.padding.left;
-    const float innerY = frame.y + props.padding.top;
-    float y = innerY - im.scrollY_;
-    for (const auto &line : im.lines_) {
-        const std::size_t s = std::max(startOff, line.startByte);
-        const std::size_t e = std::min(endOff, line.endByte);
-        if (s < e) {
-            const float xs = (s <= line.startByte) ? 0.0f : im.xForByte(s);
-            const float xe = (e >= line.endByte) ? line.width : im.xForByte(e);
-            if (xe > xs) out.push_back({innerX + xs, y, xe - xs, line.height});
-        }
-        y += line.height;
-    }
-    return out;
+    const Rect inner = {frame.x + props.padding.left, frame.y + props.padding.top,
+                        frame.width - props.padding.horizontal(), frame.height - props.padding.vertical()};
+    return im.engine_.selectionRects(startOff, endOff, inner, im.scrollY_);
 }
 
 std::string TextEditor::selectedBytes(std::size_t startOff, std::size_t endOff) {
-    const std::string &plain = impl_->edit_.text();
-    startOff = clampUtf8Boundary(plain, startOff);
-    endOff = clampUtf8Boundary(plain, endOff);
-    if (startOff >= endOff) return {};
-    return plain.substr(startOff, endOff - startOff);
+    return impl_->engine_.selectedText(startOff, endOff);
 }
 
 void TextEditor::requestRedraw() { markDirty(); }
@@ -1175,45 +898,26 @@ const void *TextEditor::livenessKey() const { return static_cast<const EventTarg
 // 查找高亮（paint-only）
 // ═══════════════════════════════════════════════════════════════════════════
 std::size_t TextEditor::find(const std::string &needle, std::size_t from) const {
-    const std::string &t = impl_->edit_.text();
-    if (needle.empty() || from >= t.size()) return std::string::npos;
-    return t.find(needle, from);
+    return impl_->engine_.find(needle, from);
 }
 
 std::size_t TextEditor::findPrev(const std::string &needle, std::size_t before) const {
-    const std::string &t = impl_->edit_.text();
-    if (needle.empty() || t.empty() || before == 0) return std::string::npos;
-    const std::size_t from = (before == std::string::npos) ? std::string::npos : before - 1;
-    return t.rfind(needle, from);
+    return impl_->engine_.findPrev(needle, before);
 }
 
 std::size_t TextEditor::highlightAll(const std::string &needle) {
-    impl_->highlightNeedle_ = needle;
-    impl_->refreshHighlights();
+    const std::size_t n = impl_->engine_.highlightAll(needle);
     markDirty();
-    return impl_->highlights_.size();
+    return n;
 }
 
 void TextEditor::clearHighlight() {
-    impl_->highlightNeedle_.clear();
-    if (!impl_->highlights_.empty()) {
-        impl_->highlights_.clear();
-        markDirty();
-    }
+    impl_->engine_.clearHighlight();
+    markDirty();
 }
 
 void TextEditor::setActiveMatch(std::size_t start, std::size_t len) {
-    auto &im = *impl_;
-    const std::size_t size = im.edit_.text().size();
-    if (len == 0 || start >= size) {
-        if (im.activeStart_ < im.activeEnd_) {
-            im.activeStart_ = im.activeEnd_ = 0;
-            markDirty();
-        }
-        return;
-    }
-    im.activeStart_ = start;
-    im.activeEnd_ = std::min(start + len, size);
+    impl_->engine_.setActiveMatch(start, len);
     markDirty();
 }
 
@@ -1221,14 +925,26 @@ Rect TextEditor::offsetRect(std::size_t byteOffset) const {
     auto &im = *impl_;
     Rect inner = {frame.x + props.padding.left, frame.y + props.padding.top, frame.width - props.padding.horizontal(),
                   frame.height - props.padding.vertical()};
-    if (im.lines_.empty()) return inner;
-    std::size_t li = im.lineForByte(byteOffset);
-    if (li >= im.lines_.size()) li = im.lines_.size() - 1;
-    float y = inner.y;
-    for (std::size_t i = 0; i < li; ++i)
-        y += im.lines_[i].height > 0 ? im.lines_[i].height : im.lhMul(16.0f);
-    const float h = im.lines_[li].height > 0 ? im.lines_[li].height : im.lhMul(16.0f);
-    return {inner.x, y, inner.width, h};
+    const_cast<Impl &>(im).ensureLinesForNavigation();
+    return im.engine_.offsetRect(byteOffset, inner);
+}
+
+bool TextEditor::revealByte(std::size_t byteOffset) {
+    auto &im = *impl_;
+    im.ensureLinesForNavigation();
+    const Rect inner = {frame.x + props.padding.left, frame.y + props.padding.top,
+                        frame.width - props.padding.horizontal(), frame.height - props.padding.vertical()};
+    if (inner.height <= 0.0f) return false;
+    const std::size_t li = im.engine_.lineForByte(byteOffset);
+    const float top = im.engine_.lineTop(li);
+    const float h = im.engine_.lineHeightAt(li);
+    if (top < im.scrollY_)
+        im.scrollY_ = top;
+    else if (top + h > im.scrollY_ + inner.height)
+        im.scrollY_ = top + h - inner.height;
+    im.clampScroll();
+    markDirty();
+    return true;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1249,7 +965,8 @@ bool TextEditor::applyScroll(float dx, float dy, ScrollDeltaMode mode) {
     Rect inner = {frame.x + props.padding.left, frame.y + props.padding.top, frame.width - props.padding.horizontal(),
                   frame.height - props.padding.vertical()};
     if (inner.height <= 0.0f) return false;
-    const float lineH = !im.lines_.empty() && im.lines_[0].height > 0 ? im.lines_[0].height : im.lhMul(16.0f);
+    const auto &lines = im.engine_.lines();
+    const float lineH = !lines.empty() && lines[0].height > 0 ? lines[0].height : im.lhMul(16.0f);
     const float step = mode == ScrollDeltaMode::Pixel ? 1.0f : mode == ScrollDeltaMode::Page ? inner.height : lineH * 3.0f;
     const float old = im.scrollY_;
     im.scrollY_ -= used * step;
@@ -1279,23 +996,21 @@ Size TextEditor::onMeasure(Constraints constraints) {
     } else {
         availW = 1e9f;
     }
-    if (std::abs(availW - im.lastAvailWidth_) > 0.5f && availW > 0) im.rebuildLines(availW);
-    float totalH = 0, maxW = 0;
-    for (auto &ln : im.lines_) {
-        totalH += ln.height > 0 ? ln.height : im.lhMul(16.0f);
-        maxW = std::max(maxW, ln.width);
-    }
-    if (im.lines_.empty()) totalH = im.lhMul(16.0f);
+    if (availW > 0.0f && (std::abs(availW - im.lastAvailWidth_) > 0.5f || im.engine_.lines().empty()))
+        im.rebuildLines(availW);
+    float totalH = im.engine_.totalHeight();
+    float maxW = im.engine_.maxLineWidth();
+    if (totalH <= 0.0f) totalH = im.lhMul(16.0f);
     if (im.edit_.text().empty() && !im.tvp_.placeholder.empty()) {
         auto &pipe = TextRenderPipeline::instance();
-        if (im.fontId_ == kInvalidFontId) im.fontId_ = pipe.activeFont();
+        const FontId fid = im.fontId();
         const float pfs = im.tvp_.placeholderFontSize > 0 ? im.tvp_.placeholderFontSize : 16.0f;
         TextLayoutConfig pcfg;
         pcfg.maxWidth = std::max(availW, 1.0f);
         pcfg.wrap = WrapMode::WordWrap;
-        if (im.fontId_ != kInvalidFontId
-            && (!im.placeholderResult_ || !im.placeholderResult_->matchesKey(im.tvp_.placeholder, im.fontId_, pfs, pcfg)))
-            im.placeholderResult_ = pipe.layoutText(im.tvp_.placeholder, im.fontId_, pfs, pcfg);
+        if (fid != kInvalidFontId
+            && (!im.placeholderResult_ || !im.placeholderResult_->matchesKey(im.tvp_.placeholder, fid, pfs, pcfg)))
+            im.placeholderResult_ = pipe.layoutText(im.tvp_.placeholder, fid, pfs, pcfg);
         const float layoutH = im.placeholderResult_ ? im.placeholderResult_->totalHeight : 0.0f;
         const float layoutW = im.placeholderResult_ ? im.placeholderResult_->totalWidth : 0.0f;
         totalH = std::max(totalH, layoutH > 0 ? layoutH : std::ceil(pfs * 1.4f));
@@ -1311,14 +1026,10 @@ void TextEditor::onDraw(Graphics &graphics) {
     View::onDraw(graphics);
     auto &im = *impl_;
     auto &pipe = TextRenderPipeline::instance();
-    if (im.fontId_ == kInvalidFontId) {
-        im.fontId_ = pipe.activeFont();
-        if (im.fontId_ == kInvalidFontId) return;
-    }
+    const FontId fid = im.fontId();
+    if (fid == kInvalidFontId) return;
     Rect inner = {frame.x + props.padding.left, frame.y + props.padding.top, frame.width - props.padding.horizontal(),
                   frame.height - props.padding.vertical()};
-    const float visTop = inner.y;
-    const float visBottom = inner.y + inner.height;
 
     graphics.save();
     graphics.clipRoundedRect(inner, props.borderRadius);
@@ -1329,8 +1040,8 @@ void TextEditor::onDraw(Graphics &graphics) {
         TextLayoutConfig pcfg;
         pcfg.maxWidth = std::max(inner.width, 1.0f);
         pcfg.wrap = WrapMode::WordWrap;
-        if (!im.placeholderResult_ || !im.placeholderResult_->matchesKey(im.tvp_.placeholder, im.fontId_, pfs, pcfg))
-            im.placeholderResult_ = pipe.layoutText(im.tvp_.placeholder, im.fontId_, pfs, pcfg);
+        if (!im.placeholderResult_ || !im.placeholderResult_->matchesKey(im.tvp_.placeholder, fid, pfs, pcfg))
+            im.placeholderResult_ = pipe.layoutText(im.tvp_.placeholder, fid, pfs, pcfg);
         if (im.placeholderResult_) {
             pipe.ensureGlyphs(*im.placeholderResult_);
             graphics.save();
@@ -1340,141 +1051,34 @@ void TextEditor::onDraw(Graphics &graphics) {
         }
     }
 
-    float drawY = inner.y - im.scrollY_;
+    const bool editingCaret = im.focused_ && !im.tvp_.readOnly;
+    if (editingCaret && im.updateCursorBlink()) markDirty();
+
+    RichTextPaintOptions opts;
+    opts.inner = inner;
+    opts.scrollY = im.scrollY_;
     const std::size_t cursorPos = im.edit_.core().cursor();
-    const std::size_t selStart = im.edit_.core().selectionStart();
-    for (auto &line : im.lines_) {
-        const float lh = line.height > 0 ? line.height : im.lhMul(16.0f);
-        if (drawY + lh < visTop) {
-            drawY += lh;
-            continue;
-        }
-        if (drawY > visBottom) break;
-        if (line.glyphs.empty()) {
-            drawY += lh;
-            continue;
-        }
-        float fsLine = 16.0f;
-        for (auto &lgm : line.glyphs) {
-            auto &rsm = im.runShapes_[lgm.runIndex];
-            const float fsm = rsm.style.fontSize > 0 ? rsm.style.fontSize : 16.0f;
-            if (fsm > fsLine) fsLine = fsm;
-        }
-        auto metricsLine = pipe.getFontMetrics(im.fontId_, fsLine);
-        const float bandH = metricsLine.ascender - metricsLine.descender;
-        const float baselineFromTop = (lh - bandH) * 0.5f + metricsLine.ascender;
-        const float baseY = drawY + baselineFromTop;
+    const std::size_t selAnchor = im.edit_.core().selectionStart();
+    opts.selStart = std::min(selAnchor, cursorPos);
+    opts.selEnd = std::max(selAnchor, cursorPos);
+    opts.drawCaret = editingCaret;
+    opts.caretVisible = im.cursorVisible_;
+    opts.caretByte = cursorPos;
+    opts.useVisibleBand = true;
+    opts.visTop = inner.y;
+    opts.visBottom = inner.y + inner.height;
+    const auto &t = theme();
+    opts.palette.defaultTextColor = t.colors.onSurface;
+    opts.palette.linkColor = im.tvp_.linkColor;
+    opts.palette.highlightColor = im.tvp_.highlightColor;
+    opts.palette.selectionColor = im.tvp_.selectionColor;
+    opts.palette.selectionPadY = im.tvp_.selectionPadY;
+    opts.palette.cursorColor = im.tvp_.cursorColor;
+    im.engine_.paint(graphics, opts);
 
-        if (!im.highlights_.empty()) {
-            for (auto &hl : im.highlights_) {
-                const std::size_t s = std::max(hl.first, line.startByte);
-                const std::size_t e = std::min(hl.second, line.endByte);
-                if (s < e) {
-                    const float xs = (s <= line.startByte) ? 0.0f : im.xForByte(s);
-                    const float xe = (e >= line.endByte) ? line.width : im.xForByte(e);
-                    if (xe > xs) graphics.drawRect({inner.x + xs, drawY, xe - xs, lh}, im.tvp_.highlightColor);
-                }
-            }
-        }
-        if (im.activeStart_ < im.activeEnd_) {
-            const std::size_t s = std::max(im.activeStart_, line.startByte);
-            const std::size_t e = std::min(im.activeEnd_, line.endByte);
-            if (s < e) {
-                const float xs = (s <= line.startByte) ? 0.0f : im.xForByte(s);
-                const float xe = (e >= line.endByte) ? line.width : im.xForByte(e);
-                if (xe > xs) graphics.drawRect({inner.x + xs, drawY, xe - xs, lh}, kActiveMatchColor);
-            }
-        }
-
-        for (std::size_t gi = 0; gi < line.glyphs.size();) {
-            auto &lg = line.glyphs[gi];
-            auto &rs = im.runShapes_[lg.runIndex];
-            if (!rs.layoutResult) {
-                gi++;
-                continue;
-            }
-            auto &glyphs = rs.layoutResult->glyphs;
-            auto &style = rs.style;
-            const float fs = style.fontSize > 0 ? style.fontSize : 16.0f;
-            FontId runFontId = pipe.resolveStyleFont(im.fontId_, static_cast<int>(style.fontWeight),
-                                                     static_cast<int>(style.fontStyle));
-            if (runFontId == kInvalidFontId) runFontId = im.fontId_;
-            auto metrics = pipe.getFontMetrics(runFontId, fs);
-            const bool isLinkRun = lg.runIndex < im.sidecar->runs.size() && !im.sidecar->runs[lg.runIndex].link.empty();
-            Color styleText = style.textColor.isTransparent() ? theme().colors.onSurface : style.textColor;
-            const Color color = isLinkRun ? im.tvp_.linkColor : styleText;
-            const bool drawUnderline = style.underline || isLinkRun;
-            pipe.ensureGlyphs(*rs.layoutResult);
-
-            std::vector<ShapedGlyph> batch;
-            const std::size_t gi0 = gi;
-            const float runStartX = inner.x + line.glyphs[gi].x;
-            while (gi < line.glyphs.size() && line.glyphs[gi].runIndex == lg.runIndex) {
-                auto &lg2 = line.glyphs[gi];
-                auto &sg = glyphs[lg2.glyphIndex];
-                ShapedGlyph copy = sg;
-                copy.x = inner.x + lg2.x + lg2.inkOffsetX;
-                copy.y = baseY - sg.bearingY;
-                batch.push_back(copy);
-                gi++;
-            }
-            const auto &lastLg = line.glyphs[gi - 1];
-            const float runEndX = inner.x + lastLg.x + lastLg.advance;
-
-            if (selStart != cursorPos && gi > gi0) {
-                const std::size_t selS = std::min(selStart, cursorPos);
-                const std::size_t selE = std::max(selStart, cursorPos);
-                const std::size_t runFirstByte = line.glyphs[gi0].byteOffset;
-                const std::size_t runLastEnd = line.glyphs[gi - 1].byteOffset + line.glyphs[gi - 1].byteLen;
-                const std::size_t s2 = std::max(selS, runFirstByte);
-                const std::size_t e2 = std::min(selE, runLastEnd);
-                if (s2 < e2) {
-                    const float xs = (s2 == runFirstByte) ? runStartX : inner.x + im.xForByte(s2);
-                    const float xe = (e2 == runLastEnd) ? runEndX : inner.x + im.xForByte(e2);
-                    float inkTop = batch.front().y, inkBottom = batch.front().y + batch.front().height;
-                    for (auto &sg : batch) {
-                        inkTop = std::min(inkTop, sg.y);
-                        inkBottom = std::max(inkBottom, sg.y + sg.height);
-                    }
-                    inkTop = std::max(drawY, inkTop - im.tvp_.selectionPadY);
-                    inkBottom = std::min(drawY + lh, inkBottom + im.tvp_.selectionPadY);
-                    if (xe > xs && inkBottom > inkTop)
-                        graphics.drawRect({xs, inkTop, xe - xs, inkBottom - inkTop}, im.tvp_.selectionColor);
-                }
-            }
-
-            graphics.save();
-            graphics.drawTextCached(batch, color);
-            graphics.restore();
-
-            if (drawUnderline) {
-                const float ulY = baseY + metrics.underlinePosition;
-                const float ulT = metrics.underlineThickness > 0 ? metrics.underlineThickness : 1.0f;
-                graphics.drawRect({runStartX, ulY, runEndX - runStartX, ulT}, color);
-            }
-            if (style.strikethrough) {
-                const float stY = baseY - metrics.ascender * 0.4f;
-                graphics.drawRect({runStartX, stY, runEndX - runStartX, 1.0f}, color);
-            }
-        }
-        drawY += lh;
-    }
-
-    if (im.focused_) {
-        if (im.updateCursorBlink()) markDirty();
-        if (im.cursorVisible_) {
-            const float cx = inner.x + im.xForByte(cursorPos);
-            const std::size_t cl = im.lineForByte(cursorPos);
-            float cy = inner.y - im.scrollY_;
-            for (std::size_t i = 0; i < cl && i < im.lines_.size(); ++i) cy += im.lines_[i].height;
-            const float ch = cl < im.lines_.size() ? im.lines_[cl].height : im.lhMul(16.0f);
-            graphics.drawRect({cx, cy, 1.5f, ch}, im.tvp_.cursorColor);
-        }
-    }
     // 纵向滚动条指示（内容溢出时）
     {
-        float contentH = 0.0f;
-        for (const auto &ln : im.lines_) contentH += ln.height > 0 ? ln.height : im.lhMul(16.0f);
+        const float contentH = im.engine_.totalHeight();
         if (contentH > inner.height + 0.5f) {
             const float thumbH = std::max(24.0f, inner.height * inner.height / contentH);
             const float maxS = contentH - inner.height;
@@ -1511,6 +1115,7 @@ bool TextEditor::onEvent(const DispatchEvent &event) {
         return View::onEvent(event);
     }
     if (event.type == DispatchEvent::Type::PointerDown) {
+        im.ensureLinesForNavigation();
         const std::size_t off = im.hitByteForPoint(event.globalX, event.globalY);
         im.edit_.core().setCursor(off);
         im.ensureCursorVisible();
@@ -1536,12 +1141,13 @@ bool TextEditor::onEvent(const DispatchEvent &event) {
         return View::onEvent(event);
     }
     if (event.type == DispatchEvent::Type::Tap) {
+        im.ensureLinesForNavigation();
         const std::size_t off = im.hitByteForPoint(event.globalX, event.globalY);
         const bool ctrlTap = (event.modifiers & kKeyModCtrl) != 0;
         if ((im.tvp_.readOnly || ctrlTap) && off < im.edit_.text().size()) {
-            const TextRun *run = im.sidecar->runAt(off);
-            if (run && !run->link.empty()) {
-                if (handlers.onLinkClick) handlers.onLinkClick(LinkArgs{run->link});
+            const std::string link = im.engine_.linkAt(off);
+            if (!link.empty()) {
+                if (handlers.onLinkClick) handlers.onLinkClick(LinkArgs{link});
                 im.lastTapMs_ = 0;
                 return true;
             }
@@ -1679,10 +1285,11 @@ bool TextEditor::onEvent(const DispatchEvent &event) {
             case keyValue(Key::ArrowDown): im.moveDown(shift); break;
             case keyValue(Key::Home): {
                 im.ensureLinesForNavigation();
+                const auto &ls = im.lines();
                 std::size_t target = 0;
-                if (!im.lines_.empty()) {
+                if (!ls.empty()) {
                     const std::size_t li = im.lineForByte(im.edit_.core().cursor());
-                    if (li < im.lines_.size()) target = im.lines_[li].startByte;
+                    if (li < ls.size()) target = ls[li].startByte;
                 }
                 target = std::min(target, plain.size());
                 if (shift)
@@ -1693,10 +1300,11 @@ bool TextEditor::onEvent(const DispatchEvent &event) {
             }
             case keyValue(Key::End): {
                 im.ensureLinesForNavigation();
+                const auto &ls = im.lines();
                 std::size_t target = plain.size();
-                if (!im.lines_.empty()) {
+                if (!ls.empty()) {
                     const std::size_t li = im.lineForByte(im.edit_.core().cursor());
-                    if (li < im.lines_.size()) target = std::min(im.lines_[li].endByte, plain.size());
+                    if (li < ls.size()) target = std::min(ls[li].endByte, plain.size());
                 }
                 if (shift)
                     im.edit_.core().setFocus(target);
@@ -1711,10 +1319,12 @@ bool TextEditor::onEvent(const DispatchEvent &event) {
             default: return false;
             }
         }
-        im.cursorVisible_ = true;
-        im.lastBlinkTime_ =
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-                .count();
+        if (!im.tvp_.readOnly) {
+            im.cursorVisible_ = true;
+            im.lastBlinkTime_ =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                    .count();
+        }
         im.ensureCursorVisible();
         markDirty();
         return true;
@@ -1759,7 +1369,18 @@ bool TextEditor::setPropertyTyped(const char *name, const TypedProp &value) {
     if (strcmp(name, "readOnly") == 0) {
         auto ro = typedToBool(value);
         if (!ro) return false;
-        impl_->tvp_.readOnly = *ro;
+        auto &im = *impl_;
+        im.tvp_.readOnly = *ro;
+        if (im.tvp_.readOnly) {
+            im.cursorVisible_ = false;
+            im.stopBlinkTick();
+        } else if (im.focused_) {
+            im.cursorVisible_ = true;
+            im.lastBlinkTime_ =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                    .count();
+            im.scheduleBlinkTick();
+        }
         markDirty();
         return true;
     }

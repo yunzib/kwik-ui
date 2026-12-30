@@ -39,7 +39,7 @@ import kwik.element.switch_button;
 import kwik.element.line;
 import kwik.element.spinner;
 import kwik.element.table;
-import kwik.element.textview;
+import kwik.element.richtext;
 import kwik.element.text;
 import kwik.element.button;
 import kwik.element.input;
@@ -520,15 +520,15 @@ static struct InitBuiltinTypes {
             return table;
         });
 
-        // ── TextView（富文本编辑器）──
-        ElementParser::registerType("TextView", [](const JSValueRef &pv) {
+        // ── RichText（核心只读多 run 富文本展示）──
+        ElementParser::registerType("RichText", [](const JSValueRef &pv) {
             TypedPropMap meta;
             PropsExtractor ex(pv, &meta);
-            auto tv = std::make_unique<TextView>(parseViewProps(ex), parseTextViewProps(ex));
-            tv->propMeta = std::move(meta);
-            applyBindings(tv.get(), pv);
-            Log::debug("TextView created: id={}", tv->getProperty("id"));
-            return tv;
+            auto rt = std::make_unique<RichText>(parseViewProps(ex), parseRichTextProps(ex));
+            rt->propMeta = std::move(meta);
+            applyBindings(rt.get(), pv);
+            Log::debug("RichText created: id={}", rt->getProperty("id"));
+            return rt;
         });
 
         // ── Tabs ──
@@ -1808,8 +1808,8 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     case ElementType::Tabs:
         static_cast<Tabs *>(oldView.get())->applyTabsProps(parseTabsProps(ex));
         break;
-    case ElementType::TextView:
-        static_cast<TextView *>(oldView.get())->applyTextViewProps(parseTextViewProps(ex));
+    case ElementType::RichText:
+        static_cast<RichText *>(oldView.get())->applyRichTextProps(parseRichTextProps(ex));
         break;
     case ElementType::Line: static_cast<Line *>(oldView.get())->applyLineProps(parseLineProps(ex)); break;
     case ElementType::Spinner: static_cast<Spinner *>(oldView.get())->applySpinnerProps(parseSpinnerProps(ex)); break;
@@ -1854,7 +1854,7 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     if (!oldView->props.themeTokens.empty()) resolveViewPropTokens(oldView.get());
     // 主题兜底无条件补：props 重置把各组件 resolveThemeDefaults 填过的默认
     // （Button primary 背景、Input surface 底等）打回透明/哨兵值，原先仅在
-    // 带 themeTokens 时补调 → 无 token 组件（如 textview demo 全部按钮）
+    // 带 themeTokens 时补调 → 无 token 组件（如 richtext demo 全部按钮）
     // 首帧有底色、任何一次 State 重建后按钮连同其文字一起"消失"。各组件
     // 实现纪律 = 只填仍处原始默认的槽位（isTransparent/哨兵判断 + 
     // hasBackground 让位），显式值与运行期 setProp 值均不被踩——无条件补调

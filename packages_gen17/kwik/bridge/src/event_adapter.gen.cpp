@@ -17,7 +17,8 @@
 
 #include "kwik/element/view.h"
 #include "kwik/element/table.h"
-#include "kwik/element/textview.h"
+#include "kwik/element/table_data_source.h"
+#include "kwik/core/data_source.h"
 #include "kwik/engine/js_value.h"
 #include "kwik/core/props.h"
 #include "kwik/core/types.h"
@@ -25,6 +26,8 @@
 #include "kwik/core/keys.h"
 #include "kwik/core/log.h"
 #include "kwik/bridge/js_table_data_source.h"
+#include "kwik/bridge/host_source.h"
+#include "kwik/bridge/value_bridge.h"
 
 #include "kwik/std_umbrella.h"
 
@@ -103,39 +106,6 @@ JSValue makePointerEvent(JSContext *ctx, const PointerArgs &a) {
 }
 
 /**
- * @brief 构造 TextView 富文本事件 (runs 数组)
- *
- * 逻辑整体迁移自原 TextView::fireChange_, 字段逐一对齐:
- * [{ text, fontSize, fontWeight, fontStyle, underline, strikethrough, textColor }, ...]
- */
-JSValue makeTextViewRunsEvent(JSContext *ctx, TextView &tv) {
-    JSValue arr = JS_NewArray(ctx);
-    const auto &runs = tv.runs();
-    for (std::size_t i = 0; i < runs.size(); ++i) {
-        auto &run = runs[i];
-        JSValue obj = JS_NewObject(ctx);
-
-        JS_SetPropertyStr(ctx, obj, "text", JS_NewString(ctx, run.text.c_str()));
-
-        char buf[32];
-        kwik_snprintf(buf, sizeof(buf), "%.1f", run.style.fontSize);
-        JS_SetPropertyStr(ctx, obj, "fontSize", JS_NewString(ctx, buf));
-
-        JS_SetPropertyStr(ctx, obj, "fontWeight", JS_NewString(ctx, fontWeightName(run.style.fontWeight)));
-        JS_SetPropertyStr(ctx, obj, "fontStyle", JS_NewString(ctx, fontStyleName(run.style.fontStyle)));
-        JS_SetPropertyStr(ctx, obj, "underline", JS_NewBool(ctx, run.style.underline ? 1 : 0));
-        JS_SetPropertyStr(ctx, obj, "strikethrough", JS_NewBool(ctx, run.style.strikethrough ? 1 : 0));
-
-        auto cs =
-            kwik::format("#{:02X}{:02X}{:02X}", run.style.textColor.r, run.style.textColor.g, run.style.textColor.b);
-        JS_SetPropertyStr(ctx, obj, "textColor", JS_NewString(ctx, cs.c_str()));
-
-        JS_SetPropertyUint32(ctx, arr, static_cast<std::uint32_t>(i), obj);
-    }
-    return arr;
-}
-
-/**
  * @brief 构造 onFocus / onBlur 的 JS 事件参数
  *
  * JS 契约: { mode: "text" | "number" }（输入模式=会话快照；非编辑器 Text）
@@ -156,7 +126,6 @@ JSValue makeFocusEvent(JSContext *ctx, const FocusArgs &a) {
  *   Tabs/Dropdown               → { value: string, index: int }
  *   Slider                      → { value: number }
  *   RadioGroup                  → { value: string }
- *   TextView                    → runs 数组 (payload 仅作触发, 现场拉取)
  *   TreeMenu                    → { checked: string[], count: int }
  *   其余                        → 按 variant 实际类型兜底包装 { value: ... }
  */
@@ -192,8 +161,6 @@ JSValue makeChangeEvent(JSContext *ctx, View &view, const ChangeArgs &a) {
         JS_SetPropertyStr(ctx, obj, "value", JS_NewString(ctx, std::get<std::string>(a.value).c_str()));
         return obj;
     }
-
-    case ElementType::TextView: return makeTextViewRunsEvent(ctx, static_cast<TextView &>(view));
 
     case ElementType::StackIndex: {
         // JS 事件形状: { index: number } (无文本 value)
@@ -263,9 +230,84 @@ JsHandler dupHandler(JSContext *ctx, const JSValueRef &props, const char *name) 
     return std::make_shared<JSValueRef>(ctx, JS_DupValue(ctx, raw.raw()));
 }
 
+// Table onRowClick 行载荷：JS 源返回原行对象；Named 源按 ValueSource/TableSource
+// 转 JS；通用 TableDataSource（含命名原生表）按 Table columns key 逐格取文本组装
+JSValue makeTableRowValue(JSContext *ctx, Table *table, int index) {
+    const TableDataSource *ds = table ? table->dataSource() : nullptr;
+    if (auto *jsData = dynamic_cast<const JsTableDataSource *>(ds)) {
+        JSValue row = jsData->rowValueAt(index);
+        if (JS_IsException(row)) {
+            js_log_pending_exception(ctx, "onRowClick:row");
+            JS_FreeValue(ctx, row);
+            return JS_NULL;
+        }
+        return row;
+    }
+    if (auto *named = dynamic_cast<const NamedTableDataSource *>(ds)) {
+        DataValue rv = named->rowValueAt(index);
+        if (!rv.isNull()) return dataValueToJS(ctx, rv);
+    }
+    JSValue obj = JS_NewObject(ctx);
+    if (ds && table) {
+        for (const auto &col : table->tableProps().columns) {
+            if (col.key.empty()) continue;
+            std::string text = ds->cellText(index, col.key);
+            JS_SetPropertyStr(ctx, obj, col.key.c_str(), JS_NewString(ctx, text.c_str()));
+        }
+    }
+    return obj;
+}
+
+// 清空全部 JS 事件接线槽（覆盖式重绑）：props 移除事件键/非对象时旧
+// lambda 必须释放，否则旧 JSValue 继续触发且泄漏。
+void clearJsHandlers(ViewEventHandlers &h) {
+    h.onClick = nullptr;
+    h.onLongPress = nullptr;
+    h.onDoubleTap = nullptr;
+    h.onHoverEnter = nullptr;
+    h.onHoverMove = nullptr;
+    h.onHoverLeave = nullptr;
+    h.onPointerDown = nullptr;
+    h.onPointerMove = nullptr;
+    h.onPointerUp = nullptr;
+    h.onPointerCancel = nullptr;
+    h.onContextMenu = nullptr;
+    h.onPanBegin = nullptr;
+    h.onPanMove = nullptr;
+    h.onPanEnd = nullptr;
+    h.onPinchBegin = nullptr;
+    h.onPinchMove = nullptr;
+    h.onPinchEnd = nullptr;
+    h.onRotateBegin = nullptr;
+    h.onRotateMove = nullptr;
+    h.onRotateEnd = nullptr;
+    h.onWheel = nullptr;
+    h.onWindowResize = nullptr;
+    h.onWindowStateChange = nullptr;
+    h.onBack = nullptr;
+    h.onKeyDown = nullptr;
+    h.onKeyUp = nullptr;
+    h.onChange = nullptr;
+    h.onClose = nullptr;
+    h.onRowClick = nullptr;
+    h.onTreeExpand = nullptr;
+    h.onTreeSelect = nullptr;
+    h.onKey = nullptr;
+    h.onFocus = nullptr;
+    h.onBlur = nullptr;
+    h.onEnter = nullptr;
+    h.onLinkClick = nullptr;
+    h.onScroll = nullptr;
+    h.onReachEnd = nullptr;
+    h.onMount = nullptr;
+    h.onUnmount = nullptr;
+    h.onError = nullptr;
+}
+
 }    // namespace
 
 void attachJsHandlers(View &view, const JSValueRef &props) {
+    clearJsHandlers(view.handlers);
     if (!props.isObject()) return;
     JSContext *ctx = props.context();
     if (!ctx) return;
@@ -386,7 +428,7 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     }
 
     // ── onFocus / onBlur (焦点获得/失去, e={mode 输入模式}; FocusManager 注入直投) ──
-    // 表单校验常用：Input/TextArea/TextView 等可聚焦组件声明即生效。
+    // 表单校验常用：Input/TextArea/RichText/TextEditor 等可聚焦组件声明即生效。
     // 载荷 mode 与会话快照同源（View::publishedTraits()）；旧无参形状升级
     if (auto h = dupHandler(ctx, props, "onFocus")) {
         view.handlers.onFocus = [ctx, h](const FocusArgs &a) { callJs1(ctx, h, makeFocusEvent(ctx, a), "onFocus"); };
@@ -445,7 +487,7 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     bindScroll("onScroll", view.handlers.onScroll);
     bindScroll("onReachEnd", view.handlers.onReachEnd);
 
-    // ── onLinkClick (TextView 行内链接, e={url}) ──
+    // ── onLinkClick (RichText/TextEditor 行内链接, e={url}) ──
     // readOnly 点击 / 编辑态 Ctrl+点击 落在 link run 上触发（编辑态普通
     // 点击仍走光标定位——编辑优先）。url 为 run.link 原样回传
     if (auto h = dupHandler(ctx, props, "onLinkClick")) {
@@ -475,19 +517,17 @@ void attachJsHandlers(View &view, const JSValueRef &props) {
     }
 
     // ── onRowClick (Table): 行对象现场从数据源拉取 ──
-    // 数据源具体类型 JsTableDataSource 为 bridge 内部实现,
-    // 经 dynamic_cast 回取后构造 { index, row } (契约与历史一致)。
+    // 支持 JS data 源 / NamedTableDataSource（Value/Table/自定义 TableDataSource）
+    // / 直接注入的自定义 TableDataSource；无行数据时退回按 Table 列组装的空/文本行。
     // (View* 与 std::function 同属该 View, 同生共死, 无悬垂)
     if (view.type() == ElementType::Table) {
         if (auto h = dupHandler(ctx, props, "onRowClick")) {
             View *v = &view;
             view.handlers.onRowClick = [ctx, h, v](const RowArgs &a) {
-                auto *jsData = dynamic_cast<const JsTableDataSource *>(static_cast<Table *>(v)->dataSource());
-                if (!jsData) return;
+                auto *table = static_cast<Table *>(v);
                 JSValue evt = JS_NewObject(ctx);
                 JS_SetPropertyStr(ctx, evt, "index", JS_NewInt32(ctx, a.index));
-                // rowValueAt 返回 dup 引用, 由 JS_SetPropertyStr 消费
-                JS_SetPropertyStr(ctx, evt, "row", jsData->rowValueAt(a.index));
+                JS_SetPropertyStr(ctx, evt, "row", makeTableRowValue(ctx, table, a.index));
                 callJs1(ctx, h, evt, "onRowClick");
             };
         }

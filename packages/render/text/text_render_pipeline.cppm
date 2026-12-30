@@ -91,7 +91,7 @@ public:
      * @param fontSize 字号（像素）
      * @return FontMetrics 结构体（ascender / descender / lineHeight / underline 等）
      *
-     * 用于 TextView 这样的组件需要精确的基线偏移量来定位下划线和删除线。
+     * 用于 RichText 这样的组件需要精确的基线偏移量来定位下划线和删除线。
      */
     FontMetrics getFontMetrics(FontId font, float fontSize);
 

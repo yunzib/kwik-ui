@@ -252,7 +252,7 @@ blur();                     // 失焦当前焦点
 Input({ id: 'mail', onFocus: () => { st.badge = '聚焦'; },
         onBlur:  () => { st.badge = '失焦'; } });
 
-// Tab 键遍历表单焦序（Input/TextArea/TextView/SpinBox 等可聚焦控件），
+// Tab 键遍历表单焦序（Input/TextArea/RichText/TextEditor/SpinBox 等可聚焦控件），
 // Shift+Tab 后移；焦点边框/光标由组件自身渲染反馈`;
 
 const demo5 = () => [

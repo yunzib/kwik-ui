@@ -1,5 +1,25 @@
 # 更新日志
 
+# 0.6.49 — 2026-12-30
+
+### 重构（TextView → RichText 收口 / 文本展示编辑共享内核）
+- **共享多 run 富文本内核 `kwik.element.text_rich`**：element 层新增 `RichTextEngine`（单实现，内部规范模型 `text + UTF-8 字节区间 spans/links`；run 布局缓存复用含 layoutEpoch/dpiKey；词回溯/CJK 禁则/共享基线/行高/对齐；命中/选区矩形/`offsetRect`/查找高亮/绘制与可选光标 overlay；paint-only 选区/高亮，不持有编辑会话）。
+- **核心只读组件 `RichText`**（`kwik.element.richtext`，`RichTextProps`）：多 run 展示、`selectable` 拖选/双击选词/Ctrl+C/Ctrl+A、拖选边缘自动滚动、链接 `onLinkClick`、查找/`revealText`、外层 `ScrollView` 可见带剔除；无编辑栈/IME/撤销/光标闪烁/内部滚动，不依赖扩展。
+- **`TextEditor` 复用共享内核**：`ext/texteditor`（`TextEditorProps`）保留 `TextEditSession`/`RichSidecar`/编辑、IME、runs 剪贴板、撤销与内部滚动，删除自有 `rebuild/rebuildLines/onDraw` 排版循环；`readOnly` 对齐 Rune 语义（保留焦点/光标/导航/选区/Copy，禁输入/Cut/Paste/Undo/IME/拼写；不启光标闪烁/不画光标）；实现 `revealByte` 自身滚动定位。
+- **删除旧 `TextView`**：移除 `TextView` 类、`ElementType::TextView`、`TextViewProps`、bridge/event/parser 特判；`TextViewProps` 拆为公共 `RichTextProps` 与 `TextEditorProps`；产物/文档/测试/主题脚本同步。
+- **查找命令泛化**：新增独立接口 `kwik.element.text_search::TextSearchTarget`（`find/findPrev/highlightAll/setActiveMatch/clearHighlight/offsetRect/revealByte`），bridge `findText/findPrev/textViewIds/highlightAll/setActiveMatch/clearHighlight/revealText` 面向能力（`dynamic_cast` 适配 `RichText`/`TextEditor`，`View` 不新增虚口；`textViewIds` 保留兼容名）。
+- **扩展重命名**：`ext/richtext` → `ext/texteditor`（模块 `kwik.ext.texteditor`、target `kwik_ext_texteditor`、CMake 开关 `KWIK_ENABLE_TEXTEDITOR`，未保留旧开关别名）；SDK 导出名 `TextView` → `RichText`。
+- **示例/文档/测试迁移**：`serial-assistant` 日志区改用 `RichText({ content, selectable })` + 外层 `ScrollView`/`DISPLAY_CAP`/`revealText`；docsite `richtext` 页、`test/ui/richtext{,_m0,_scroll}.js`、`docs/components/richtext.md`、组件表/主题/键码/State/运行文档与 `SKILL.md` 同步；`core_tests`/`js_tests` 迁移并补充 `RichText`/`TextEditor` 覆盖；cxx17 `js_tests` 原始字符串行首 `export default` 加空格规避转译器规则 ⑥ 误剥。
+
+### 修复（Switch 默认配色）
+- 亮色主题未选中轨道默认回填 `surfaceVariant`（`#F8FAFC` 近白）几乎融入背景 → 改为 `outline`（`#CBD5E1`）；选中态默认滑块改用 `onPrimary`（亮色白/暗色深），未选中默认滑块亮色用 `surface`（白）/暗色用 `onSurface`（浅）；显式 `thumbColor`/`@token` 仍优先。更新 `SwitchProps` 注释、主题行为锁与组件文档。
+
+### 验证
+- cxx26 Win32：全量 `ctest` 8/8（`core_tests` 3690、`js_tests` 1962、golden、perf）；带窗口全量 smoke 50/50（`richtext`/`docs`/`texteditor`/`codeeditor` 等）；Switch 调整后 cxx26 构建 + `ctest` 8/8 + 带窗口 `switch` smoke 通过。
+- cxx17 快照：`kwik_sync17 --check` 通过；Win32 构建 `core_tests` 3668、`js_tests` 1919 全过。
+- 主题覆盖 25 组件 / 97 Color 字段全覆盖；`check_release.py` 通过。
+- `examples/serial-assistant` Release：重装 `build-release/install` SDK 后重编 `kwik-serial.exe`，带窗口 60 帧 smoke 退出码 0。
+
 # 0.6.48 — 2026-12-27
 
 ### 新增（文本编辑统一架构：TextEditCore / TextEditSession / TextDisplay / 扩展组件）

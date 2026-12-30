@@ -89,6 +89,7 @@ private:
     // 惯例）：上一轮 reconcile 解析的声明式 checked 字面量，显式构造时取构造
     // 值初始化。rebuild 未声明新 checked → 保留命令式运行值
     bool lastParsedChecked_ = false;
+    bool thumbColorAuto_ = true;     // thumbColor 未显式指定（透明哨兵/默认回填）：选中 onPrimary / 未选亮色 surface·暗色 onSurface
     SwitchProps lastParsedProps_;    // 上轮解析原件（零动作/主题重放基准）
 
     /**

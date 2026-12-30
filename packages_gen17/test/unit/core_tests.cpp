@@ -55,7 +55,11 @@
 #include "kwik/element/textarea.h"
 #include "kwik/element/text_edit.h"
 #include "kwik/element/text_display.h"
-#include "kwik/element/textview.h"
+#include "kwik/element/richtext.h"
+#include "kwik/element/text_search.h"
+#if defined(KWIK_TEST_TEXTEDITOR)
+#include "kwik/ext/texteditor/interface/texteditor.h"
+#endif
 #include "kwik/element/clipboard_service.h"
 #include "kwik/element/selection.h"
 #include "kwik/element/radiobutton.h"
@@ -3434,7 +3438,7 @@ static void test_layout_155a_b_fixes() {
 // ② Tabs selectedIndex 夹紧；Expansion 显式宽度与头行带绘制顺序
 // ③ DateTimePicker 面板横向 clamp / mode 运行期同步 / 非当月格可点选不关闭
 // ④ Table 行点击滚动补偿 / 无界高视口封顶 / reconcile 全等门
-// ⑤ TextView/Input/TextArea 显式宽高 border-box / placeholder / 编辑重排 / Home-End
+// ⑤ RichText/TextEditor/Input/TextArea 显式宽高 border-box / placeholder / 编辑重排 / Home-End
 // ⑥ ListLayout/LazyList header/footer 生命周期遍历；LazyList 清源解绑
 // ⑦ transform/opacity 包裹自绘 onDraw 内容
 // ============================================================================
@@ -3696,51 +3700,59 @@ static void test_layout_156_remaining() {
         CHECK(gate.hasLayoutRequest());
     }
 
-    // ⑤ TextView / Input / TextArea：border-box 尺寸 / placeholder / 编辑重排 / Home-End
+    // ⑤ RichText/TextEditor / Input / TextArea：border-box 尺寸 / placeholder / 编辑重排 / Home-End
     {
-        struct TVProbe156 : TextView {
-            using TextView::TextView;
-            using TextView::onMeasure;
-            using TextView::onEvent;
+        struct RTProbe156 : RichText {
+            using RichText::RichText;
+            using RichText::onMeasure;
         };
-        TextViewProps tvp;
-        tvp.value = "ab\ncd";
+        RichTextProps rtp;
+        rtp.content.push_back({"ab\ncd", {}});
         ViewProps vp;
         vp.width = 120;
         vp.height = 80;
         vp.padding = EdgeInsets{10};
-        TVProbe156 tv(vp, tvp);
-        Size s = tv.onMeasure(Constraints{0, 400, 0, 400});
+        RTProbe156 rt(vp, rtp);
+        Size s = rt.onMeasure(Constraints{0, 400, 0, 400});
         CHECK(near(s.width, 120) && near(s.height, 80));    // 显式宽高含 padding（border-box）
-
-        View &tvView = tv;
-        tv.focus();
-        tv.clearLayoutRequest();
+#if defined(KWIK_TEST_TEXTEDITOR)
+        struct TEProbe156 : TextEditor {
+            using TextEditor::TextEditor;
+            using TextEditor::onMeasure;
+            using TextEditor::onEvent;
+        };
+        TextEditorProps tep;
+        tep.value = "ab\ncd";
+        TEProbe156 te(vp, tep);
+        Size tes = te.onMeasure(Constraints{0, 400, 0, 400});
+        CHECK(near(tes.width, 120) && near(tes.height, 80));
+        View &teView = te;
+        te.focus();
+        te.clearLayoutRequest();
         DispatchEvent ch;
         ch.type = DispatchEvent::Type::CharInput;
         ch.charCode = 'Z';
-        tvView.onEvent(ch);
-        CHECK(tv.value() == "Zab\ncd");    // 编辑生效
-        CHECK(tv.hasLayoutRequest());      // 编辑后触发重排（自动宽高）
-        // placeholder 属性运行期变更触发重排/重绘（不再死属性）
-        tv.clearLayoutRequest();
-        TextViewProps ph;
+        teView.onEvent(ch);
+        CHECK(te.value() == "Zab\ncd");    // 编辑生效
+        CHECK(te.hasLayoutRequest());       // 编辑后触发重排（自动宽高）
+        te.clearLayoutRequest();
+        TextEditorProps ph;
         ph.value = "ab\ncd";
         ph.placeholder = "placeholder";
         ph.placeholderFontSize = 40;
-        tv.applyTextViewProps(ph);
-        CHECK(tv.hasLayoutRequest());
-        // placeholderFontSize 参与自动高度测量（无字体环境回退一行占位行高）
-        struct EmptyTVProbe : TextView {
-            using TextView::TextView;
-            using TextView::onMeasure;
+        te.applyTextEditorProps(ph);
+        CHECK(te.hasLayoutRequest());
+        struct EmptyTEProbe : TextEditor {
+            using TextEditor::TextEditor;
+            using TextEditor::onMeasure;
         };
-        TextViewProps ph2;
+        TextEditorProps ph2;
         ph2.placeholder = "placeholder";
         ph2.placeholderFontSize = 40;
-        EmptyTVProbe tvEmpty(ViewProps{}, ph2);
-        Size sEmpty = tvEmpty.onMeasure(Constraints{0, 400, 0, 400});
+        EmptyTEProbe teEmpty(ViewProps{}, ph2);
+        Size sEmpty = teEmpty.onMeasure(Constraints{0, 400, 0, 400});
         CHECK(sEmpty.height >= 40.0f * 1.4f);
+#endif
 
         InputProps ip;
         ip.value = "abcdefghijklmnopqrstuvwxyz";
@@ -5174,7 +5186,7 @@ static void test_disabled_state() {
 
 // ── 行为锁: 剪贴板接线 ──
 // 录制型 ClipboardService 直塞树服务槽：Input/TextArea Ctrl+C 复制全值、
-// Ctrl+V 光标处粘贴（onChange 触发、Ctrl 位判定）；TextView 焦点接线后
+// Ctrl+V 光标处粘贴（onChange 触发、Ctrl 位判定）；TextEditor 焦点接线后
 // 键盘链可达（Ctrl+A+C 服务被调 = 焦点与槽位双接通）。平台真剪贴板经
 // smoke 输入 demo 目视覆盖。
 namespace {
@@ -5257,13 +5269,16 @@ static void test_clipboard_wire() {
     tb.onEvent(ckey);
     CHECK(clip.setCalls == 1 && clip.lastSet == "ab");
 
-    // ④ TextView：FocusGained 接线（原键盘链死路）→ Ctrl+A + Ctrl+C 服务被调
+    // ④ TextEditor：FocusGained 接线 → Ctrl+A + Ctrl+C 服务被调
+#if defined(KWIK_TEST_TEXTEDITOR)
     clip.setCalls = 0;
     clip.lastSet.clear();
     clip.nextGet.clear();
-    TextView tv;
-    tv.setTreeService(View::kSvcClipboard, &clip);
-    View &tvb = tv;
+    TextEditorProps tep;
+    tep.value = "ab";
+    TextEditor te(ViewProps{}, tep);
+    te.setTreeService(View::kSvcClipboard, &clip);
+    View &tvb = te;
     tvb.onEvent(focus);
     DispatchEvent akey;
     akey.type = DispatchEvent::Type::KeyAction;
@@ -5276,6 +5291,7 @@ static void test_clipboard_wire() {
     tkey.modifiers = 0x01;
     tvb.onEvent(tkey);
     CHECK(clip.setCalls == 1);
+#endif
 }
 
 // ── 行为锁: 粘贴 maxLength 截断 ──
@@ -5332,16 +5348,18 @@ static void test_paste_maxlength() {
     CHECK(ta.value() == "中文字");    // 换行也计入 maxLength，已满不插入
     CHECK(taFires == taAfter);
 
-    // TextView 粘贴同口径：富文本/纯文本均按剩余码点额度截断，过滤控制符
-    TextViewProps tvp;
-    tvp.maxLength = 3;
-    TextView tv(ViewProps{}, tvp);
-    tv.setTreeService(View::kSvcClipboard, &clip);
-    View &tvb = tv;
+    // TextEditor 粘贴同口径：按剩余码点额度截断，过滤控制符
+#if defined(KWIK_TEST_TEXTEDITOR)
+    TextEditorProps tep;
+    tep.maxLength = 3;
+    TextEditor te(ViewProps{}, tep);
+    te.setTreeService(View::kSvcClipboard, &clip);
+    View &tvb = te;
     tvb.onEvent(focus);
     clip.nextGet = "中\x01文字符";
     tvb.onEvent(key);
-    CHECK(tv.value() == "中文字");
+    CHECK(te.value() == "中文字");
+#endif
 }
 
 // ── 行为锁: State 嵌套变更 ──
@@ -5446,10 +5464,13 @@ static void test_key_passthrough_unhandled() {
         CHECK(vb.onEvent(key) == false);
     }
 
-    // ③ TextView：已收口（default 放行）——锁既有行为防回归
+    // ③ TextEditor（只读态）：Tab 放行、End 命中吞、F1 放行
+#if defined(KWIK_TEST_TEXTEDITOR)
     {
-        TextView tv;
-        View &vb = tv;
+        TextEditorProps tep;
+        tep.readOnly = true;
+        TextEditor te(ViewProps{}, tep);
+        View &vb = te;
         DispatchEvent focus;
         focus.type = DispatchEvent::Type::FocusGained;
         vb.onEvent(focus);
@@ -5462,6 +5483,7 @@ static void test_key_passthrough_unhandled() {
         key.keyCode = 0x70;                // F1 放行
         CHECK(vb.onEvent(key) == false);
     }
+#endif
 }
 
 // ── 行为锁: TextView 撤销/重做 ──
@@ -5469,8 +5491,9 @@ static void test_key_passthrough_unhandled() {
 // （内容 + 光标恢复、redo 栈承接）；Ctrl+Y 重做；空文档撤销为 no-op；
 // 重做后新编辑清空 redo 栈。
 static void test_textview_undo_redo() {
-    TextView tv;    // 无参：空文档（content_ 为空向量——undo 路径不得索引越界）
-    View &vb = tv;
+#if defined(KWIK_TEST_TEXTEDITOR)
+    TextEditor te;
+    View &vb = te;
     DispatchEvent focus;
     focus.type = DispatchEvent::Type::FocusGained;
     vb.onEvent(focus);
@@ -5489,37 +5512,31 @@ static void test_textview_undo_redo() {
         vb.onEvent(k);
     };
 
-    // ① 空文档 Ctrl+Z：no-op 不崩（回归：selectionRuns_/undo 空向量防护）
     key(0x5A);
-    CHECK(tv.value().empty());
-
-    // ② 输入 abc（合并一个单元）→ Ctrl+Z 清空 → Ctrl+Y 恢复
+    CHECK(te.value().empty());
     type('a');
     type('b');
     type('c');
-    CHECK(tv.value() == "abc");
+    CHECK(te.value() == "abc");
     key(0x5A);
-    CHECK(tv.value().empty());
+    CHECK(te.value().empty());
     key(0x59);
-    CHECK(tv.value() == "abc");
-
-    // ③ 多步回放：输入 d → undo×2 → redo×2 回到最新态 "abcd"
+    CHECK(te.value() == "abc");
     type('d');
-    CHECK(tv.value() == "abcd");
+    CHECK(te.value() == "abcd");
     key(0x5A);
-    CHECK(tv.value() == "abc");
+    CHECK(te.value() == "abc");
     key(0x5A);
-    CHECK(tv.value().empty());
+    CHECK(te.value().empty());
     key(0x59);
-    CHECK(tv.value() == "abc");
+    CHECK(te.value() == "abc");
     key(0x59);
-    CHECK(tv.value() == "abcd");
-
-    // ④ 重做后的新编辑清空 redo 栈：undo 只回到 "abcd"（重放链已断）
+    CHECK(te.value() == "abcd");
     type('x');
-    CHECK(tv.value() == "abcdx");
+    CHECK(te.value() == "abcdx");
     key(0x5A);
-    CHECK(tv.value() == "abcd");
+    CHECK(te.value() == "abcd");
+#endif
 }
 
 // ── 行为锁: TextView 段落属性 lineHeight 倍率（M1-⑤）──
@@ -5527,19 +5544,19 @@ static void test_textview_undo_redo() {
 // m=1.0 → ceil(16×1.4×1.0)=23，m=2.0 → ceil(16×1.4×2.0)=45，倍率变化必须
 // 触发重测量（applyTextViewProps 不因 value/content 未变而丢弃段落属性）。
 static void test_textview_lineheight_measure() {
-    struct TVProbe : TextView {
-        using TextView::TextView;
-        using TextView::onMeasure;
+    struct RTProbe : RichText {
+        using RichText::RichText;
+        using RichText::onMeasure;
     };
-    TextViewProps p1;
+    RichTextProps p1;
     p1.content.push_back({"A", {}});
-    TextView t1(ViewProps{}, p1);
-    auto h1 = static_cast<TVProbe &>(t1).onMeasure(Constraints{0, 1000, 0, 1000}).height;
+    RTProbe t1(ViewProps{}, p1);
+    auto h1 = t1.onMeasure(Constraints{0, 1000, 0, 1000}).height;
 
-    TextViewProps p2 = p1;
+    RichTextProps p2 = p1;
     p2.lineHeight = 2.0f;
-    TextView t2(ViewProps{}, p2);
-    auto h2 = static_cast<TVProbe &>(t2).onMeasure(Constraints{0, 1000, 0, 1000}).height;
+    RTProbe t2(ViewProps{}, p2);
+    auto h2 = t2.onMeasure(Constraints{0, 1000, 0, 1000}).height;
 
     CHECK(h2 > h1);                                  // 倍率生效（23 → 45 + padding 同值）
     CHECK(h2 - h1 == 22.0f);                         // ceil(16×1.4×2)−ceil(16×1.4×1) = 45−23
@@ -5550,9 +5567,9 @@ static void test_textview_lineheight_measure() {
 // 区间正确性；编辑后 rebuild_ 偏移自愈（高亮跟随文本变化重扫）；
 // clearHighlight 彻底清空（含关键词缓存——后续编辑不再复发）。
 static void test_textview_find_highlight() {
-    TextViewProps p;
-    p.value = "the quick brown fox jumps the road";
-    TextView tv(ViewProps{}, p);
+    RichTextProps p;
+    p.content.push_back({"the quick brown fox jumps the road", {}});
+    RichText tv(ViewProps{}, p);
 
     // ① find：字节偏移 + from 续查 + 无匹配
     CHECK(tv.find("the") == 0);
@@ -5566,21 +5583,19 @@ static void test_textview_find_highlight() {
     CHECK(tv.highlights().size() == 2);
     CHECK(tv.highlights()[0].first == 0 && tv.highlights()[0].second == 3);
 
-    // ③ 偏移自愈：头部插入一个字符后全部命中右移 1
-    View &vb = tv;
-    tv.focus();
-    DispatchEvent ch;
-    ch.type = DispatchEvent::Type::CharInput;
-    ch.charCode = 'x';
-    vb.onEvent(ch);
-    CHECK(tv.value() == "xthe quick brown fox jumps the road");
+    // ③ 偏移自愈：内容更新头部插入一个字符后全部命中右移 1
+    RichTextProps p2;
+    p2.content.push_back({"xthe quick brown fox jumps the road", {}});
+    tv.applyRichTextProps(p2);
     CHECK(tv.highlights().size() == 2);
     CHECK(tv.highlights()[0].first == 1 && tv.highlights()[1].first == 27);
 
-    // ④ clearHighlight：区间与关键词都清空（再编辑不复发）
+    // ④ clearHighlight：区间与关键词都清空（再更新不复发）
     tv.clearHighlight();
     CHECK(tv.highlights().empty());
-    vb.onEvent(ch);    // 再输入 x
+    RichTextProps p3;
+    p3.content.push_back({"xxthe quick brown fox jumps the road", {}});
+    tv.applyRichTextProps(p3);
     CHECK(tv.highlights().empty());
 }
 
@@ -5594,9 +5609,9 @@ static void test_textview_find_highlight() {
 // 严格左于 before；缺省 before = 文本尾（回绕取最后一个）。demo 用两者 +
 // revealText 组合出 上一处/下一处 导航（第 k/N 处）。
 static void test_textview_find_prev() {
-    TextViewProps tvp;
-    tvp.value = "aXaXa";    // "aX" 命中起点 = 0、2
-    TextView tv(ViewProps{}, tvp);
+    RichTextProps tvp;
+    tvp.content.push_back({"aXaXa", {}});    // "aX" 命中起点 = 0、2
+    RichText tv(ViewProps{}, tvp);
     CHECK(tv.find("aX", 0) == 0);
     CHECK(tv.find("aX", 1) == 2);
     CHECK(tv.find("aX", 3) == std::string::npos);
@@ -5625,16 +5640,12 @@ static void test_textview_find_prev() {
 // 必须与构造函数同语义回填非 token 默认——否则任意一次 State 重建后边框/
 // 圆角消失（textview_scroll 查找重建实测：TextView bw 1→0、radius 4→0）。
 static void test_component_reconcile_ctor_defaults() {
-    // TextView：1px 边框 + 4px 圆角（构造期契约）
-    TextView tv;
-    tv.props.borderWidth = 0;
-    tv.props.borderRadius = 0;
-    tv.props.background = Color::transparent();
-    tv.props.borderColor = Color::transparent();
-    tv.resolveThemeDefaults();
-    CHECK(tv.props.borderWidth == 1.0f);
-    CHECK(tv.props.borderRadius == 4.0f);
-    CHECK(!tv.props.borderColor.isTransparent());    // 主题 outline 回填
+    // RichText：主题默认选区/链接/高亮色回填（透明哨兵 → 语义色）
+    RichText rt;
+    rt.resolveThemeDefaults();
+    CHECK(!rt.richTextProps().selectionColor.isTransparent());
+    CHECK(!rt.richTextProps().linkColor.isTransparent());
+    CHECK(!rt.richTextProps().highlightColor.isTransparent());
 
     // Input：1px + 4px（非聚焦态边框不消失）
     Input in;
@@ -5661,9 +5672,9 @@ static void test_component_reconcile_ctor_defaults() {
 
 // ── 行为锁: 当前命中区间（setActiveMatch 夹取 / 清除 / 内容变更自清）──
 static void test_textview_active_match() {
-    TextViewProps tvp;
-    tvp.value = "aXaXa";
-    TextView tv(ViewProps{}, tvp);
+    RichTextProps tvp;
+    tvp.content.push_back({"aXaXa", {}});
+    RichText tv(ViewProps{}, tvp);
     CHECK(!tv.hasActiveMatch());
     tv.setActiveMatch(0, 2);
     CHECK(tv.hasActiveMatch());
@@ -5675,23 +5686,23 @@ static void test_textview_active_match() {
     CHECK(!tv.hasActiveMatch());
     tv.setActiveMatch(0, 2);
     CHECK(tv.hasActiveMatch());
-    // 内容变更（rebuild_）→ 旧偏移失效，active 自动清除
-    TextViewProps tvp2;
-    tvp2.value = "zz";
-    tv.applyTextViewProps(tvp2);
+    // 内容变更 → 旧偏移失效，active 自动清除
+    RichTextProps tvp2;
+    tvp2.content.push_back({"zz", {}});
+    tv.applyRichTextProps(tvp2);
     CHECK(!tv.hasActiveMatch());
 }
 
 static void test_collect_textview_ids() {
     View root;
-    auto a = std::make_unique<TextView>();
+    auto a = std::make_unique<RichText>();
     a->props.id = "a";
-    auto hidden = std::make_unique<TextView>();
+    auto hidden = std::make_unique<RichText>();
     hidden->props.id = "hid";
     hidden->props.visible = false;
-    auto noId = std::make_unique<TextView>();
+    auto noId = std::make_unique<RichText>();
     auto group = std::make_unique<View>();
-    auto b = std::make_unique<TextView>();
+    auto b = std::make_unique<RichText>();
     b->props.id = "b";
     group->addChild(std::move(b));
     group->addChild(std::move(noId));
@@ -5700,7 +5711,7 @@ static void test_collect_textview_ids() {
     root.addChild(std::move(group));
 
     std::vector<std::string> ids;
-    collectTextViewIds(root, ids);
+    collectTextSearchIds(root, ids);
     CHECK(ids.size() == 2);
     CHECK(ids[0] == "a" && ids[1] == "b");    // 先序（文档序）；隐藏/no-id 不入列
 }
@@ -5754,29 +5765,28 @@ static void test_textview_runs_wire() {
 // 暴露 protected onMeasure）+ readOnly Tap 链接命中（无字体环境 lines_ 恒空
 // → hitByteForPoint_ 恒 0，链接判定走 locateByte_ 直查 content_——恰好可测）。
 static void test_textview_apply_props_relayout() {
-    struct TVProbe : TextView {
-        using TextView::TextView;
-        using TextView::onMeasure;
+    struct RTProbe : RichText {
+        using RichText::RichText;
+        using RichText::onMeasure;
     };
-    TextViewProps p0;
+    RichTextProps p0;
     p0.content.push_back({"A", {}});
-    TVProbe tv(ViewProps{}, p0);
-    auto h1 = tv.onMeasure(Constraints{0, 1000, 0, 1000}).height;    // 顺带建立 lastAvailWidth_
+    RTProbe tv(ViewProps{}, p0);
+    auto h1 = tv.onMeasure(Constraints{0, 1000, 0, 1000}).height;
 
     // ① 段落属性-only（lineHeight 1.0 → 2.0）：必须反映到重测量
-    TextViewProps p1;
+    RichTextProps p1;
     p1.content.push_back({"A", {}});
     p1.lineHeight = 2.0f;
-    tv.applyTextViewProps(p1);
+    tv.applyRichTextProps(p1);
     auto h2 = tv.onMeasure(Constraints{0, 1000, 0, 1000}).height;
     CHECK(h2 - h1 == 22.0f);    // ceil(16×1.4×2)−ceil(16×1.4×1) = 45−23
 
-    // ② content link-only 变更（text/样式不变）：readOnly Tap 命中即触发
-    TextViewProps p2;
-    p2.readOnly = true;
+    // ② content link-only 变更（text/样式不变）：Tap 命中即触发 onLinkClick
+    RichTextProps p2;
     p2.content.push_back({"A", {}});
     p2.content[0].link = "https://after";
-    tv.applyTextViewProps(p2);
+    tv.applyRichTextProps(p2);
     std::string clicked;
     tv.handlers.onLinkClick = [&](LinkArgs a) { clicked = a.url; };
     DispatchEvent tap;
@@ -8502,7 +8512,7 @@ static void test_baking_container_subtree_reencode() {
 // 键入/导航折叠选区（编辑即清）；全局互斥驱逐（他处开选区折叠本组件）
 // ── 行为锁: Shift+方向键扩展选区 ──
 // 折叠态 Shift+Left ×2 后 Ctrl+C 复制 "lo"（锚点停在原光标、活动端左移）；
-// Input/TextArea/TextView 三编辑器同口径。
+// Input/TextArea/TextEditor 三编辑器同口径。
 static void test_shift_arrow_selection() {
     RecordingClipboard clip;
 
@@ -8543,15 +8553,17 @@ static void test_shift_arrow_selection() {
         key(ta, 0x43, 0x01);
         CHECK(clip.lastSet == "lo");
     }
+#if defined(KWIK_TEST_TEXTEDITOR)
     {
-        TextView tv;
-        tv.setTreeService(View::kSvcClipboard, &clip);
-        typeHello(tv);
-        key(tv, 0x25, 0x02);
-        key(tv, 0x25, 0x02);
-        key(tv, 0x43, 0x01);
+        TextEditor te;
+        te.setTreeService(View::kSvcClipboard, &clip);
+        typeHello(te);
+        key(te, 0x25, 0x02);
+        key(te, 0x25, 0x02);
+        key(te, 0x43, 0x01);
         CHECK(clip.lastSet == "lo");
     }
+#endif
 }
 
 // ── 行为锁: Input/TextArea 撤销/重做 ──
@@ -9482,7 +9494,9 @@ static void test_video_texture_plan() {
 
 // ── 行为锁: CommandQueue 唤醒协议（提交 / 停止都不丢唤醒）──
 // ① acquire(true) 空队列阻塞后，submit() 必须唤醒并取到该帧；
-// ② 空队列阻塞后，wake() 必须仅凭唤醒序号返回 false（不产生帧）。
+// ② 空队列阻塞后，wake() 必须仅凭唤醒序号返回 false（不产生帧）；
+// ③ 3 槽占满阻塞 currentFrame()/waitWritable() 时，渲染线程退出路径调用
+//    wake() 必须解除写端阻塞并拒绝后续 submit()；reset() 后队列可重启。
 // 旧实现等 writeIdx_：stop 的 notify 落在“检查 stopping_”与 wait 之间会
 // 永久挂起（Windows WaitOnAddress 历史问题）。失败分支 detach + 泄漏队列，
 // 避免回归时整个测试进程挂死；正常路径 join 并释放。
@@ -9536,6 +9550,38 @@ static void test_command_queue_wake_protocol() {
         } else {
             t.join();
             CHECK(!acquired);
+        }
+    }
+
+    // ③ 渲染线程异常退出后的写端背压解除 + 队列复位重启
+    {
+        auto q = std::make_unique<CommandQueue>();
+        for (int i = 0; i < 3; ++i) {
+            q->currentFrame().frameId = static_cast<std::uint64_t>(i + 1);
+            CHECK(q->submit());
+        }
+        CHECK(q->depth() == 3);
+        std::atomic<bool> finished{false};
+        std::thread t([&] {
+            q->currentFrame();    // 3 槽占满：阻塞在 waitWritable()
+            finished.store(true, std::memory_order_release);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        q->wake();    // 渲染线程退出必须停用队列并唤醒写端
+        for (int i = 0; i < 1000 && !finished.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!finished.load(std::memory_order_acquire)) {
+            q.release();
+            t.detach();
+            CHECK(false);
+        } else {
+            t.join();
+            CHECK(finished.load());
+            CHECK(!q->submit());    // 已停止：即使有空槽也不得再产生帧
+            q->reset();             // 重启前复位：清除 stopping/游标
+            CHECK(q->submit());
+            CHECK(q->depth() == 1);
         }
     }
 }

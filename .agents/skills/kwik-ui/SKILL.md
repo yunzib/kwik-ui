@@ -515,7 +515,7 @@ compatibility: opencode
 - JS 事件契约（makeChangeEvent 按类型分派）：
   Input/TextArea→裸 string; Checkbox/Switch/RadioButton→{checked};
   Tabs/Dropdown→{value,index}; Slider→{value}; RadioGroup→{value};
-  TextView→runs 数组; Dialog→无参; 指针事件→{x,y}
+  TextEditor→runs 数组; Dialog→无参; 指针事件→{x,y}
 - Table: data 经 TableDataSource 注入，onRowClick 走通用 onRowClick 槽位 + rowValueAt
 
 ## 调试

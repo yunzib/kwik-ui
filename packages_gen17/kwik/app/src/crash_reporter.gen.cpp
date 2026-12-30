@@ -19,8 +19,6 @@
 // 与 std 模块内 C++ 链接的同名声明冲突——预置 guard 使文本路径落空（声明仍由
 // import std 提供，用户代码无感）
 #include <windows.h>
-// localtime_s 为平台扩展（std 模块不含）；time.h 无 libstdc++ C++ 包装，纯 C 直通
-#include <time.h>
 #endif    // 非 Windows：无 mingw 守卫/windows.h，本单元只有下方的空实现
 
 #include "kwik/app/crash_reporter.h"
@@ -30,10 +28,14 @@
 
 #if defined(_WIN32)
 
-// MSDN 签名的本地最小声明（DumpType 传值 0x4 = MiniDumpNormal |
-// MiniDumpWithIndirectlyReferencedMemory）
+// MSDN 签名的本地最小声明（DumpType = MiniDumpWithIndirectlyReferencedMemory
+// 0x40；旧值 0x4 是 MiniDumpWithHandleData，既不含间接引用内存又会抓句柄）
 using MiniDumpWriteDumpFn = BOOL(WINAPI *)(HANDLE hProcess, DWORD ProcessId, HANDLE hFile, DWORD DumpType,
                                            PVOID ExceptionParam, PVOID UserStreamParam, PVOID CallbackParam);
+constexpr DWORD kMiniDumpWithIndirectlyReferencedMemory = 0x00000040;
+
+// 安装期一次性解析并保持 dbghelp 常驻；崩溃过滤器内不再走加载器/堆分配
+static MiniDumpWriteDumpFn g_writeDump = nullptr;
 
 struct CrashDumpExceptionInfo {
     DWORD ThreadId;
@@ -41,41 +43,41 @@ struct CrashDumpExceptionInfo {
     BOOL ClientPointers;
 };
 
+// 过滤器内只允许栈/无分配内核 API：手写时间戳格式化，避免 snprintf /
+// filesystem / chrono / 日志等非信号安全设施。
+static void Put2(char *dst, unsigned v) {
+    dst[0] = static_cast<char>('0' + (v / 10) % 10);
+    dst[1] = static_cast<char>('0' + v % 10);
+}
+static void Put4(char *dst, unsigned v) {
+    dst[0] = static_cast<char>('0' + (v / 1000) % 10);
+    dst[1] = static_cast<char>('0' + (v / 100) % 10);
+    dst[2] = static_cast<char>('0' + (v / 10) % 10);
+    dst[3] = static_cast<char>('0' + v % 10);
+}
+
 // 崩溃过滤器：写 minidump 后交还默认处理（进程退出）
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
-    std::error_code ec;
-    std::filesystem::create_directories("crashes", ec);
-    auto now = std::chrono::system_clock::now();
-    std::time_t t = std::chrono::system_clock::to_time_t(now);
-    std::tm tm{};
-    localtime_s(&tm, &t);
-    char name[64];
-    kwik_snprintf(name, sizeof(name), "crashes/kwik_%04d%02d%02d_%02d%02d%02d.dmp",
-                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    MiniDumpWriteDumpFn writeDump = g_writeDump;
+    if (!writeDump) return EXCEPTION_EXECUTE_HANDLER;
 
-    HMODULE dbg = LoadLibraryA("dbghelp.dll");
-    if (!dbg) {
-        Log::error("崩溃转储失败: dbghelp.dll 加载失败");
-        return EXCEPTION_EXECUTE_HANDLER;
-    }
-    auto writeDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dbg, "MiniDumpWriteDump"));
-    if (!writeDump) {
-        Log::error("崩溃转储失败: MiniDumpWriteDump 解析失败");
-        FreeLibrary(dbg);
-        return EXCEPTION_EXECUTE_HANDLER;
-    }
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    // "crashes/kwik_YYYYMMDD_HHMMSS.dmp"（目录已由 install 阶段预建）
+    char name[64] = "crashes/kwik_00000000_000000.dmp";
+    Put4(name + 13, st.wYear);
+    Put2(name + 17, st.wMonth);
+    Put2(name + 19, st.wDay);
+    Put2(name + 22, st.wHour);
+    Put2(name + 24, st.wMinute);
+    Put2(name + 26, st.wSecond);
 
     HANDLE file = CreateFileA(name, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        Log::error("崩溃转储创建失败: {} (GetLastError={})", name, (int)GetLastError());
-        FreeLibrary(dbg);
-        return EXCEPTION_EXECUTE_HANDLER;
-    }
+    if (file == INVALID_HANDLE_VALUE) return EXCEPTION_EXECUTE_HANDLER;
     CrashDumpExceptionInfo info{GetCurrentThreadId(), ep, FALSE};
-    BOOL ok = writeDump(GetCurrentProcess(), GetCurrentProcessId(), file, 0x4, &info, nullptr, nullptr);
+    writeDump(GetCurrentProcess(), GetCurrentProcessId(), file, kMiniDumpWithIndirectlyReferencedMemory, &info, nullptr,
+              nullptr);
     CloseHandle(file);
-    FreeLibrary(dbg);
-    Log::error("崩溃转储已写入: {} ({})", name, ok ? "ok" : "failed");
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -90,8 +92,16 @@ static void crash_self_test() {
 }
 
 void install_crash_reporter() {
+    if (!g_writeDump) {
+        HMODULE dbg = LoadLibraryA("dbghelp.dll");
+        if (dbg) g_writeDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dbg, "MiniDumpWriteDump"));
+        if (!g_writeDump) Log::error("崩溃转储不可用: dbghelp.dll / MiniDumpWriteDump 解析失败");
+    }
+    // 目录预建 + dbghelp 预载均在安装期完成，过滤器内不再调用分配/加载设施
+    CreateDirectoryA("crashes", nullptr);
     SetUnhandledExceptionFilter(crash_filter);
-    if (std::getenv("KWIK_CRASH_TEST")) crash_self_test();
+    const char *crashTest = std::getenv("KWIK_CRASH_TEST");
+    if (crashTest && crashTest[0] == '1' && crashTest[1] == '\0') crash_self_test();
 }
 
 #else    // 非 win32：占位（POSIX 信号 + coredump 方案随平台层立项）

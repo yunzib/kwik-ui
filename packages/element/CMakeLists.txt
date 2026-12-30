@@ -22,6 +22,9 @@ target_sources(kwik_element
             input.cppm
             text_edit.cppm
             text_display.cppm
+            text_search.cppm
+            text_rich.cppm
+            richtext.cppm
             radiobutton.cppm
             checkbox.cppm
             textarea.cppm
@@ -32,7 +35,6 @@ target_sources(kwik_element
             line.cppm
             spinner.cppm
             table.cppm
-            textview.cppm
             tabs.cppm
             g2d.cppm
             expansion.cppm
@@ -74,6 +76,9 @@ target_sources(kwik_element
         src/input.cpp
         src/text_edit.cpp
         src/text_display.cpp
+        src/text_rich.cpp
+        src/text_search.cpp
+        src/richtext.cpp
         src/radiobutton.cpp
         src/checkbox.cpp
         src/textarea.cpp
@@ -84,7 +89,6 @@ target_sources(kwik_element
         src/line.cpp
         src/spinner.cpp
         src/table.cpp
-        src/textview.cpp
         src/clipboard_service.cpp
         src/tabs.cpp
         src/g2d.cpp

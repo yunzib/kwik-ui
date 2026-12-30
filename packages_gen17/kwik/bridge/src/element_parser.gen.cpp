@@ -38,7 +38,7 @@
 #include "kwik/element/line.h"
 #include "kwik/element/spinner.h"
 #include "kwik/element/table.h"
-#include "kwik/element/textview.h"
+#include "kwik/element/richtext.h"
 #include "kwik/element/text.h"
 #include "kwik/element/button.h"
 #include "kwik/element/input.h"
@@ -519,15 +519,15 @@ static struct InitBuiltinTypes {
             return table;
         });
 
-        // ── TextView（富文本编辑器）──
-        ElementParser::registerType("TextView", [](const JSValueRef &pv) {
+        // ── RichText（核心只读多 run 富文本展示）──
+        ElementParser::registerType("RichText", [](const JSValueRef &pv) {
             TypedPropMap meta;
             PropsExtractor ex(pv, &meta);
-            auto tv = std::make_unique<TextView>(parseViewProps(ex), parseTextViewProps(ex));
-            tv->propMeta = std::move(meta);
-            applyBindings(tv.get(), pv);
-            Log::debug("TextView created: id={}", tv->getProperty("id"));
-            return tv;
+            auto rt = std::make_unique<RichText>(parseViewProps(ex), parseRichTextProps(ex));
+            rt->propMeta = std::move(meta);
+            applyBindings(rt.get(), pv);
+            Log::debug("RichText created: id={}", rt->getProperty("id"));
+            return rt;
         });
 
         // ── Tabs ──
@@ -1246,8 +1246,10 @@ std::unique_ptr<View> ElementParser::parseNodeImpl(const JSValueRef &jsVal) {
  *  * 覆盖式重绑: 旧 std::function 析构自动释放其持有的 JSValue。
  */
 void ElementParser::rebindHandlers(View *view, const JSValueRef &propsVal) {
-    if (!view || !propsVal.isObject()) return;
-    // 扩展组件优先走 spec.attachHandlers, 否则内置 attachJsHandlers
+    if (!view) return;
+    // 扩展组件优先走 spec.attachHandlers, 否则内置 attachJsHandlers。
+    // props 非对象也必须进入（由接线方清掉旧事件键，防移除 props 后旧
+    // lambda/JSValue 仍存活继续触发）
     if (const ElementSpec *spec = ElementRegistry::instance().find(to_string(view->type()))) {
         if (spec->attachHandlers) {
             spec->attachHandlers(*view, propsVal);
@@ -1530,6 +1532,12 @@ void ElementParser::reconcileChildren(View *parent, const JSValueRef &childrenVa
  */
 std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std::unique_ptr<View> oldView) {
     if (!oldView) return parseNode(jsVal);
+    // 解析/应用阶段可能抛 C++ 异常（非法数值串沿 std::stof 等链传播）。
+    // 本函数是 reconcile 的公共节点入口：异常须在节点边界收场并保留旧
+    // View（或至少保证其仍被树持有、绑定不留悬空条目），不能穿过
+    // reconcileChildren/KwikRuntime 主循环造成旧 View 析构 + 树半更新。
+    bool bindingsCleared = false;
+    auto body = [&]() -> std::unique_ptr<View> {
 
     // ── 读 JS 节点信息 ──
     auto typeVal = jsVal.getProperty("type");
@@ -1548,6 +1556,7 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     // ── 类型不一致 → 销毁旧 View，创建新 View ──
     if (newType != oldType) {
         // 稳N1：整子树解绑（后代可能持绑定条目，单节点 unbind 悬空）
+        bindingsCleared = true;
         if (auto *reg = getRegisteredRegistry()) reg->unbindSubtree(oldView.get());
         notifyUnmountRecursive(oldView.get());    // 类型切换 = 旧组件卸载，析构前通知
         return parseNode(jsVal);
@@ -1798,8 +1807,8 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     case ElementType::Tabs:
         static_cast<Tabs *>(oldView.get())->applyTabsProps(parseTabsProps(ex));
         break;
-    case ElementType::TextView:
-        static_cast<TextView *>(oldView.get())->applyTextViewProps(parseTextViewProps(ex));
+    case ElementType::RichText:
+        static_cast<RichText *>(oldView.get())->applyRichTextProps(parseRichTextProps(ex));
         break;
     case ElementType::Line: static_cast<Line *>(oldView.get())->applyLineProps(parseLineProps(ex)); break;
     case ElementType::Spinner: static_cast<Spinner *>(oldView.get())->applySpinnerProps(parseSpinnerProps(ex)); break;
@@ -1844,7 +1853,7 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     if (!oldView->props.themeTokens.empty()) resolveViewPropTokens(oldView.get());
     // 主题兜底无条件补：props 重置把各组件 resolveThemeDefaults 填过的默认
     // （Button primary 背景、Input surface 底等）打回透明/哨兵值，原先仅在
-    // 带 themeTokens 时补调 → 无 token 组件（如 textview demo 全部按钮）
+    // 带 themeTokens 时补调 → 无 token 组件（如 richtext demo 全部按钮）
     // 首帧有底色、任何一次 State 重建后按钮连同其文字一起"消失"。各组件
     // 实现纪律 = 只填仍处原始默认的槽位（isTransparent/哨兵判断 + 
     // hasBackground 让位），显式值与运行期 setProp 值均不被踩——无条件补调
@@ -1857,6 +1866,7 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     }
 
     oldView->propMeta = std::move(meta);       // ← 更新 hasBinding 标记
+    bindingsCleared = true;
     // E9：重绑前先解绑本视图全部旧条目——否则换 key（旧键残留仍被 notify
     // 命中）与移除绑定（条目永久残留）两型残留查重修不掉
     if (auto *reg = getRegisteredRegistry()) reg->unbind(oldView.get());
@@ -1905,6 +1915,20 @@ std::unique_ptr<View> ElementParser::reconcileNode(const JSValueRef &jsVal, std:
     // ── 重新绑定事件处理器 ──
     rebindHandlers(oldView.get(), propsVal);
 
+    return std::move(oldView);
+    };
+    try {
+        return body();
+    } catch (const std::exception &e) {
+        Log::error("reconcile 异常收场（保留旧节点）: {}", e.what());
+    } catch (...) {
+        Log::error("reconcile 异常收场（保留旧节点）: 未知异常");
+    }
+    if (bindingsCleared) {
+        // 已解绑旧条目后中途失败：清掉可能半注册的新条目/反向绑定，避免悬空
+        if (auto *reg = getRegisteredRegistry()) reg->unbind(oldView.get());
+        oldView->clearBinding();
+    }
     return oldView;
 }
 

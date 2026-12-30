@@ -7,6 +7,7 @@
 // 运行：ctest -R js_tests 或直接执行 kwik_js_tests
 // ============================================================================
 #include "quickjs.h"    // JSContext / JSValueConst（IncrementalCallback 签名）
+#include "kwik/bytecode_module.h"    // BytecodeModule（嵌入式字节码模块行为锁）
 
 #include "kwik/engine/quickjs_context.h"
 #include "kwik/engine/vm_callbacks.h"
@@ -14,6 +15,7 @@
 #include "kwik/engine/js_value.h"
 #include "kwik/core/types.h"
 #include "kwik/bridge/bindings.h"
+#include "kwik/bridge/theme_bridge.h"
 #include "kwik/bridge/binding_registry.h"
 #include "kwik/bridge/host_state.h"
 #include "kwik/bridge/host_prop.h"
@@ -29,6 +31,7 @@
 #include "kwik/element/dropdown.h"
 #include "kwik/element/text.h"
 #include "kwik/element/table.h"
+#include "kwik/element/table_data_source.h"
 #include "kwik/element/line.h"
 #include "kwik/element/tree_menu.h"
 #include "kwik/element/progressring.h"
@@ -37,7 +40,7 @@
 #include "kwik/element/layout/list_layout.h"
 #include "kwik/element/input.h"
 #include "kwik/element/textarea.h"
-#include "kwik/element/textview.h"
+#include "kwik/element/richtext.h"
 #include "kwik/element/checkbox.h"
 #include "kwik/element/radiobutton.h"
 #include "kwik/element/slider.h"
@@ -57,12 +60,18 @@
 #include "kwik/element/expansion.h"
 #include "kwik/bridge/expansion.h"
 #include "kwik/core/props.h"
+#include "kwik/core/prop_meta.h"
 #include "kwik/core/theme.h"
 #include "kwik/core/constraints.h"
 #include "kwik/render/graphics.h"
 #include "kwik/render/command.h"
 #include "kwik/render/command_buffer.h"
+#include "kwik/render/backend.h"
 #include "kwik/render/render_thread.h"
+#if defined(KWIK_TEST_VULKAN)
+#include "kwik/render/vulkan/vulkan_context.h"
+#include "kwik/render/vulkan/vulkan_backdrop_renderer.h"
+#endif
 #include "kwik/render/text/text_render_pipeline.h"
 #include "kwik/render/text/text_types.h"
 #include "kwik/element/typed_prop.h"
@@ -85,8 +94,11 @@
 #include "kwik/ext/codeeditor/interface/codeeditor.h"
 #include "kwik/element/text_display.h"
 #endif
-#if defined(KWIK_TEST_RICHTEXT)
-#include "kwik/ext/richtext/interface/richtext.h"
+#if defined(KWIK_TEST_TEXTEDITOR)
+#include "kwik/ext/texteditor/interface/texteditor.h"
+#endif
+#if defined(KWIK_TEST_G3D)
+#include "kwik/ext/g3d/interface/g3d.h"
 #endif
 
 #include "kwik/std_umbrella.h"
@@ -310,12 +322,12 @@ static void countButtonsProbe_(const View *v, int &n) {
     for (auto &ch : v->children) countButtonsProbe_(ch.get(), n);
 }
 
-// 按 id 找绑定 TextView（直写目标定位，递归）
-static TextView *findTextViewProbe_(View *v, const char *id) {
+// 按 id 找绑定 Input（直写目标定位，递归）
+static Input *findInputProbe_(View *v, const char *id) {
     if (!v) return nullptr;
-    if (v->type() == ElementType::TextView && v->props.id == id) return static_cast<TextView *>(v);
+    if (v->type() == ElementType::Input && v->props.id == id) return static_cast<Input *>(v);
     for (auto &ch : v->children)
-        if (auto *t = findTextViewProbe_(ch.get(), id)) return t;
+        if (auto *t = findInputProbe_(ch.get(), id)) return t;
     return nullptr;
 }
 
@@ -362,7 +374,6 @@ static void collectFillsProbe_(const DisplayList &l, std::vector<const FillRound
 }
 
 // 绘制后逐按钮验存活：必须存在 rect≈按钮 frame 的可见填充命令（背景真的画了）。
-// 不能用"中心被任意填充覆盖"判据——根背景大矩形会覆盖全页所有中心点，假绿
 static void checkButtonsDrawn_(View *root, const std::vector<View *> &btns, const char *tag) {
     DisplayList dl;
     Graphics g;
@@ -378,10 +389,6 @@ static void checkButtonsDrawn_(View *root, const std::vector<View *> &btns, cons
         bool hit = false;
         for (auto *cmd : fills) {
             if (cmd->color.a == 0) continue;
-            // 命令 rect 为未滚动逻辑系 + 矩阵 t：此处树无滚动、无按压变换，只查几何。
-            // 背景矩形 = frame 本体（Button::onDraw drawRect = frame），±2px 容差。
-            // radius > 0.5 同锁：reconcile 主题兜底须同时回填构造期 borderRadius 6
-            //（丢失即圆角变直角——底色修复前被"整个隐形"掩盖）
             if (std::abs(cmd->rect.x - f.x) < 2.0f && std::abs(cmd->rect.y - f.y) < 2.0f
                 && std::abs(cmd->rect.width - f.width) < 2.0f && std::abs(cmd->rect.height - f.height) < 2.0f) {
                 if (cmd->radius < 0.5f)
@@ -407,14 +414,14 @@ static void test_textview_state_update_reconcile() {
     BindingRegistry reg;
     setRegisteredRegistry(&reg);
 
-    // textview.js 全结构复刻（4 区块：富文本 / 绑定+按钮 / 只读 / getProp-setProp）
+    // richtext.js 全结构复刻（4 区块：富文本 / 绑定+按钮 / 只读 / getProp-setProp）
     CHECK(eval_module("tv_state_recon.mjs",
-                      "import { Root, View, Text, Button, TextView, State, ref, expr, getProp, setProp } from 'kwikui';\n"
+                      "import { Root, View, Text, Button, RichText, Input, State, ref, expr, getProp, setProp } from 'kwikui';\n"
                       "const form = new State({ content: 'Hello World from State' });\n"
                       "globalThis.__build = () => Root(View({ id: 'root', width: 800, height: 600, background: '#FAFAFA', gap: 8 }, [\n"
                       "    View({ padding: 16 }, [\n"
                       "        Text({ text: 'Basic Rich Text (multi-run)', fontSize: 18, fontWeight: 'bold', margin: [0, 0, 8, 0] }),\n"
-                      "        TextView({ content: [\n"
+                      "        RichText({ content: [\n"
                       "            {text: 'Hello ', fontSize: 16, fontWeight: 'normal'},\n"
                       "            {text: 'Bold World', fontSize: 20, fontWeight: 'bold', textColor: '#FF0000'},\n"
                       "            {text: '\\n'},\n"
@@ -423,13 +430,12 @@ static void test_textview_state_update_reconcile() {
                       "            {text: ' 和 ', fontSize: 16},\n"
                       "            {text: '删除线', fontSize: 16, strikethrough: true},\n"
                       "        ], width: 400, height: 120, borderRadius: 6, background: '#FFFFFF',\n"
-                      "           borderColor: '#E0E0E0', borderWidth: 1,\n"
-                      "           onChange: (content) => console.log('TextView onChange:', JSON.stringify(content)) }),\n"
+                      "           borderColor: '#E0E0E0', borderWidth: 1 }),\n"
                       "    ]),\n"
                       "    View({ height: 1, background: '#E0E0E0' }),\n"
                       "    View({ padding: 16 }, [\n"
                       "        Text({ text: expr(() => `State content: ${form.content}`), fontSize: 16, margin: [0, 0, 8, 0] }),\n"
-                      "        TextView({ id: 'boundTextview', value: ref(form, 'content'), placeholder: '输入内容...',\n"
+                      "        Input({ id: 'boundTextview', value: ref(form, 'content'), placeholder: '输入内容...',\n"
                       "                   width: 400, height: 80, borderRadius: 6, background: '#FFFFFF',\n"
                       "                   borderColor: '#E0E0E0', borderWidth: 1 }),\n"
                       "        View({ flexDirection: 'row', gap: 8, margin: [8, 0, 0, 0] }, [\n"
@@ -442,10 +448,10 @@ static void test_textview_state_update_reconcile() {
                       "    View({ height: 1, background: '#E0E0E0' }),\n"
                       "    View({ padding: 16 }, [\n"
                       "        Text({ text: 'Read-only mode', fontSize: 18, fontWeight: 'bold', margin: [0, 0, 8, 0] }),\n"
-                      "        TextView({ content: [\n"
+                      "        RichText({ content: [\n"
                       "            {text: '这是一段只读文本', fontSize: 16, textColor: '#666666'},\n"
                       "            {text: '不可编辑', fontSize: 16, fontWeight: 'bold', textColor: '#999999'},\n"
-                      "        ], width: 400, height: 50, borderRadius: 6, readOnly: true, background: '#F5F5F5',\n"
+                      "        ], width: 400, height: 50, borderRadius: 6, background: '#F5F5F5',\n"
                       "           borderColor: '#E0E0E0', borderWidth: 1 }),\n"
                       "    ]),\n"
                       "    View({ height: 1, background: '#E0E0E0' }),\n"
@@ -501,7 +507,7 @@ static void test_textview_state_update_reconcile() {
     clearBtn.onEvent(tap);
     CHECK(g_renders == 0);    // expr/ref 直写不触发根 render
     CHECK(!exprFlushPending(c));
-    TextView *tv1 = findTextViewProbe_(v1.get(), "boundTextview");
+    Input *tv1 = findInputProbe_(v1.get(), "boundTextview");
     CHECK(tv1 != nullptr && tv1->value().empty());    // 真实 notify 直写已生效
 
     // ── 相 C：工厂重喂 reconcile → v2 + relayout（真机下一 tick 同序）──
@@ -1337,6 +1343,78 @@ static void test_source_registry_and_writers() {
     registry.clear();
 }
 
+// ── 行为锁: 151 SourceRegistry 通知生命周期 ──
+// ① dispatch 丢任务/抛异常时 pending 必须释放（否则同名源后续通知永久被吞）；
+// ② refresh 逐个按 token 校验存活：前一个回调 detach/销毁后续 owner 后不得
+//    再调用已快照的悬空 capture-this 回调。
+static void test_source_registry_lifecycle_151() {
+    // ① dispatch 直接丢弃任务
+    {
+        SourceRegistry reg;
+        int dispatched = 0;
+        reg.setDispatch([&](std::function<void()>) { ++dispatched; });
+        int refreshed = 0;
+        reg.attach("drop151", [&]() { ++refreshed; });
+        auto w = reg.value("drop151");
+        CHECK(w.set(DataValue(1)));
+        CHECK(dispatched == 1);
+        CHECK(w.set(DataValue(2)));    // 修复前 pending 残留 → dispatched 仍 1
+        CHECK(dispatched == 2);
+        CHECK(refreshed == 0);
+        std::vector<std::function<void()>> tasks;
+        reg.setDispatch([&](std::function<void()> t) { tasks.push_back(std::move(t)); });
+        CHECK(w.set(DataValue(3)));
+        CHECK(tasks.size() == 1);
+        if (!tasks.empty()) tasks[0]();
+        CHECK(refreshed == 1);
+    }
+    // ② dispatch 抛 C++ 异常：不穿透、pending 清理后可继续投递
+    {
+        SourceRegistry reg;
+        int attempts = 0;
+        reg.setDispatch([&](std::function<void()>) {
+            ++attempts;
+            throw std::runtime_error("dispatch fail");
+        });
+        auto w = reg.value("throw151");
+        bool threw = false;
+        try {
+            w.set(DataValue(1));
+        } catch (...) {
+            threw = true;
+        }
+        CHECK(!threw);
+        CHECK(attempts == 1);
+        try {
+            w.set(DataValue(2));
+        } catch (...) {
+            threw = true;
+        }
+        CHECK(!threw);
+        CHECK(attempts == 2);
+    }
+    // ③ refresh 期间 detach 后续 owner：不得调用已失效回调
+    {
+        SourceRegistry reg;
+        std::vector<std::function<void()>> tasks;
+        reg.setDispatch([&](std::function<void()> t) { tasks.push_back(std::move(t)); });
+        bool first = false, second = false;
+        std::uint64_t token2 = 0;
+        const auto token1 = reg.attach("snap151", [&]() {
+            first = true;
+            reg.detach(token2);    // 模拟第一个 refresh 触发树重建销毁后续 owner
+        });
+        token2 = reg.attach("snap151", [&]() { second = true; });
+        auto w = reg.value("snap151");
+        CHECK(w.set(DataValue(1)));
+        CHECK(tasks.size() == 1);
+        if (!tasks.empty()) tasks[0]();
+        CHECK(first);
+        CHECK(!second);    // 修复前快照已拷贝 std::function → 仍调用已 detach 回调
+        reg.detach(token1);
+    }
+}
+
 // ── Native Source：Table/LazyList/Chart 适配 + JS 只读快照 ──
 static void test_native_sources_in_components() {
     JSContext *c = g_ctx->getPtr();
@@ -1697,6 +1775,464 @@ globalThis.__viewNoChild = () => ({ type: 'View', props: { id: 'v' } });
     teardown_callbacks();
 }
 
+// ── 行为锁: 151 reconcile 异常边界 + 事件键移除清理 ──
+// ① 非法数值串抛异常不得穿出 reconcile（旧 View 保留/树不被半更新/绑定不断）；
+// ② parseViewProps 的 std::stof 换非抛出解析（非法 width/transform 忽略）；
+// ③ reconcile 移除 onClick 等事件键时旧 lambda/JSValue 必须清空。
+static void test_reconcile_exception_and_handlers_151() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+
+    CHECK(eval_module("reconcile_151_fixture.mjs", R"JS(
+import { Root, View, Button, State, ref } from 'kwikui';
+const s = new State({ w: 120 });
+globalThis.__setW151 = (v) => { s.w = v; };
+globalThis.__clicks151 = 0;
+globalThis.__tree151 = () => Root(View({ id: 'root', width: 300, height: 200 }, [
+  View({ id: 'target', width: ref(s, 'w'), height: 20 }),
+  Button({ id: 'btn', text: 'go', onClick: () => { __clicks151++; } }),
+]));
+globalThis.__treeBadShadow151 = () => Root(View({ id: 'root', width: 300, height: 200 }, [
+  View({ id: 'target', width: ref(s, 'w'), height: 20, shadow: '0 0 abc' }),
+  Button({ id: 'btn', text: 'go' }),
+]));
+globalThis.__treeBadScalar151 = () => Root(View({ id: 'root', width: 300, height: 200 }, [
+  View({ id: 'target', width: 'abc', height: '1x', transform: 'bad,1' }),
+  Button({ id: 'btn', text: 'go' }),
+]));
+ export default null;
+)JS"));
+
+    JSValue d1 = callGlobalValue(c, "__tree151");
+    CHECK(!JS_IsException(d1));
+    JSValueRef n1(c, d1);    // 接管 d1
+    auto root = ElementParser::parseNode(n1);
+    CHECK(root != nullptr);
+    View *rootPtr = root.get();
+    View *target = root ? root->findById("target") : nullptr;
+    auto *btn = root ? dynamic_cast<Button *>(root->findById("btn")) : nullptr;
+    CHECK(target && btn);
+    CHECK(target && target->props.width.has_value() && *target->props.width == 120.0f);
+    CHECK(btn && btn->handlers.onClick);
+    if (btn && btn->handlers.onClick) btn->handlers.onClick(PointerArgs{});
+    CHECK(globalInt(c, "__clicks151") == 1);
+
+    // ① parseShadow 抛 C++ 异常：reconcile 节点边界收场，保留旧树/旧节点
+    JSValue d2 = callGlobalValue(c, "__treeBadShadow151");
+    CHECK(!JS_IsException(d2));
+    auto root2 = ElementParser::reconcile(c, d2, std::move(root));
+    JS_FreeValue(c, d2);
+    CHECK(root2 != nullptr && root2.get() == rootPtr);
+    View *target2 = root2 ? root2->findById("target") : nullptr;
+    auto *btn2 = root2 ? dynamic_cast<Button *>(root2->findById("btn")) : nullptr;
+    CHECK(target2 == target && btn2 == btn);
+    CHECK(target2 && target2->props.width.has_value() && *target2->props.width == 120.0f);
+    // 异常前未解绑：State→View 增量绑定仍有效（旧 BindingRegistry 条目未悬空）
+    {
+        JSValue num = JS_NewInt32(c, 140);
+        callGlobalVoid(c, "__setW151", 1, &num);
+        JS_FreeValue(c, num);
+        CHECK(target2 && target2->props.width.has_value() && *target2->props.width == 140.0f);
+    }
+    // ② 同一轮里后续节点照常 reconcile：onClick 已移除 → 旧 handler 清空
+    CHECK(btn2 && !btn2->handlers.onClick);
+
+    // ③ 非抛出解析：非法 width/height/transform 忽略，不崩溃且节点复用
+    JSValue d3 = callGlobalValue(c, "__treeBadScalar151");
+    CHECK(!JS_IsException(d3));
+    auto root3 = ElementParser::reconcile(c, d3, std::move(root2));
+    JS_FreeValue(c, d3);
+    CHECK(root3 != nullptr && root3.get() == rootPtr);
+    View *target3 = root3 ? root3->findById("target") : nullptr;
+    CHECK(target3 == target);
+    CHECK(target3 && !target3->props.width.has_value());
+    CHECK(target3 && !target3->props.height.has_value());
+    CHECK(target3 && !target3->props.transform.has_value());
+
+    // ④ 事件键部分移除：保留键仍有回调，移除键为空；全移除后清空
+    CHECK(eval_module("handler_rebind_151.mjs", R"JS(
+import { View } from 'kwikui';
+globalThis.__hClicks = 0;
+globalThis.__nodeFull = () => View({ id: 'h', onClick: () => { __hClicks++; }, onLongPress: () => true, onHoverEnter: () => true });
+globalThis.__nodePartial = () => View({ id: 'h', onLongPress: () => true });
+globalThis.__nodeEmpty = () => View({ id: 'h' });
+ export default null;
+)JS"));
+    JSValue h1 = callGlobalValue(c, "__nodeFull");
+    JSValueRef hn1(c, h1);
+    auto hView = ElementParser::parseNode(hn1);
+    CHECK(hView != nullptr);
+    View *hPtr = hView.get();
+    CHECK(hView && hView->handlers.onClick && hView->handlers.onLongPress && hView->handlers.onHoverEnter);
+    if (hView && hView->handlers.onClick) hView->handlers.onClick(PointerArgs{});
+    CHECK(globalInt(c, "__hClicks") == 1);
+
+    JSValue h2 = callGlobalValue(c, "__nodePartial");
+    auto hView2 = ElementParser::reconcile(c, h2, std::move(hView));
+    JS_FreeValue(c, h2);
+    CHECK(hView2 != nullptr && hView2.get() == hPtr);
+    CHECK(hView2 && !hView2->handlers.onClick);
+    CHECK(hView2 && !hView2->handlers.onHoverEnter);
+    CHECK(hView2 && hView2->handlers.onLongPress);
+
+    JSValue h3 = callGlobalValue(c, "__nodeEmpty");
+    auto hView3 = ElementParser::reconcile(c, h3, std::move(hView2));
+    JS_FreeValue(c, h3);
+    CHECK(hView3 != nullptr && hView3.get() == hPtr);
+    CHECK(hView3 && !hView3->handlers.onClick && !hView3->handlers.onLongPress && !hView3->handlers.onHoverEnter);
+
+    root3.reset();
+    hView3.reset();
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 152 属性解析边界（translateX / 交互态 token / 数值有限性）──
+static void test_props_boundaries_152() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    // ① translateX 顶层属性并入 transform（此前漏解析）
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "translateX", JS_NewFloat64(c, 12));
+        JS_SetPropertyStr(c, props, "translateY", JS_NewFloat64(c, -4));
+        JS_SetPropertyStr(c, props, "rotate", JS_NewFloat64(c, 30));
+        JS_SetPropertyStr(c, props, "scale", JS_NewFloat64(c, 1.5));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        ViewProps vp = parseViewProps(ex);
+        CHECK(vp.transform.has_value());
+        if (vp.transform) {
+            CHECK(vp.transform->translateX == 12.0f);
+            CHECK(vp.transform->translateY == -4.0f);
+            CHECK(vp.transform->rotate == 30.0f);
+            CHECK(vp.transform->scale == 1.5f);
+        }
+    }
+
+    // ② 嵌套 hover/pressed @token 记入 themeTokens 后由主题解析为实际颜色
+    CHECK(eval_module("props_tokens_152.mjs", R"JS(
+import { theme, ThemeProvider, View } from 'kwikui';
+const th = theme({ colors: { primary: '#112233', surfaceVariant: '#445566' } });
+globalThis.__t152 = ThemeProvider({ theme: th }, [
+  View({ id: 'hv', hover: { background: '@primary', borderColor: '@surfaceVariant' },
+         pressed: { background: '@surfaceVariant', borderColor: '@primary' } }),
+]);
+ export default null;
+)JS"));
+    {
+        JSValue gv = JS_GetGlobalObject(c);
+        JSValue d = JS_GetPropertyStr(c, gv, "__t152");
+        JS_FreeValue(c, gv);
+        auto tree = ElementParser::parse(c, d);
+        JS_FreeValue(c, d);
+        CHECK(tree && tree->children.size() == 1);
+        View *box = tree && !tree->children.empty() ? tree->children[0].get() : nullptr;
+        CHECK(box != nullptr);
+        if (box) {
+            CHECK(box->props.hover.hasBackground && box->props.hover.background == Color(0x11, 0x22, 0x33, 255));
+            CHECK(box->props.hover.hasBorderColor
+                  && box->props.hover.borderColor == Color(0x44, 0x55, 0x66, 255));
+            CHECK(box->props.pressed.hasBackground
+                  && box->props.pressed.background == Color(0x44, 0x55, 0x66, 255));
+            CHECK(box->props.pressed.hasBorderColor
+                  && box->props.pressed.borderColor == Color(0x11, 0x22, 0x33, 255));
+        }
+    }
+
+    // ③ Input / SpinBox 的 min/max/step 拒绝 NaN/Inf（可选字段保持未设置）
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "type", JS_NewString(c, "number"));
+        JS_SetPropertyStr(c, props, "min", JS_NewFloat64(c, std::numeric_limits<double>::quiet_NaN()));
+        JS_SetPropertyStr(c, props, "max", JS_NewFloat64(c, std::numeric_limits<double>::infinity()));
+        JS_SetPropertyStr(c, props, "step", JS_NewFloat64(c, 0.5));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        InputProps ip = parseInputProps(ex);
+        CHECK(!ip.min.has_value());
+        CHECK(!ip.max.has_value());
+        CHECK(ip.step.has_value() && *ip.step == 0.5f);
+    }
+    {
+        JSValue props = JS_NewObject(c);
+        JS_SetPropertyStr(c, props, "min", JS_NewFloat64(c, -std::numeric_limits<double>::infinity()));
+        JS_SetPropertyStr(c, props, "max", JS_NewFloat64(c, 5));
+        JS_SetPropertyStr(c, props, "step", JS_NewFloat64(c, std::numeric_limits<double>::quiet_NaN()));
+        JSValueRef ref(c, props);
+        PropsExtractor ex(ref);
+        SpinBoxProps sp = parseSpinBoxProps(ex);
+        CHECK(!sp.min.has_value());
+        CHECK(sp.max.has_value() && *sp.max == 5.0f);
+        CHECK(!sp.step.has_value());
+    }
+    teardown_callbacks();
+}
+
+// ── 行为锁: 152 Table onRowClick 支持 JS/Named(Value/Table)/自定义 TableDataSource ──
+static void test_table_rowclick_sources_152() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    SourceRegistry registry;
+    CHECK(registry.value("people152").set(DataValue::array({
+        DataValue::object({{"name", "alice"}, {"score", 1}}),
+        DataValue::object({{"name", "bob"}, {"score", 2}}),
+    })));
+    auto tableWriter = registry.table("alarms152");
+    CHECK(tableWriter.setColumns({"name", "level"}));
+    CHECK(tableWriter.setRows({{"pump1", "1"}, {"pump2", "2"}}));
+    setRegisteredSourceRegistry(&registry);
+
+    CHECK(eval_module("table_rowclick_152.mjs", R"JS(
+import { Root, Table } from 'kwikui';
+globalThis.__rc152 = { val: 0, tab: 0, cus: 0 };
+globalThis.__trees152 = Root([
+  Table({ id: 'tval', source: 'people152', width: 200, height: 100,
+          columns: [{ title: 'Name', key: 'name' }, { title: 'Score', key: 'score' }],
+          onRowClick: (e) => { __rc152.val = (e.index === 1 && e.row && e.row.name === 'bob' && e.row.score === 2) ? 1 : 0; } }),
+  Table({ id: 'ttab', source: 'alarms152', width: 200, height: 100,
+          columns: [{ title: 'Name', key: 'name' }, { title: 'Level', key: 'level' }],
+          onRowClick: (e) => { __rc152.tab = (e.index === 1 && e.row && e.row.name === 'pump2' && e.row.level === '2') ? 1 : 0; } }),
+  Table({ id: 'tcus', width: 200, height: 100,
+          columns: [{ title: 'ID', key: 'id' }],
+          onRowClick: (e) => { __rc152.cus = (e.index === 1 && e.row && e.row.id === 'id1') ? 1 : 0; } }),
+]);
+ export default null;
+)JS"));
+
+    struct FixedTable152 : TableDataSource {
+        int rowCount() const override { return 2; }
+        std::string cellText(int row, const std::string &colKey) const override {
+            if (colKey == "id") return row == 0 ? "id0" : "id1";
+            return {};
+        }
+    };
+
+    JSValue gv = JS_GetGlobalObject(c);
+    JSValue node = JS_GetPropertyStr(c, gv, "__trees152");
+    JS_FreeValue(c, gv);
+    JSValueRef ref(c, node);
+    auto root = ElementParser::parseNode(ref);
+    CHECK(root != nullptr);
+    if (root) {
+        auto *tv = dynamic_cast<Table *>(root->findById("tval"));
+        auto *tt = dynamic_cast<Table *>(root->findById("ttab"));
+        auto *tc = dynamic_cast<Table *>(root->findById("tcus"));
+        CHECK(tv && tt && tc);
+        if (tv && tv->handlers.onRowClick) tv->handlers.onRowClick(RowArgs{1});
+        if (tt && tt->handlers.onRowClick) tt->handlers.onRowClick(RowArgs{1});
+        if (tc) {
+            tc->setDataSource(std::make_shared<FixedTable152>());
+            if (tc->handlers.onRowClick) tc->handlers.onRowClick(RowArgs{1});
+        }
+        CHECK(globalIntField(c, "__rc152", "val") == 1);
+        CHECK(globalIntField(c, "__rc152", "tab") == 1);
+        CHECK(globalIntField(c, "__rc152", "cus") == 1);
+    }
+    root.reset();
+    setRegisteredSourceRegistry(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 152 G2D eager 所有权/绑定/参数校验 ──
+// ① 未入树 JS GC 回收（TargetLiveness 计数回到基线，不泄漏）；
+// ② 入树认领后补 propMeta/applyBindings，State→View 增量有效；
+// ③ 树销毁后方法调用惰性失效缓存安全 no-op；同一描述符二次 parse 不重复释放；
+// ④ JS 方法缺参/非法数值/非法字符串转换统一抛 JS 异常，不残留 pending。
+static void test_g2d_152() {
+    reset_callbacks();
+    registerG2DElement();
+    JSContext *c = g_ctx->getPtr();
+
+    // ① GC 回收未入树 eager G2D
+    {
+        const std::size_t before = TargetLiveness::instance().size();
+        CHECK(eval_module("g2d_gc_152.mjs", R"JS(
+import { G2D } from 'kwikui';
+globalThis.__discardG2D152 = () => { G2D({ id: 'discard152' }); };
+ export default null;
+)JS"));
+        callGlobalVoid(c, "__discardG2D152");
+        JS_RunGC(JS_GetRuntime(c));
+        CHECK(TargetLiveness::instance().size() == before);
+    }
+
+    // ②③④ 绑定/元数据/失效/二次 parse/参数校验
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+    CHECK(eval_module("g2d_152.mjs", R"JS(
+import { G2D, State, ref } from 'kwikui';
+globalThis.__g2dState152 = new State({ w: 120 });
+globalThis.__g2dSetW152 = (x) => { __g2dState152.w = x; };
+globalThis.__g2dNode152 = G2D({ id: 'g152', width: ref(__g2dState152, 'w'), height: 40 });
+globalThis.__g2dNode152.fillRect(0, 0, 5, 5);
+globalThis.__g2dBare152 = G2D();
+globalThis.__g2dArgsOk152 = 0;
+const ex = (fn) => { try { fn(); return false; } catch (e) { return true; } };
+let ok = 0;
+if (ex(() => __g2dBare152.fillRect())) ok++;
+if (ex(() => __g2dBare152.fillRect(0, 0, 'x', 1))) ok++;
+if (ex(() => __g2dBare152.fillText())) ok++;
+if (ex(() => __g2dBare152.setLineWidth())) ok++;
+if (ex(() => __g2dBare152.setLineWidth('abc'))) ok++;
+if (ex(() => __g2dBare152.setGlobalAlpha())) ok++;
+if (ex(() => __g2dBare152.setFillStyle())) ok++;
+if (ex(() => __g2dBare152.setStrokeStyle())) ok++;
+if (ex(() => __g2dBare152.createLinearGradient(0, 0, 1))) ok++;
+if (ex(() => __g2dBare152.createRadialGradient(0, 0))) ok++;
+if (ex(() => __g2dBare152.arc(0, 0, 1, 0))) ok++;
+if (ex(() => __g2dBare152.ellipse(0, 0, 1, 1, 0, 0))) ok++;
+if (ex(() => __g2dBare152.drawImage(0, 0, 0, 1))) ok++;
+if (ex(() => __g2dBare152.setFillStyle(Symbol('s')))) ok++;
+globalThis.__g2dArgsOk152 = (ok === 14) ? 1 : 0;
+ export default null;
+)JS"));
+    CHECK(!JS_HasException(c));
+    CHECK(globalInt(c, "__g2dArgsOk152") == 1);
+
+    auto parseG2DNode = [&]() {
+        JSValue gv = JS_GetGlobalObject(c);
+        JSValue node = JS_GetPropertyStr(c, gv, "__g2dNode152");
+        JS_FreeValue(c, gv);
+        JSValueRef ref(c, node);
+        return ElementParser::parseNode(ref);
+    };
+    {
+        auto tree = parseG2DNode();
+        CHECK(tree != nullptr);
+        View *v = tree.get();
+        CHECK(v && v->props.width.has_value() && *v->props.width == 120.0f);
+        if (v) {
+            const auto *e = v->propMeta.find("width");
+            CHECK(e != nullptr && e->hasBinding == true);    // eager 路径补 propMeta/applyBindings
+        }
+        JSValue num = JS_NewInt32(c, 180);
+        callGlobalVoid(c, "__g2dSetW152", 1, &num);
+        JS_FreeValue(c, num);
+        CHECK(v && v->props.width.has_value() && *v->props.width == 180.0f);
+        // 树销毁后旧 JS 对象调用方法安全 no-op（不崩溃）；先解绑再销毁，
+        // 免 BindingRegistry 残留悬空 View*（测试手工持有树，无 reconcile 代劳）
+        reg.unbindSubtree(tree.get());
+        tree.reset();
+        CHECK(eval_module("g2d_stale_152.mjs",
+                          "globalThis.__g2dNode152.fillRect(0, 0, 1, 1);\nexport default null;\n"));
+        CHECK(!JS_HasException(c));
+    }
+    // 同一描述符二次 parse：不得重复释放，新建节点且绑定仍有效
+    {
+        auto tree2 = parseG2DNode();
+        CHECK(tree2 != nullptr);
+        View *v2 = tree2.get();
+        CHECK(v2 && v2->props.width.has_value());
+        JSValue num = JS_NewInt32(c, 210);
+        callGlobalVoid(c, "__g2dSetW152", 1, &num);
+        JS_FreeValue(c, num);
+        CHECK(v2 && v2->props.width.has_value() && *v2->props.width == 210.0f);
+        CHECK(eval_module("g2d_reparse_152.mjs",
+                          "globalThis.__g2dNode152.fillRect(0, 0, 2, 2);\nexport default null;\n"));
+        CHECK(!JS_HasException(c));
+    }
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+
+#if defined(KWIK_TEST_G3D)
+// ── 行为锁: 152 G3D eager 所有权/绑定/参数校验（与 G2D 同口径）──
+static void test_g3d_152() {
+    reset_callbacks();
+    registerG3DElement();
+    JSContext *c = g_ctx->getPtr();
+    {
+        const std::size_t before = TargetLiveness::instance().size();
+        CHECK(eval_module("g3d_gc_152.mjs", R"JS(
+import { G3D } from 'kwikui';
+globalThis.__discardG3D152 = () => { G3D({ id: 'discard152' }); };
+ export default null;
+)JS"));
+        callGlobalVoid(c, "__discardG3D152");
+        JS_RunGC(JS_GetRuntime(c));
+        CHECK(TargetLiveness::instance().size() == before);
+    }
+    BindingRegistry reg;
+    setRegisteredRegistry(&reg);
+    CHECK(eval_module("g3d_152.mjs", R"JS(
+import { G3D, State, ref } from 'kwikui';
+globalThis.__g3dState152 = new State({ w: 140 });
+globalThis.__g3dSetW152 = (x) => { __g3dState152.w = x; };
+globalThis.__g3dNode152 = G3D({ id: 'gd152', width: ref(__g3dState152, 'w'), height: 40 });
+globalThis.__g3dNode152.addBox(1.0);
+globalThis.__g3dNode152.addPlane(2.0, 2.0);
+globalThis.__g3dNode152.rotateTo(0.5, 0.4);
+globalThis.__g3dNode152.addBox(1.0);
+globalThis.__g3dNode152.setColor('#4fc3f7');
+globalThis.__g3dNode152.autoRotate(false);
+globalThis.__g3dNode152.showAxes(true);
+globalThis.__g3dNode152.camDistance(5);
+globalThis.__g3dNode152.fov(45);
+globalThis.__g3dNode152.clip(0.1, 100);
+globalThis.__g3dNode152.frameModel();
+globalThis.__g3dBare152 = G3D();
+globalThis.__g3dArgsOk152 = 0;
+const ex = (fn) => { try { fn(); return false; } catch (e) { return true; } };
+let ok = 0;
+if (ex(() => __g3dBare152.addBox())) ok++;
+if (ex(() => __g3dBare152.addPlane(1))) ok++;
+if (ex(() => __g3dBare152.rotateTo(0.5))) ok++;
+if (ex(() => __g3dBare152.rotateTo('x', 0))) ok++;
+if (ex(() => __g3dBare152.loadModel())) ok++;
+if (ex(() => __g3dBare152.setColor())) ok++;
+if (ex(() => __g3dBare152.camDistance())) ok++;
+if (ex(() => __g3dBare152.fov('x'))) ok++;
+if (ex(() => __g3dBare152.clip(0.1))) ok++;
+if (ex(() => __g3dBare152.autoRotate())) ok++;
+globalThis.__g3dArgsOk152 = (ok === 10) ? 1 : 0;
+ export default null;
+)JS"));
+    CHECK(!JS_HasException(c));
+    CHECK(globalInt(c, "__g3dArgsOk152") == 1);
+    auto parseG3DNode = [&]() {
+        JSValue gv = JS_GetGlobalObject(c);
+        JSValue node = JS_GetPropertyStr(c, gv, "__g3dNode152");
+        JS_FreeValue(c, gv);
+        JSValueRef ref(c, node);
+        return ElementParser::parseNode(ref);
+    };
+    {
+        auto tree = parseG3DNode();
+        CHECK(tree != nullptr);
+        View *v = tree.get();
+        CHECK(v && v->props.width.has_value() && *v->props.width == 140.0f);
+        if (v) {
+            const auto *e = v->propMeta.find("width");
+            CHECK(e != nullptr && e->hasBinding == true);
+        }
+        JSValue num = JS_NewInt32(c, 190);
+        callGlobalVoid(c, "__g3dSetW152", 1, &num);
+        JS_FreeValue(c, num);
+        CHECK(v && v->props.width.has_value() && *v->props.width == 190.0f);
+        reg.unbindSubtree(tree.get());
+        tree.reset();
+        CHECK(eval_module("g3d_stale_152.mjs",
+                          "globalThis.__g3dNode152.addBox(1);\nexport default null;\n"));
+        CHECK(!JS_HasException(c));
+    }
+    {
+        auto tree2 = parseG3DNode();
+        CHECK(tree2 != nullptr);
+        View *v2 = tree2.get();
+        CHECK(v2 && v2->props.width.has_value());
+        CHECK(eval_module("g3d_reparse_152.mjs",
+                          "globalThis.__g3dNode152.addBox(1);\nexport default null;\n"));
+        CHECK(!JS_HasException(c));
+    }
+    setRegisteredRegistry(nullptr);
+    teardown_callbacks();
+}
+#endif
+
 // ── Channel 命令边界：JS 只发命令，宿主校验后写 SourceWriter ──
 static void test_channel_command_to_source_writer() {
     SourceRegistry registry;
@@ -1741,11 +2277,11 @@ static void test_reveal_text_scroll_lock() {
 
     std::string text;
     for (int i = 0; i < 20; ++i) text += "line" + std::to_string(i) + "\n";
-    TextViewProps tvp;
-    tvp.value = text;
+    RichTextProps tvp;
+    tvp.content.push_back({text, {}});
     ViewProps tvp2;
     tvp2.width = 292.0f;
-    auto tv = std::make_unique<TextView>(std::move(tvp2), std::move(tvp));
+    auto tv = std::make_unique<RichText>(std::move(tvp2), std::move(tvp));
     tv->props.id = "log";
     sv->addChild(std::move(tv));
 
@@ -1901,7 +2437,7 @@ static void test_textview_draw_ink_in_box() {
     FontId fid = pipe_.loadFont("NotoSansSC-Regular");
     CHECK(fid != kInvalidFontId);
 
-    TextViewProps tvp;
+    RichTextProps tvp;
     tvp.content = {
         {"这段文字应该水平居中显示", {}, ""},
         {"\n", {}, ""},
@@ -1912,14 +2448,14 @@ static void test_textview_draw_ink_in_box() {
 
     ViewProps vp;
     vp.width = 850.0f;
-    auto tv = std::make_unique<TextView>(std::move(vp), std::move(tvp));
+    auto tv = std::make_unique<RichText>(std::move(vp), std::move(tvp));
     tv->props.id = "inkBox";
     tv->markAllMeasureDirty();
 
-    // 根容器承载（TextView 作子项才走自身测量值；作根会被窗口帧覆盖）
+    // 根容器承载（RichText 作子项才走自身测量值；作根会被窗口帧覆盖）
     auto root = std::make_unique<View>();
     root->addChild(std::move(tv));
-    auto *tvp2 = static_cast<TextView *>(root->children.front().get());
+    auto *tvp2 = static_cast<RichText *>(root->children.front().get());
 
     const Size kLay{1280, 800};
     relayoutMirror_(*root, kLay);
@@ -2024,23 +2560,24 @@ static void test_textview_draw_ink_in_box() {
 // Home/End 在当前 visual line 行首/行尾定位；TextView 粘贴过滤控制符且
 // 遵守 maxLength 剩余码点额度（与 CharInput 同口径）。
 static void test_textview_placeholder_linekeys_paste() {
+#if defined(KWIK_TEST_TEXTEDITOR)
     auto &pipe_ = TextRenderPipeline::instance();
     pipe_.addFontDir("resources/fonts");
     FontId fid = pipe_.loadFont("NotoSansSC-Regular");
     CHECK(fid != kInvalidFontId);
 
-    // ① TextView placeholder：自动高度 > 占位字号行高，绘制命令含占位字形与配色
+    // ① TextEditor placeholder：自动高度 > 占位字号行高，绘制命令含占位字形与配色
     {
-        TextViewProps ph;
+        TextEditorProps ph;
         ph.placeholder = "placeholder";
         ph.placeholderFontSize = 40.0f;
         ph.placeholderColor = Color{10, 20, 30, 255};
         ViewProps vp;
         vp.width = 400.0f;
-        auto tv = std::make_unique<TextView>(std::move(vp), std::move(ph));
+        auto tv = std::make_unique<TextEditor>(std::move(vp), std::move(ph));
         tv->props.id = "phTv";
         auto root = std::make_unique<View>();
-        auto *tvp = static_cast<TextView *>(tv.get());
+        auto *tvp = static_cast<TextEditor *>(tv.get());
         root->addChild(std::move(tv));
         relayoutMirror_(*root, Size{500, 300});
         CHECK(tvp->frame.height > 40.0f);    // 占位符字号参与自动高度测量
@@ -2067,15 +2604,15 @@ static void test_textview_placeholder_linekeys_paste() {
         }
     }
 
-    // ② TextView Home/End：硬换行当前行定位（End 停在本行尾、Home 回到本行首）
+    // ② TextEditor Home/End：硬换行当前行定位（End 停在本行尾、Home 回到本行首）
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.value = "ab\ncd";
         ViewProps vp;
         vp.width = 220.0f;
         vp.height = 80.0f;
         vp.padding = EdgeInsets{4};
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 80});
         View &vv = tv;
         tv.focus();
@@ -2132,7 +2669,7 @@ static void test_textview_placeholder_linekeys_paste() {
         CHECK(ta.value() == "ab\nZcd!");
     }
 
-    // ④ TextView 粘贴校验：控制符过滤 + maxLength 剩余额度截断
+    // ④ TextEditor 粘贴校验：控制符过滤 + maxLength 剩余额度截断
     {
         struct LocalClip : ClipboardService {
             std::string text;
@@ -2145,9 +2682,9 @@ static void test_textview_placeholder_linekeys_paste() {
                 return true;
             }
         } clip;
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.maxLength = 3;
-        TextView tv(ViewProps{}, tp);
+        TextEditor tv(ViewProps{}, tp);
         tv.setTreeService(View::kSvcClipboard, &clip);
         View &vv = tv;
         DispatchEvent focus;
@@ -2164,6 +2701,7 @@ static void test_textview_placeholder_linekeys_paste() {
         vv.onEvent(paste);
         CHECK(tv.value() == "中文字");    // 已满额度不再插入
     }
+#endif
 }
 
 // ── 行为锁: 26 文本编辑一致性（跨 run 删除/选区样式 + Home/End 行级边界）──
@@ -2171,6 +2709,7 @@ static void test_textview_placeholder_linekeys_paste() {
 // 跨 run 选区删除保留末 run 后缀样式；TextView 空行/未布局视觉行 Home/End；
 // TextArea 未布局（frame 宽 0）与硬换行行级 Home/End。
 static void test_text_edit_consistency_26() {
+#if defined(KWIK_TEST_TEXTEDITOR)
     auto &pipe_ = TextRenderPipeline::instance();
     pipe_.addFontDir("resources/fonts");
     FontId fid = pipe_.loadFont("NotoSansSC-Regular");
@@ -2190,9 +2729,9 @@ static void test_text_edit_consistency_26() {
         v.onEvent(ev);
     };
 
-    // ① TextView 跨 run 光标边界 Delete：删 run1 首字符而非整个 run0
+    // ① TextEditor 跨 run 光标边界 Delete：删 run1 首字符而非整个 run0
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         TextRun r0;
         r0.text = "ab";
         r0.style.fontWeight = FontWeight::Bold;
@@ -2204,7 +2743,7 @@ static void test_text_edit_consistency_26() {
         vp.width = 220;
         vp.height = 80;
         vp.padding = EdgeInsets{4};
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 80});
         tv.focus();
         View &vv = tv;
@@ -2223,16 +2762,17 @@ static void test_text_edit_consistency_26() {
 
     // ② 多字节字符跨 run Delete：按完整 UTF-8 码点从 run1 删除，不伤 run0
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         TextRun r0;
         r0.text = "ab";
         TextRun r1;
         r1.text = "你好";
+        r1.style.fontWeight = FontWeight::Bold;    // 样式不同避免归一合并，锁跨 run 删除
         tp.content = {r0, r1};
         ViewProps vp;
         vp.width = 220;
         vp.height = 80;
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 80});
         tv.focus();
         View &vv = tv;
@@ -2246,7 +2786,7 @@ static void test_text_edit_consistency_26() {
 
     // ③ 跨 run 选区删除：剩余后缀保持末 run 样式（不被并入首 run 样式）
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         TextRun r0;
         r0.text = "ab";
         r0.style.fontWeight = FontWeight::Bold;
@@ -2257,7 +2797,7 @@ static void test_text_edit_consistency_26() {
         ViewProps vp;
         vp.width = 220;
         vp.height = 80;
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 80});
         tv.focus();
         View &vv = tv;
@@ -2273,11 +2813,11 @@ static void test_text_edit_consistency_26() {
         }
     }
 
-    // ④ TextView 未布局（frame 宽 0）+ 空行：Home/End 仍按逻辑/视觉行定位
+    // ④ TextEditor 未布局（frame 宽 0）+ 空行：Home/End 仍按逻辑/视觉行定位
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.value = "ab\ncd";
-        TextView tv(ViewProps{}, tp);    // 不 layout
+        TextEditor tv(ViewProps{}, tp);    // 不 layout
         tv.focus();
         View &vv = tv;
         key(vv, 35);    // End：首行尾（"ab" 后、\n 前）
@@ -2287,12 +2827,12 @@ static void test_text_edit_consistency_26() {
         CHECK(tv.value() == "ab\nZcd");
     }
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.value = "ab\n\ncd";
         ViewProps vp;
         vp.width = 220;
         vp.height = 100;
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 220, 100});
         tv.focus();
         View &vv = tv;
@@ -2352,15 +2892,15 @@ static void test_text_edit_consistency_26() {
         CHECK(ta.value() == "abX\ncd");
     }
 
-    // ⑦ 软换行视觉行：TextView End/TextArea Home 不退回文档首尾
+    // ⑦ 软换行视觉行：TextEditor End/TextArea Home 不退回文档首尾
     {
-        TextViewProps tp;
+        TextEditorProps tp;
         tp.value = "WWWWWWWWWW";
         ViewProps vp;
         vp.width = 60;
         vp.height = 120;
         vp.padding = EdgeInsets{0};
-        TextView tv(vp, tp);
+        TextEditor tv(vp, tp);
         tv.layout(Rect{0, 0, 60, 120});
         tv.focus();
         View &vv = tv;
@@ -2385,6 +2925,7 @@ static void test_text_edit_consistency_26() {
         std::size_t pos = ta.value().find('Z');
         CHECK(pos != std::string::npos && pos > 0 && pos < 12);
     }
+#endif
 }
 
 // ── 行为锁: TextView 字形墨迹水平 bearing/x_offset（j 不再右偏压相邻字形）──
@@ -2402,17 +2943,17 @@ static void test_textview_glyph_ink_offset() {
 
     const std::string prefix = "TX >> ";
     const std::string body = "bbbjlajfaljglaaaajfjfj";    // j 负 bearing + 连续 jf/jl 相邻
-    TextViewProps tvp;
+    RichTextProps tvp;
     tvp.content = {{prefix, {}, ""}, {body, {}, ""}};
     tvp.content[0].style.fontSize = 12.0f;
     tvp.content[1].style.fontSize = 13.0f;
 
     ViewProps vp;
     vp.width = 850.0f;
-    auto tv = std::make_unique<TextView>(std::move(vp), std::move(tvp));
+    auto tv = std::make_unique<RichText>(std::move(vp), std::move(tvp));
     auto root = std::make_unique<View>();
     root->addChild(std::move(tv));
-    auto *tvp2 = static_cast<TextView *>(root->children.front().get());
+    auto *tvp2 = static_cast<RichText *>(root->children.front().get());
     relayoutMirror_(*root, Size{1280, 800});
 
     DisplayList dl;
@@ -2857,15 +3398,314 @@ static void test_microtask_budget() {
 // ── 行为锁: 静态 default export + 重建（双 Free 回归防线）──
 // 静态对象导出时 expandedRoot 与 rootView 是同一引用（结构体拷贝）——
 // reload 对两者各 Free 一次 = 引用计数下溢。别名守卫后重建即宿主存活、
-// 桥面可重新注册。
+// 桥面可重新注册；HMR 后新 runtime 须补注册 ThemeData class（theme() 可用）。
 static void test_reload_static_default_no_double_free() {
-    CHECK(eval_module("reload_static_fixture.mjs", "export default { name: 'static-root' };\n"));
+    CHECK(eval_module("reload_static_fixture.mjs",
+                      "import { theme, requestAnimationFrame } from 'kwikui';\n"
+                      "globalThis.__themePre = theme({ colors: { primary: '#112233' } });\n"
+                      "requestAnimationFrame(() => {});\n"
+                      "export default { name: 'static-root' };\n"));
+    CHECK(g_ctx->hasPendingAnimationFrame());
     g_ctx->expandRootView();    // 静态对象直接取用（别名在此产生）
     g_ctx->reload();            // 双 Free 点（修复前引用计数下溢）
+    CHECK(!g_ctx->hasPendingAnimationFrame());
 
     // 重建后桥面恢复：模块重注册 + 脚本可执行
     CHECK(register_kwikui_module(*g_ctx));
-    CHECK(eval_module("reload_after.mjs", "globalThis.__alive = 1;\nexport default null;\n"));
+    CHECK(eval_module("reload_after.mjs",
+                      "import { theme, G2D } from 'kwikui';\n"
+                      "globalThis.__themePost = theme({ colors: { primary: '#FF2222' } });\n"
+                      "globalThis.__g2dPostReload = G2D();\n"    // 152: HMR 后 owner class 重新注册 + 分配游标推进
+                      "globalThis.__g2dPostReload.fillRect(0, 0, 1, 1);\n"
+                      "globalThis.__alive = 1;\n"
+                      "export default null;\n"));
+    JSContext *c = g_ctx->getPtr();
+    CHECK(globalInt(c, "__alive") == 1);
+    JSValue g = JS_GetGlobalObject(c);
+    JSValue th = JS_GetPropertyStr(c, g, "__themePost");
+    JS_FreeValue(c, g);
+    CHECK(!JS_IsException(th) && !JS_IsUndefined(th));
+    const ThemeData *td = unwrapThemeData(th);
+    CHECK(td != nullptr);
+    if (td) {
+        CHECK(td->colors.primary.r == 0xFF);
+        CHECK(td->colors.primary.g == 0x22);
+        CHECK(td->colors.primary.b == 0x22);
+    }
+    JS_FreeValue(c, th);
+}
+
+// ── 行为锁: 150 引擎生命周期（移动语义 / 析构顺序 / rAF 队列）──
+// ① 移动构造/赋值须完整转移 rootView/expandedRoot/rAF 队列与加载状态，并把
+//    context opaque/回调重新指向新对象；② 析构先清 rAF 队列再 FreeContext
+//    （JSValueRef 析构对已释放 ctx 调 JS_FreeValue 的 UAF 回归防线）。
+static void test_engine_lifecycle_move_and_dtor() {
+    teardown_callbacks();
+    {
+        QuickJSContext q;
+        CHECK(register_kwikui_module(q));
+        const char *moveFixture = "lifecycle_move_fixture.mjs";
+        {
+            std::ofstream f(moveFixture);
+            f << "import { requestAnimationFrame, theme } from 'kwikui';\n"
+                 "globalThis.__rafHits = 0;\n"
+                 "globalThis.__theme = theme({ colors: { primary: '#112233' } });\n"
+                 "globalThis.__scheduleRaf = () => requestAnimationFrame(() => { globalThis.__rafHits = 2; });\n"
+                 "requestAnimationFrame(() => { globalThis.__rafHits = 1; });\n"
+                 "export default { name: 'move-root', value: 7 };\n";
+        }
+        CHECK(q.evalFile(moveFixture));
+        {
+            std::error_code ec;
+            std::filesystem::remove(moveFixture, ec);
+        }
+        CHECK(q.hasPendingAnimationFrame());
+        CHECK(JS_IsObject(q.getRootView()));
+        CHECK(!q.loadedModuleFiles().empty());
+
+        // 移动构造：状态整体迁移，原对象不再拥有 context
+        QuickJSContext moved(std::move(q));
+        CHECK(moved.getPtr() != nullptr);
+        CHECK(q.getPtr() == nullptr);
+        CHECK(JS_IsObject(moved.getRootView()));
+        CHECK(moved.hasPendingAnimationFrame());
+        CHECK(!moved.loadedModuleFiles().empty());
+        CHECK(moved.runAnimationFrameCallbacks());
+        CHECK(globalInt(moved.getPtr(), "__rafHits") == 1);
+
+        // 移动后 opaque ThemeData 仍可解析
+        JSContext *mc = moved.getPtr();
+        JSValue g = JS_GetGlobalObject(mc);
+        JSValue th = JS_GetPropertyStr(mc, g, "__theme");
+        JS_FreeValue(mc, g);
+        const ThemeData *td = unwrapThemeData(th);
+        CHECK(td != nullptr);
+        if (td) {
+            CHECK(td->colors.primary.r == 0x11);
+            CHECK(td->colors.primary.g == 0x22);
+            CHECK(td->colors.primary.b == 0x33);
+        }
+        JS_FreeValue(mc, th);
+
+        {
+            // 目标已有自己的 context + 未消费 rAF；移动赋值先安全释放旧引擎再接管
+            QuickJSContext target;
+            CHECK(register_kwikui_module(target));
+            CHECK(target.evalModule(
+                "import { requestAnimationFrame } from 'kwikui';\n"
+                "requestAnimationFrame(() => {});\n"
+                "export default {};\n",
+                "lifecycle_target_fixture.mjs"));
+            CHECK(target.hasPendingAnimationFrame());
+
+            target = std::move(moved);
+            CHECK(target.getPtr() != nullptr);
+            CHECK(moved.getPtr() == nullptr);
+            CHECK(JS_IsObject(target.getRootView()));
+            CHECK(!target.hasPendingAnimationFrame());
+
+            // context opaque 已重新指向 target：JS 再调度 rAF 落在 target 队列
+            callGlobalVoid(target.getPtr(), "__scheduleRaf");
+            CHECK(target.hasPendingAnimationFrame());
+            CHECK(target.runAnimationFrameCallbacks());
+            CHECK(globalInt(target.getPtr(), "__rafHits") == 2);
+
+            // 留一个未消费 rAF 到析构：验证析构先清队列再 FreeContext
+            callGlobalVoid(target.getPtr(), "__scheduleRaf");
+            CHECK(target.hasPendingAnimationFrame());
+        }
+
+        // 独立 context 带未消费 rAF 直接析构（旧实现 UAF 回归点）
+        {
+            QuickJSContext d;
+            CHECK(register_kwikui_module(d));
+            CHECK(d.evalModule(
+                "import { requestAnimationFrame } from 'kwikui';\n"
+                "requestAnimationFrame(() => {});\n"
+                "export default { name: 'raf-dtor' };\n",
+                "lifecycle_raf_dtor.mjs"));
+            CHECK(d.hasPendingAnimationFrame());
+        }
+    }
+    teardown_callbacks();
+}
+
+// ── 行为锁: 150 嵌入式字节码子模块（moduleLoader 字节码分支释放 JSValue）──
+// 入口模块 import 子模块：moduleLoader 从 bytecodeMap_ 反序列化子模块后
+// 必须释放临时 JSValue（未释放会泄漏 module 引用）；模块链须能正常执行。
+static void test_bytecode_module_loader_150() {
+    teardown_callbacks();
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *c = JS_NewContext(rt);
+    auto compileModule = [&](const char *name, const char *src,
+                             std::vector<std::uint8_t> &out) -> bool {
+        JSValue mod = JS_Eval(c, src, std::string_view(src).size(), name,
+                              JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(mod)) {
+            JS_FreeValue(c, mod);
+            return false;
+        }
+        std::size_t size = 0;
+        std::uint8_t *buf = JS_WriteObject(c, &size, mod, JS_WRITE_OBJ_BYTECODE);
+        JS_FreeValue(c, mod);
+        if (!buf || size == 0) return false;
+        out.assign(buf, buf + size);
+        js_free(c, buf);
+        return true;
+    };
+    std::vector<std::uint8_t> subBc, entryBc;
+    CHECK(compileModule("sub.mjs", "export const value = 41;\n", subBc));
+    CHECK(compileModule("entry.mjs",
+                        "import { value } from './sub.mjs';\n"
+                        "globalThis.__bcValue = value + 1;\n"
+                        "export default null;\n",
+                        entryBc));
+    JS_FreeContext(c);
+    JS_FreeRuntime(rt);
+
+    BytecodeModule modules[] = {
+        {"entry.mjs", entryBc.data(), static_cast<int>(entryBc.size())},
+        {"sub.mjs", subBc.data(), static_cast<int>(subBc.size())},
+    };
+    QuickJSContext bc;
+    bc.registerBytecodeModules(modules, 2);
+    CHECK(bc.evalBytecodeModule("entry.mjs"));
+    CHECK(globalInt(bc.getPtr(), "__bcValue") == 42);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 151 HostState GC root + 同名替换/清理安全 ──
+// HostState 对象在 JS 侧无强引用时不得被 GC finalizer 释放（否则宿主裸
+// StateData* 写入 UAF）；clear 先移表再释放根引用避免 finalizer 重入。
+static void test_host_state_lifecycle_151() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    CHECK(eval_module("host_state_151.mjs", R"JS(
+import { HostState } from 'kwikui';
+globalThis.__makeRooted = () => {
+  const h = new HostState('rooted151', { v: 1 });
+  globalThis.__rootedWeak = new WeakRef(h);
+};
+globalThis.__readRooted = () => {
+  const h = globalThis.__rootedWeak && globalThis.__rootedWeak.deref();
+  return h ? Number(h.v) : -999;
+};
+globalThis.__replaceDup = () => { globalThis.__dupHolder = new HostState('dup151', { v: 1 }); };
+ export default null;
+)JS"));
+    callGlobalVoid(c, "__makeRooted");
+    JS_RunGC(JS_GetRuntime(c));
+    CHECK(HostStateRegistry::has(c, "rooted151"));    // GC root 钉住：无 JS 强引用仍存活
+    CHECK(HostStateRegistry::setNumber(c, "rooted151", "v", 7));
+    CHECK(callGlobalInt(c, "__readRooted") == 7);
+
+    // 同名替换：释放旧根不损坏新登记
+    callGlobalVoid(c, "__replaceDup");
+    CHECK(HostStateRegistry::has(c, "dup151"));
+    callGlobalVoid(c, "__replaceDup");
+    JS_RunGC(JS_GetRuntime(c));
+    CHECK(HostStateRegistry::has(c, "dup151"));
+    CHECK(HostStateRegistry::setNumber(c, "dup151", "v", 9));
+
+    HostStateRegistry::clear(c);
+    CHECK(!HostStateRegistry::has(c, "rooted151"));
+    CHECK(!HostStateRegistry::has(c, "dup151"));
+    JS_RunGC(JS_GetRuntime(c));    // 根释放后 finalizer 正常回收，无重入崩溃
+    teardown_callbacks();
+}
+
+// ── 行为锁: 151 Channel 生命周期（jsSend 快照/异常、HMR 旧 ctx 丢弃、投递锁）──
+static void test_channel_lifecycle_151() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+
+    // ① jsSend：C++ on handler 表快照迭代（重入注册不失效）+ 异常不穿透
+    auto hits = std::make_shared<int>(0);
+    auto reentrantHits = std::make_shared<int>(0);
+    Channel::on("e4:cpp151", [hits, reentrantHits](const Channel::Data &) {
+        ++(*hits);
+        Channel::on("e4:cpp151", [reentrantHits](const Channel::Data &) { ++(*reentrantHits); });
+        throw std::runtime_error("cpp handler boom");
+    });
+    Channel::on("e4:cpp151", [hits](const Channel::Data &) { ++(*hits); });
+    CHECK(eval_module("channel_cpp_151.mjs", R"JS(
+import { channel } from 'kwikui';
+channel.send('e4:cpp151', 1);
+channel.send('e4:cpp151', 2);
+ export default null;
+)JS"));
+    CHECK(!JS_HasException(c));
+    CHECK(*hits == 4);              // 两轮 × 原有两个 handler；抛异常后后续照常调用
+    CHECK(*reentrantHits == 1);     // 第二轮快照含第一轮重入注册者（不含当轮新注册）
+
+    // ② HMR 世代：旧 ctx 的迟到异步 responder 不再投递任务
+    auto savedResponder = std::make_shared<Channel::Responder>();
+    Channel::handle("e4:async_stale_151", [savedResponder](const Channel::Data &, Channel::Responder respond) {
+        *savedResponder = std::move(respond);
+    });
+    CHECK(eval_module("channel_async_stale_151.mjs", R"JS(
+import { channel } from 'kwikui';
+channel.call('e4:async_stale_151', 'x').then(() => {}, () => {});
+ export default null;
+)JS"));
+    CHECK(static_cast<bool>(*savedResponder));
+    Channel::shutdown(c);
+    int posts = 0;
+    std::vector<std::function<void()>> tasks;
+    Channel::init(c, [&](std::function<void()> task) {
+        ++posts;
+        tasks.push_back(std::move(task));
+    }, nullptr);
+    (*savedResponder)(Channel::Data(std::string("late")));
+    CHECK(posts == 0);    // 旧世代 responder 直接丢弃（修复前会投递旧 ctx 任务）
+
+    // 当前世代异步 responder 正常投递 + resolve
+    auto liveResponder = std::make_shared<Channel::Responder>();
+    Channel::handle("e4:async_live_151", [liveResponder](const Channel::Data &, Channel::Responder respond) {
+        *liveResponder = std::move(respond);
+    });
+    CHECK(eval_module("channel_async_live_151.mjs", R"JS(
+import { channel } from 'kwikui';
+globalThis.__live151 = 0;
+channel.call('e4:async_live_151', 'y').then((v) => { __live151 = (v === 'ok') ? 1 : 2; });
+ export default null;
+)JS"));
+    CHECK(static_cast<bool>(*liveResponder));
+    (*liveResponder)(Channel::Data(std::string("ok")));
+    CHECK(posts == 1);
+    if (!tasks.empty()) tasks[0]();
+    tasks.clear();
+    g_ctx->processMicrotasks();
+    CHECK(globalInt(c, "__live151") == 1);
+
+    // ③ 跨线程 postToMain 与 init/shutdown 并发：锁保护下无崩溃/无死锁
+    std::atomic<int> safePosts{0};
+    Channel::init(c, [&](std::function<void()> task) {
+        if (task) {
+            ++safePosts;
+            task();
+        }
+    }, nullptr);
+    std::thread worker([&]() {
+        for (int i = 0; i < 2000; ++i) Channel::postToMain([] {});
+    });
+    for (int i = 0; i < 100; ++i) {
+        if (i % 5 == 0) {
+            Channel::shutdown(c);
+        } else {
+            Channel::init(c, [&](std::function<void()> task) {
+                if (task) {
+                    ++safePosts;
+                    task();
+                }
+            }, nullptr);
+        }
+        Channel::postToMain([] {});
+    }
+    worker.join();
+    Channel::shutdown(c);
+    CHECK(safePosts.load() >= 0);    // 主要锁：并发访问无 data race/崩溃
+    teardown_callbacks();
 }
 
 // ── 行为锁: Channel 卫生（flush 快照迭代 / on 去重 + off / JS handle 消费）──
@@ -3192,6 +4032,118 @@ anim.then((r) => { globalThis.__animDone = r.completed ? 1 : 0; }, () => { globa
     callGlobalVoid(c, "__animPause");
     callGlobalVoid(c, "__animResume");
     CHECK(true);
+
+    root->setTreeService(View::kSvcAnimEngine, nullptr);
+    g_ctx->setUserPointer(nullptr);
+    teardown_callbacks();
+}
+
+// ── 行为锁: 153 AnimationEngine 控制面生命周期/重入 ──
+// ① 同目标同属性打断：旧动画走 stop 收口 → onComplete(completed=false) 触发，
+//    旧 animate() Promise 立即 settle（不再永久悬挂）；
+// ② update() 同步 onComplete 回调内 start() 扩容 animations_ 不再使迭代器失效；
+// ③ stopAllGroup 快照组内 id 后再 stop，组完成回调内重入 startMulti 不 UAF，
+//    且被 stop 打断的组结果为 completed=false。
+static void test_animation_engine_lifecycle_153() {
+    reset_callbacks();
+    auto root = std::make_unique<View>();
+    auto child = std::make_unique<View>();
+    View *target = child.get();
+    child->props.id = "a153";
+    child->props.opacity = 1.0f;
+    root->addChild(std::move(child));
+    g_ctx->setUserPointer(root.get());
+
+    AnimationEngine engine;
+    root->setTreeService(View::kSvcAnimEngine, &engine);
+    JSContext *c = g_ctx->getPtr();
+    const PropId opacity = propKeyOf("opacity");
+    const PropId width = propKeyOf("width");
+    auto nowSec = []() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+
+    // ① 同目标同属性打断：旧 Promise resolve {completed:false}，新 Promise 正常完成
+    CHECK(eval_module("anim_interrupt_153.mjs", R"JS(
+import { animate } from 'kwikui';
+globalThis.__a153 = { old: -1, next: -1 };
+const pOld = animate('a153', { opacity: 0.0 }, { duration: 10 });
+pOld.then((r) => { __a153.old = r.completed ? 1 : 0; }, () => { __a153.old = 2; });
+const pNew = animate('a153', { opacity: 0.5 }, { duration: 10 });
+pNew.then((r) => { __a153.next = r.completed ? 1 : 0; }, () => { __a153.next = 2; });
+ export default null;
+)JS"));
+    g_ctx->processMicrotasks();
+    CHECK(globalIntField(c, "__a153", "old") == 0);     // 被打断：旧 Promise 立即 settle false
+    CHECK(globalIntField(c, "__a153", "next") == -1);   // 新 Promise 仍 pending
+    CHECK(engine.hasActiveAnimation("a153", opacity));
+    engine.update(nowSec() + 100.0, root.get());
+    g_ctx->processMicrotasks();
+    CHECK(globalIntField(c, "__a153", "next") == 1);    // 新动画自然完成 true
+    CHECK(globalIntField(c, "__a153", "old") == 0);
+
+    // ② update() 同步回调中 start() 重入：新动画入表、旧动画清理均安全
+    {
+        AnimationEngine eng;
+        const double base = nowSec();
+        int started = 0;
+        std::uint64_t newAnimId = 0;
+        AnimationDesc d;
+        d.viewId = "r153";
+        d.prop = opacity;
+        d.from = TypedProp{1.0};
+        d.to = TypedProp{0.0};
+        d.duration = 0.1f;
+        auto g = eng.startMulti(
+            {d},
+            [&](const AnimationResult &res) {
+                CHECK(res.completed == true);
+                ++started;
+                AnimationDesc d2 = d;
+                d2.duration = 5.0f;
+                newAnimId = eng.start("r153", d2, nullptr).id;    // 回调内扩容 animations_
+            },
+            nullptr);
+        CHECK(g.id != 0);
+        eng.update(base + 1.0, nullptr);
+        CHECK(started == 1);
+        CHECK(newAnimId != 0 && eng.isActive(newAnimId));
+        CHECK(eng.hasActiveAnimation("r153", opacity));
+    }
+
+    // ③ stopAllGroup 快照迭代 + 组回调重入 startMulti
+    {
+        AnimationEngine eng;
+        int calls = 0;
+        bool completed = true;
+        std::uint64_t newGroup = 0;
+        AnimationDesc d1;
+        d1.viewId = "g153";
+        d1.prop = opacity;
+        d1.duration = 10.0f;
+        AnimationDesc d2;
+        d2.viewId = "g153";
+        d2.prop = width;
+        d2.duration = 10.0f;
+        auto g = eng.startMulti(
+            {d1, d2},
+            [&](const AnimationResult &res) {
+                ++calls;
+                completed = res.completed;
+                AnimationDesc d3;
+                d3.viewId = "g153b";
+                d3.prop = opacity;
+                d3.duration = 10.0f;
+                newGroup = eng.startMulti({d3}, [](const AnimationResult &) {}, nullptr).id;
+            },
+            nullptr);
+        eng.stopAllGroup(g.id);
+        CHECK(calls == 1);
+        CHECK(!completed);    // 被 stop 打断 → 组结果 completed=false
+        CHECK(newGroup != 0 && eng.groupRunning(newGroup));
+        CHECK(!eng.groupRunning(g.id));
+        eng.stopAllGroup(newGroup);
+    }
 
     root->setTreeService(View::kSvcAnimEngine, nullptr);
     g_ctx->setUserPointer(nullptr);
@@ -3860,6 +4812,114 @@ static void test_window_viewport_surface() {
     teardown_callbacks();
 }
 
+// ── 行为锁: RenderThread 退出/错误恢复（157）──
+// 未实现后端（Software）启动失败：waitForRunning 快速返回 false（不白等超时），
+// 终态保留 Error（不被覆盖为 Stopped）；onError 在状态锁外调用（回调内可查
+// state()）；队列同步停用拒绝提交；Error/Stopped 后 stop(false)/重启不因残留
+// joinable std::thread 触发 std::terminate；回调抛异常不逃逸出线程函数。
+static void test_render_thread_lifecycle_157() {
+    StubWindow win;
+    RenderThreadConfig cfg;
+    cfg.backendType = BackendType::Software;
+
+    std::atomic<int> errorCount{0};
+    std::atomic<int> stopCount{0};
+    std::atomic<bool> stateReentrant{false};
+    std::string errorText;
+    std::thread stateProbe;
+    RenderThread *rtPtr = nullptr;
+
+    cfg.callbacks.onError = [&](const std::string &msg) {
+        errorText = msg;
+        const int n = errorCount.fetch_add(1) + 1;
+        if (n == 1) {
+            std::atomic<bool> done{false};
+            stateProbe = std::thread([&] {
+                (void)rtPtr->state();    // 旧实现持 stateMutex_ 调 onError 会在此阻塞
+                done.store(true, std::memory_order_release);
+            });
+            for (int i = 0; i < 200 && !done.load(std::memory_order_acquire); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            stateReentrant.store(done.load(std::memory_order_acquire));
+        }
+    };
+    cfg.callbacks.onStopped = [&] { stopCount.fetch_add(1); };
+
+    RenderThread rt(win, cfg);
+    rtPtr = &rt;
+    CHECK(rt.state() == RenderThreadState::Stopped);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(rt.start());
+    CHECK(!rt.waitForRunning(1500));    // 启动失败立即失败返回
+    const auto waitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0).count();
+    CHECK(waitMs < 750);    // 旧实现白等满 1500ms
+    for (int i = 0; i < 1000 && stopCount.load(std::memory_order_acquire) == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (stateProbe.joinable()) stateProbe.join();
+
+    CHECK(rt.state() == RenderThreadState::Error);    // 旧实现被终态覆盖为 Stopped
+    CHECK(errorCount.load() == 1);
+    CHECK(!errorText.empty());
+    CHECK(stateReentrant.load());    // onError 锁外回调
+    CHECK(stopCount.load() == 1);
+
+    // 渲染线程退出已停用命令队列：UI 提交被拒绝，不再有背压阻塞风险
+    CHECK(!rt.commandQueue().submit());
+
+    // Error 终态下 stop(false) 回收句柄；随后 start() 不触发 joinable 赋值 terminate
+    rt.stop(false);
+    CHECK(rt.start());
+    CHECK(!rt.waitForRunning(1500));
+    for (int i = 0; i < 1000 && stopCount.load(std::memory_order_acquire) < 2; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(rt.state() == RenderThreadState::Error);
+    CHECK(errorCount.load() == 2);
+    CHECK(stopCount.load() == 2);
+    rt.stop(false);
+    CHECK(rt.state() == RenderThreadState::Error);
+
+    // 回调自身抛异常必须被线程边界吞掉并记日志，不能让异常逃逸触发 terminate
+    {
+        RenderThreadConfig badCfg;
+        badCfg.backendType = BackendType::Software;
+        std::atomic<int> badStops{0};
+        badCfg.callbacks.onError = [](const std::string &) { throw std::runtime_error("onError boom"); };
+        badCfg.callbacks.onStopped = [&] {
+            badStops.fetch_add(1);
+            throw std::runtime_error("onStopped boom");
+        };
+        RenderThread rt2(win, badCfg);
+        CHECK(rt2.start());
+        CHECK(!rt2.waitForRunning(1500));
+        for (int i = 0; i < 1000 && badStops.load(std::memory_order_acquire) == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(rt2.state() == RenderThreadState::Error);
+        CHECK(badStops.load() == 1);
+    }
+}
+
+// ── 行为锁: Vulkan 同步/生命周期契约（158/161）──
+// 3 帧在飞 = 3 套 backdrop 离屏目标（跨帧 WAR 修复契约）；无设备路径
+// resize/release/rebind/shutdown 安全失败且 shutdown 幂等。
+static void test_vulkan_sync_contract_161() {
+#if defined(KWIK_TEST_VULKAN)
+    CHECK(VulkanContext::kMaxFramesInFlight == 3);
+    CHECK(BackdropRenderer::frameSlotCount() == VulkanContext::kMaxFramesInFlight);
+    VulkanContext ctx;
+    CHECK(!ctx.resize(640, 480));            // 未初始化：无 surface/device，安全失败
+    ctx.releaseSurface();                    // 未初始化释放幂等
+    CHECK(!ctx.rebindSurface(nullptr, 640, 480));
+    ctx.shutdown();
+    ctx.shutdown();                          // 二次 shutdown 幂等
+#endif
+}
+
 // ── 行为锁: frameStats 扩展字段（阶段耗时/数据延迟/队列/GC）──
 // 未挂统计源返回 undefined；挂上 RenderThread 后各字段按写入值透出，
 // jsRender/reconcile/layout/paint/dataLatency/gc/queue 字段完整且可读。
@@ -4035,7 +5095,7 @@ static void test_scroll_events_js_surface() {
 }
 
 // ── 行为锁: FocusGained/Lost JS 槽（onFocus/onBlur）──
-// FocusManager 注入的焦点事件此前止步于 C++ 内部（TextView 焦点接线），
+// FocusManager 注入的焦点事件此前止步于 C++ 内部（文本组件焦点接线），
 // JS 声明 onFocus/onBlur 无槽可落。透传后：presetTarget 直投 → 无参回调，
 // 消费返回 true、未声明返回 false。
 static void test_focus_js_slots() {
@@ -4560,7 +5620,7 @@ globalThis.__tcLitA = wrap(A, litProps.line, litProps.table, litProps.tree, litP
 // ── 行为锁: 存量组件主题收口（147）──
 // 锁：
 //  ① 24 个含 Color 的 *Props 全字段哨兵回填（主题 A 12 色互异，逐字段校验语义映射）；
-//  ② 全颜色字段显式 "@primary" 全覆盖（含 Layer/Keyboard/TextView/DateTimePicker 等新迁入）；
+//  ② 全颜色字段显式 "@primary" 全覆盖（含 Layer/Keyboard/RichText/DateTimePicker 等新迁入）；
 //  ③ 字面色不被默认回填改写；
 //  ④ 运行时换肤（ThemeProvider A→B reconcile 原位复用）全部默认字段随新主题重解析；
 //  ⑤ SpinBox 内部 Input 托管外观：主题解析后仍 0 描边/透明底/透明聚焦框，字段三色同步宿主；
@@ -4571,7 +5631,7 @@ static void test_theme_stock_coverage() {
     JSContext *c = g_ctx->getPtr();
 
     CHECK(eval_module("theme_stock_fixture.mjs", R"JS(
-import { theme, ThemeProvider, View, List, Text, Button, Input, TextArea, TextView, Tabs,
+import { theme, ThemeProvider, View, List, Text, Button, Input, TextArea, RichText, Tabs,
          DateTimePicker, SpinBox, Keyboard, Layer, ScrollView, LazyList, Checkbox, RadioButton,
          Dropdown, Slider, ProgressBar, Switch, Line, Spinner, Table, TreeMenu, ProgressRing } from 'kwikui';
 const A = theme({ colors: {
@@ -4589,7 +5649,7 @@ const defs = () => [
     Button({ text: 'b' }),
     Input({}),
     TextArea({}),
-    TextView({}),
+    RichText({}),
     Tabs({ items: ['A', 'B'] }),
     DateTimePicker({}),
     SpinBox({}),
@@ -4618,8 +5678,7 @@ const toks = () => [
             focusedBorderColor: '@primary', background: '@primary', borderColor: '@primary' }),
     TextArea({ textColor: '@primary', placeholderColor: '@primary', cursorColor: '@primary',
                focusedBorderColor: '@primary' }),
-    TextView({ placeholderColor: '@primary', cursorColor: '@primary', selectionColor: '@primary',
-               focusedBorderColor: '@primary', linkColor: '@primary', highlightColor: '@primary',
+    RichText({ selectionColor: '@primary', linkColor: '@primary', highlightColor: '@primary',
                background: '@primary', borderColor: '@primary' }),
     Tabs({ items: ['A', 'B'], tabColor: '@primary', activeColor: '@primary', tabBackground: '@primary',
            activeTabBackground: '@primary', indicatorColor: '@primary' }),
@@ -4659,7 +5718,7 @@ const lits = () => [
     Button({ text: 'b', background: lit, color: '#ABCDEF', hoverBackground: lit }),
     Input({ textColor: lit, placeholderColor: '#654321', background: lit, borderColor: lit }),
     TextArea({ textColor: lit }),
-    TextView({ placeholderColor: lit, linkColor: lit }),
+    RichText({ linkColor: lit, selectionColor: lit, highlightColor: lit }),
     Tabs({ items: ['A'], tabColor: lit, tabBackground: lit }),
     DateTimePicker({ textColor: lit }),
     SpinBox({ textColor: lit }),
@@ -4758,16 +5817,11 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
             CHECK(v->textAreaProps().cursorColor == e.primary);
             CHECK(v->textAreaProps().focusedBorderColor == e.primary);
         } else CHECK(false);
-        if (auto *v = dynamic_cast<TextView *>(at(4))) {
-            const auto &p = v->textViewProps();
-            CHECK(p.placeholderColor == e.onSurfaceVariant);
-            CHECK(p.cursorColor == e.primary);
+        if (auto *v = dynamic_cast<RichText *>(at(4))) {
+            const auto &p = v->richTextProps();
             CHECK(p.selectionColor == sel);
-            CHECK(p.focusedBorderColor == e.primary);
             CHECK(p.linkColor == e.primary);
             CHECK(p.highlightColor == Color(255, 193, 7, 90));
-            CHECK(v->props.background == e.surface);
-            CHECK(v->props.borderColor == e.outline);
         } else CHECK(false);
         if (auto *v = dynamic_cast<Tabs *>(at(5))) {
             const auto &p = v->tabsProps();
@@ -4867,7 +5921,7 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
         if (auto *v = dynamic_cast<Switch *>(at(18))) {
             const auto &p = v->switchProps();
             CHECK(p.checkedColor == e.primary);
-            CHECK(p.uncheckedColor == e.surfaceVariant);
+            CHECK(p.uncheckedColor == e.outline);
             CHECK(p.thumbColor == e.onSurface);
         } else CHECK(false);
         if (auto *v = dynamic_cast<Line *>(at(19))) CHECK(v->lineProps().color == e.divider);
@@ -4932,10 +5986,9 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
                 CHECK(p.textColor == aPrimary && p.placeholderColor == aPrimary);
                 CHECK(p.cursorColor == aPrimary && p.focusedBorderColor == aPrimary);
             }
-            if (auto *v = dynamic_cast<TextView *>(at(4))) {
-                const auto &p = v->textViewProps();
-                CHECK(p.placeholderColor == aPrimary && p.cursorColor == aPrimary);
-                CHECK(p.selectionColor == aPrimary && p.focusedBorderColor == aPrimary);
+            if (auto *v = dynamic_cast<RichText *>(at(4))) {
+                const auto &p = v->richTextProps();
+                CHECK(p.selectionColor == aPrimary);
                 CHECK(p.linkColor == aPrimary && p.highlightColor == aPrimary);
                 CHECK(v->props.background == aPrimary && v->props.borderColor == aPrimary);
             }
@@ -5047,9 +6100,10 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
                 CHECK(v->props.background == lit && v->props.borderColor == lit);
             }
             if (auto *v = dynamic_cast<TextArea *>(at(3))) CHECK(v->textAreaProps().textColor == lit);
-            if (auto *v = dynamic_cast<TextView *>(at(4))) {
-                CHECK(v->textViewProps().placeholderColor == lit);
-                CHECK(v->textViewProps().linkColor == lit);
+            if (auto *v = dynamic_cast<RichText *>(at(4))) {
+                CHECK(v->richTextProps().linkColor == lit);
+                CHECK(v->richTextProps().selectionColor == lit);
+                CHECK(v->richTextProps().highlightColor == lit);
             }
             if (auto *v = dynamic_cast<Tabs *>(at(5))) {
                 CHECK(v->tabsProps().tabColor == lit && v->tabsProps().tabBackground == lit);
@@ -5112,7 +6166,7 @@ globalThis.__tsLitA = ThemeProvider({ theme: A }, lits());
         JS_FreeValue(c, nextDesc);
         CHECK(merged.get() == oldRoot);
         if (merged && merged->children.size() == 24) {
-            // Input/Button/TextView/DateTimePicker/SpinBox 的 ViewProps 默认回填
+            // Input/Button/RichText/DateTimePicker/SpinBox 的 ViewProps 默认回填
             // 仍会触发 ElementParser 层 ViewProps 差异（既有行为，未纳入本锁）
             // ListLayout(12) 的 ElementParser 分支仍无条件重建 header/footer 标脏
             const int cleanIdx[] = {0, 3, 5, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23};
@@ -5915,7 +6969,7 @@ static void test_codeeditor_extension() {
 }
 #endif
 
-#if defined(KWIK_TEST_RICHTEXT)
+#if defined(KWIK_TEST_TEXTEDITOR)
 // ── 行为锁: TextEditor 扩展（RichSidecar marks / 撤销原子同步 / 查找高亮 / 链接 / 只读）──
 static JSValue makeTextEditorNode(JSContext *c, const char *value, bool readOnly) {
     JSValue node = JS_NewObject(c);
@@ -6835,13 +7889,28 @@ static void test_dump_tree_observability() {
     teardown_callbacks();
 }
 
-// ── 行为锁: chartFormatValue 白名单 ──
-// 误配规格（如 "%s"）回退调用点历史格式，防 printf 未定义行为
+// ── 行为锁: chartFormatValue 严格浮点规格白名单 ──
+// 旧实现只看末字符：`%s%f`/`%n%f` 会被送 snprintf（double 当指针/写指针 UB）。
+// 现严格解析单个浮点转换（可选尾随 %%），非法回退 legacy；负零归一 0。
 static void test_chart_format_value() {
     CHECK(chartFormatValue(3.14159f, "%.1f", "%g") == "3.1");
-    CHECK(chartFormatValue(3.14159f, "%s", "%g") == "3.14159");    // 白名单外 → legacy
+    CHECK(chartFormatValue(3.14159f, "%g", "%g") == "3.14159");
     CHECK(chartFormatValue(3.14159f, "", "%g") == "3.14159");      // 空 = legacy（旧行为）
-    CHECK(chartFormatValue(50.0f, "%.0f%%", "%g") == "50%");       // 字面 %% 尾合法
+    CHECK(chartFormatValue(50.0f, "%.0f%%", "%g") == "50%");       // 尾随字面 %% 合法
+    CHECK(chartFormatValue(50.0f, "%.0f%%%%", "%g") == "50%%");    // 多组 %% 合法
+    // 严格拒绝非浮点转换/星号/长度修饰/多余 %：回退 legacy
+    CHECK(chartFormatValue(3.14159f, "%s%f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%n%f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%s", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%*f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%ld", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%.f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%f%f", "%g") == "3.14159");
+    CHECK(chartFormatValue(3.14159f, "%010.2f", "%g") == "0000003.14");    // flags/width/precision 合法
+    CHECK(chartFormatValue(3.14159f, "%s%f", nullptr) == "3.14159");       // 非法 legacy 兜底 %g
+    CHECK(chartFormatValue(-0.0f, "%.2f", "%g") == "0.00");                // 负零归 0
+    CHECK(chartFormatValue(-1e-12f, "%.2f", "%g") == "0.00");
 }
 #endif
 
@@ -7145,6 +8214,9 @@ static void test_view_position_z_parse() {
 
 int main() {
     g_ctx = std::make_unique<QuickJSContext>();
+#if defined(KWIK_TEST_G3D)
+    registerG3DElement();    // 真进程在 register_kwikui_module 前注册（导出表此时冻结）
+#endif
     // kwikui 模块注册通常由 KwikRuntime::init 完成；headless 夹具自行注册
     // （纯导出表/State 类/channel 单例，不需要根 View）
     CHECK(register_kwikui_module(*g_ctx));
@@ -7178,8 +8250,16 @@ int main() {
     test_expr_children_slots();                  // children expr 槽位局部 reconcile
     test_expr_element_fallback();                // 元素级 expr 兜底局部 reconcile
     test_source_registry_and_writers();
+    test_source_registry_lifecycle_151();    // 151 SourceRegistry pending/dispatch/owner 生命周期
     test_native_sources_in_components();
     test_reconcile_layout_cleanup();     // 151/152 List/LazyList header/footer/源与 children 清理
+    test_reconcile_exception_and_handlers_151();    // 151 reconcile 异常边界 + 事件键移除清理 + 非抛出解析
+    test_props_boundaries_152();          // 152 translateX / 交互态 token / min-max-step 有限性
+    test_table_rowclick_sources_152();    // 152 Table onRowClick Named/自定义源
+    test_g2d_152();                       // 152 G2D eager 所有权/绑定/参数异常
+#if defined(KWIK_TEST_G3D)
+    test_g3d_152();                       // 152 G3D eager 所有权/绑定/参数异常
+#endif
     test_channel_command_to_source_writer();
     test_expansion_uncontrolled_state();    // 同上（Expansion ①：defaultOpen 不回灌 + 保活隐藏；纯解析无 storm 面）
     test_expansion_controlled_and_mutex();  // 同上（Expansion ②③：受控 onToggle 通报专用无固写 + 互斥规约）
@@ -7202,7 +8282,7 @@ int main() {
 #if defined(KWIK_TEST_CODEEDITOR)
     test_codeeditor_extension();         // 同上（CodeEditor 扩展：共享源/行号/高亮/折叠/只读/reconcile）
 #endif
-#if defined(KWIK_TEST_RICHTEXT)
+#if defined(KWIK_TEST_TEXTEDITOR)
     test_texteditor_extension();         // 同上（TextEditor 扩展：RichSidecar/查找/链接/撤销/只读/reconcile）
 #endif
 #if defined(KWIK_TEST_TREND)
@@ -7212,6 +8292,8 @@ int main() {
 #endif
     test_graphics_batch_primitives();    // Graphics 批量折线/三角形单命令输出
     test_microtask_budget();
+    test_host_state_lifecycle_151();     // 151 HostState GC root/替换/清理
+    test_channel_lifecycle_151();        // 151 Channel 快照/异常/旧 ctx/投递锁
     test_channel_e4_hygiene();           // Channel 单例持 JSValue，shutdown 已清
 #if __cplusplus >= 202002L
     test_channel_shutdown_cancels_timeout();    // shutdown 显式取消挂起 timeout 协程
@@ -7219,6 +8301,7 @@ int main() {
     test_layer_view_dtor_unregisters();
     test_view_dtor_stops_animations();
     test_animation_control_js_export();
+    test_animation_engine_lifecycle_153();    // 153 动画打断/stopAllGroup/update 重入
     test_component_state_machine_guards();
     test_scrollview_ensure_visible();     // ScrollView ensureVisible 最小位移/边界收口（纯几何，无 VM）
     test_incremental_ref_raw_wire();
@@ -7228,6 +8311,8 @@ int main() {
     test_gesture_wheel_js_surface();
     test_clipboard_js_roundtrip();
     test_window_viewport_surface();
+    test_render_thread_lifecycle_157();    // 157 渲染线程错误终态/等待/锁外回调/重启
+    test_vulkan_sync_contract_161();       // 158/161 Vulkan 帧槽 WAR 与生命周期契约
     test_frame_stats_extension();
     test_safe_area_surface();
     test_pointer_cursor_parse();
@@ -7241,7 +8326,9 @@ int main() {
     test_button_runtime_setprop_strings(); // Button 运行期 setProp 字符串路径（底色/hover/文字色）
     test_reload_static_default_no_double_free();    // 置末：reload 销毁共享 ctx
 
-    kwik::println("[js_tests] total={} failed={}", g_total, g_failed);
     g_ctx.reset();
+    test_engine_lifecycle_move_and_dtor();    // 独立 context：移动语义/析构顺序（在共享 ctx 释放后）
+    test_bytecode_module_loader_150();        // 独立 context：嵌入式字节码子模块加载
+    kwik::println("[js_tests] total={} failed={}", g_total, g_failed);
     return g_failed > 0 ? 1 : 0;
 }

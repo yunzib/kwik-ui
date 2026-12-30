@@ -84,7 +84,7 @@ Button/Checkbox/Radio 等自绘居中组件不读本字段。
   节点自然存活
 
 选区高亮默认取主题 primary 30% 半透明；选区限定在单段内（跨段连续选区暂不支持）。富文本编辑选区
-（textview.md / input.md）为各组件独立的键盘选区模型，后续经
+（richtext.md / input.md）为各组件独立的键盘选区模型，后续经
 Selectable 接口并入统一选区体系。
 
 ## 通用 ViewProps 支持
@@ -94,7 +94,7 @@ padding/width/height（含 `"50%"` 百分比；满宽时 textAlign center/right 
 对齐偏移才可见）。
 
 > 富文本（行内加粗/下划线/删除线/多段样式）请使用
-> [textview.md](textview.md)。
+> [richtext.md](richtext.md)。
 
 ## 关联
 

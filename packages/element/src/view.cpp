@@ -641,7 +641,7 @@ void View::encodeList(Graphics &graphics) {
 // drawFocusIndicator — 统一键盘焦点环
 //
 // 2px 圆角描边内缩 1px（压在控件边框内侧），取主题 primary 与编辑器的
-// focusedBorderColor 同源；Input/TextArea/TextView 已自绘聚焦边框，不叠加。
+// focusedBorderColor 同源；Input/TextArea/RichText 已自绘聚焦边框，不叠加。
 // 焦点态由 FocusGained/Lost 标脏触发重编，环随清单快照缓存，稳态零成本。
 // ============================================================================
 void View::drawFocusIndicator(Graphics &graphics) {
@@ -1197,7 +1197,6 @@ bool View::acceptsFocus() const {
     switch (type()) {
     case ElementType::Input:
     case ElementType::TextArea:
-    case ElementType::TextView:
     case ElementType::Button:
     case ElementType::Checkbox:
     case ElementType::RadioButton:

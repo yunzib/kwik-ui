@@ -18,6 +18,20 @@
 
 BackdropRenderer::~BackdropRenderer() { destroy(); }
 
+namespace {
+void freeBackdropTarget(VkDevice d, BackdropTarget &t) {
+    if (d == VK_NULL_HANDLE) {
+        t = {};
+        return;
+    }
+    if (t.sampler) vkDestroySampler(d, t.sampler, nullptr);
+    if (t.view) vkDestroyImageView(d, t.view, nullptr);
+    if (t.image) vkDestroyImage(d, t.image, nullptr);
+    if (t.memory) vkFreeMemory(d, t.memory, nullptr);
+    t = {};
+}
+}    // namespace
+
 // ================================================================
 // create — 离屏 renderpass + 4 条管线经工厂创建（blurH/blurV/composite±clip）
 // ================================================================
@@ -115,12 +129,26 @@ VkRenderPass BackdropRenderer::createOffscreenPass(VkFormat fmt) {
 // 帧内多玻璃元素共用同一套 target/descSet，零中途销毁重建——
 // 中途 reset 描述符池/销毁图像会使本命令缓冲已录制的 draw 失效（DEVICE_LOST）。
 // ================================================================
-bool BackdropRenderer::ensureTargets(VkPhysicalDevice phys, std::uint32_t w, std::uint32_t h) {
-    if (w == tw_ && h == th_ && capture_.image != VK_NULL_HANDLE) return true;
-    destroyTargets();
-    // destroyTargets 后旧 descSet 全部失效：整体重置池从头分配（此刻设备空闲，安全）。
-    if (descPool_ != VK_NULL_HANDLE) vkResetDescriptorPool(device_, descPool_, 0);
+bool BackdropRenderer::ensureTargets(VkPhysicalDevice phys, std::uint32_t w, std::uint32_t h,
+                                     std::uint32_t frameSlot) {
+    if (frameSlot >= kSlots || w == 0 || h == 0) return false;
+    if (w != tw_ || h != th_) {
+        // 尺寸变化发生在 swapchain 重建（设备已 waitIdle）之后：可安全整体重建
+        destroyTargets();
+        // destroyTargets 后旧 descSet 全部失效：整体重置池从头分配（此刻设备空闲，安全）。
+        if (descPool_ != VK_NULL_HANDLE) {
+            VkResult resetResult = vkResetDescriptorPool(device_, descPool_, 0);
+            if (resetResult != VK_SUCCESS) {
+                Log::error("[backdrop] reset descriptor pool 失败：{}", static_cast<int>(resetResult));
+                return false;
+            }
+        }
+    }
+    if (capture_[frameSlot].image != VK_NULL_HANDLE) return true;
 
+    auto &capture = capture_[frameSlot];
+    auto &pingA = pingA_[frameSlot];
+    auto &pingB = pingB_[frameSlot];
     auto mkTarget = [&](BackdropTarget &t, std::uint32_t tw, std::uint32_t th) -> bool {
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ii.imageType = VK_IMAGE_TYPE_2D; ii.format = offscreenFormat_;
@@ -131,47 +159,72 @@ bool BackdropRenderer::ensureTargets(VkPhysicalDevice phys, std::uint32_t w, std
                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (vkCreateImage(device_, &ii, nullptr, &t.image) != VK_SUCCESS) return false;
+        VkResult r = vkCreateImage(device_, &ii, nullptr, &t.image);
+        if (r != VK_SUCCESS) {
+            Log::error("[backdrop] vkCreateImage 失败 {}", static_cast<int>(r));
+            return false;
+        }
         VkMemoryRequirements mr;
         vkGetImageMemoryRequirements(device_, t.image, &mr);
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size,
             VulkanContext::findMemoryType(phys, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-        if (vkAllocateMemory(device_, &ai, nullptr, &t.memory) != VK_SUCCESS) return false;
+        r = vkAllocateMemory(device_, &ai, nullptr, &t.memory);
+        if (r != VK_SUCCESS) {
+            Log::error("[backdrop] vkAllocateMemory 失败 {}（{} bytes）", static_cast<int>(r),
+                       static_cast<std::uint64_t>(mr.size));
+            freeBackdropTarget(device_, t);
+            return false;
+        }
         // 绑定失败后续离屏捕获/采样对非法句柄操作——释放已建资源按建靶失败收场
-        if (vkBindImageMemory(device_, t.image, t.memory, 0) != VK_SUCCESS) {
-            vkDestroyImage(device_, t.image, nullptr);
-            t.image = VK_NULL_HANDLE;
-            vkFreeMemory(device_, t.memory, nullptr);
-            t.memory = VK_NULL_HANDLE;
+        r = vkBindImageMemory(device_, t.image, t.memory, 0);
+        if (r != VK_SUCCESS) {
+            Log::error("[backdrop] vkBindImageMemory 失败 {}", static_cast<int>(r));
+            freeBackdropTarget(device_, t);
             return false;
         }
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = t.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = offscreenFormat_;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(device_, &vi, nullptr, &t.view) != VK_SUCCESS) return false;
+        r = vkCreateImageView(device_, &vi, nullptr, &t.view);
+        if (r != VK_SUCCESS) {
+            Log::error("[backdrop] vkCreateImageView 失败 {}", static_cast<int>(r));
+            freeBackdropTarget(device_, t);
+            return false;
+        }
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         si.magFilter = VK_FILTER_LINEAR; si.minFilter = VK_FILTER_LINEAR;
         si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         si.maxLod = 0; si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        if (vkCreateSampler(device_, &si, nullptr, &t.sampler) != VK_SUCCESS) return false;
+        r = vkCreateSampler(device_, &si, nullptr, &t.sampler);
+        if (r != VK_SUCCESS) {
+            Log::error("[backdrop] vkCreateSampler 失败 {}", static_cast<int>(r));
+            freeBackdropTarget(device_, t);
+            return false;
+        }
         if (descPool_ == VK_NULL_HANDLE) {
-            VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
+            // 3 槽 × 3 目标 × 2 绑定 = 18 描述符 / 9 集合（留余量）
+            VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 48};
             VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            pi.poolSizeCount = 1; pi.pPoolSizes = &ps; pi.maxSets = 8;
-            if (vkCreateDescriptorPool(device_, &pi, nullptr, &descPool_) != VK_SUCCESS) {
+            pi.poolSizeCount = 1; pi.pPoolSizes = &ps; pi.maxSets = 24;
+            r = vkCreateDescriptorPool(device_, &pi, nullptr, &descPool_);
+            if (r != VK_SUCCESS) {
+                Log::error("[backdrop] vkCreateDescriptorPool 失败 {}", static_cast<int>(r));
                 descPool_ = VK_NULL_HANDLE;
+                freeBackdropTarget(device_, t);
                 return false;
             }
         }
         VkDescriptorSetAllocateInfo sai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         sai.descriptorPool = descPool_; sai.descriptorSetCount = 1;
         sai.pSetLayouts = &descSetLayout_;
-        if (vkAllocateDescriptorSets(device_, &sai, &t.descSet) != VK_SUCCESS &&
-            (vkResetDescriptorPool(device_, descPool_, 0),
-             vkAllocateDescriptorSets(device_, &sai, &t.descSet) != VK_SUCCESS))
+        r = vkAllocateDescriptorSets(device_, &sai, &t.descSet);
+        if (r != VK_SUCCESS) {
+            Log::error("[backdrop] vkAllocateDescriptorSets 失败 {}", static_cast<int>(r));
+            freeBackdropTarget(device_, t);
             return false;
+        }
         VkDescriptorImageInfo di{};
         di.sampler = t.sampler; di.imageView = t.view;
         di.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -185,35 +238,42 @@ bool BackdropRenderer::ensureTargets(VkPhysicalDevice phys, std::uint32_t w, std
         VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fi.renderPass = offscreenPass_; fi.attachmentCount = 1; fi.pAttachments = &view;
         fi.width = w; fi.height = h; fi.layers = 1;
-        return vkCreateFramebuffer(device_, &fi, nullptr, out) == VK_SUCCESS;
+        VkResult r = vkCreateFramebuffer(device_, &fi, nullptr, out);
+        if (r != VK_SUCCESS) Log::error("[backdrop] vkCreateFramebuffer 失败 {}", static_cast<int>(r));
+        return r == VK_SUCCESS;
     };
 
-    // 失败收场：销毁本轮已建半成品（target/fbo 全清；descPool 保留复用）
-    auto fail = [&](const char *what) -> bool {
-        Log::error("[backdrop] ensureTargets 失败：{}（{}x{}）", what, w, h);
-        destroyTargets();
+    // 失败收场：仅销毁本帧槽已建半成品（其他在飞帧槽目标仍被 GPU 使用，不得连带销毁）
+    auto failSlot = [&](const char *what) -> bool {
+        Log::error("[backdrop] ensureTargets 失败：{}（{}x{} slot={}）", what, w, h, frameSlot);
+        if (captureFbo_[frameSlot]) { vkDestroyFramebuffer(device_, captureFbo_[frameSlot], nullptr); captureFbo_[frameSlot] = VK_NULL_HANDLE; }
+        if (pingAFbo_[frameSlot]) { vkDestroyFramebuffer(device_, pingAFbo_[frameSlot], nullptr); pingAFbo_[frameSlot] = VK_NULL_HANDLE; }
+        if (pingBFbo_[frameSlot]) { vkDestroyFramebuffer(device_, pingBFbo_[frameSlot], nullptr); pingBFbo_[frameSlot] = VK_NULL_HANDLE; }
+        freeBackdropTarget(device_, capture);
+        freeBackdropTarget(device_, pingA);
+        freeBackdropTarget(device_, pingB);
         return false;
     };
-    if (!mkTarget(capture_, w, h)) return fail("capture target");
-    if (!mkTarget(pingA_, w, h))  return fail("pingA target");
-    if (!mkTarget(pingB_, w, h))  return fail("pingB target");
-    if (!mkFbo(capture_.view, &captureFbo_)) return fail("capture framebuffer");
-    if (!mkFbo(pingA_.view, &pingAFbo_))     return fail("pingA framebuffer");
-    if (!mkFbo(pingB_.view, &pingBFbo_))     return fail("pingB framebuffer");
-    // binding1 统一指向原始捕获图：composite（绑 pingB 的 descSet）折射采样用；
-    // blur shader 静态未使用 binding1，capture_/pingA_ 的写入仅为描述符合法性。
+    if (!mkTarget(capture, w, h)) return failSlot("capture target");
+    if (!mkTarget(pingA, w, h))  return failSlot("pingA target");
+    if (!mkTarget(pingB, w, h))  return failSlot("pingB target");
+    if (!mkFbo(capture.view, &captureFbo_[frameSlot])) return failSlot("capture framebuffer");
+    if (!mkFbo(pingA.view, &pingAFbo_[frameSlot]))     return failSlot("pingA framebuffer");
+    if (!mkFbo(pingB.view, &pingBFbo_[frameSlot]))     return failSlot("pingB framebuffer");
+    // binding1 统一指向本帧槽原始捕获图：composite（绑 pingB 的 descSet）折射采样用；
+    // blur shader 静态未使用 binding1，capture/pingA 的写入仅为描述符合法性。
     auto writeRawBinding = [&](BackdropTarget &t) {
         VkDescriptorImageInfo di{};
-        di.sampler = capture_.sampler; di.imageView = capture_.view;
+        di.sampler = capture.sampler; di.imageView = capture.view;
         di.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w.dstSet = t.descSet; w.dstBinding = 1; w.descriptorCount = 1;
         w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &di;
         vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
     };
-    writeRawBinding(capture_);
-    writeRawBinding(pingA_);
-    writeRawBinding(pingB_);
+    writeRawBinding(capture);
+    writeRawBinding(pingA);
+    writeRawBinding(pingB);
     tw_ = w; th_ = h;
     return true;
 }
@@ -221,17 +281,24 @@ bool BackdropRenderer::ensureTargets(VkPhysicalDevice phys, std::uint32_t w, std
 // ================================================================
 // draw — ① 捕获 canvas→capture（cap 已由调用方 ∩ 画布/scissor，blit 到
 //            纹理内同位置子区域）；② blurH；③ blurV。
-//        目标固定 canvas/4：帧内多玻璃元素共用同一套 target/descSet，
-//        无中途销毁重建（避免使已录制命令引用的对象失效）。
+//        目标固定 canvas/4：同帧槽内多玻璃元素复用该槽 target/descSet，
+//        帧内无中途销毁重建；每帧槽独立一套目标，跨帧 3 槽互不竞争。
 //        调用方已 endRenderPass，canvas 处于 TRANSFER_SRC
 // ================================================================
 bool BackdropRenderer::draw(VkCommandBuffer cb, VkExtent2D ctx, VkImage canvas,
                             std::uint32_t canvasW, std::uint32_t canvasH,
-                            VkPhysicalDevice phys, const Rect &cap, float sigmaScreen) {
+                            VkPhysicalDevice phys, const Rect &cap, float sigmaScreen,
+                            std::uint32_t frameSlot) {
     int tw = std::max(1, static_cast<int>(canvasW) / static_cast<int>(downsample_));
     int th = std::max(1, static_cast<int>(canvasH) / static_cast<int>(downsample_));
-    if (!ensureTargets(phys, static_cast<std::uint32_t>(tw), static_cast<std::uint32_t>(th)))
+    if (!ensureTargets(phys, static_cast<std::uint32_t>(tw), static_cast<std::uint32_t>(th), frameSlot))
         return false;
+    BackdropTarget &capture = capture_[frameSlot];
+    BackdropTarget &pingA = pingA_[frameSlot];
+    BackdropTarget &pingB = pingB_[frameSlot];
+    VkFramebuffer captureFbo = captureFbo_[frameSlot];
+    VkFramebuffer pingAFbo = pingAFbo_[frameSlot];
+    VkFramebuffer pingBFbo = pingBFbo_[frameSlot];
 
     // ① canvas → capture：blit 降采样到同位置子区域（防御性 clamp 到画布；
     //    dst = src/4 取整，≤0.25 texel 误差，模糊后不可见）
@@ -253,7 +320,7 @@ bool BackdropRenderer::draw(VkCommandBuffer cb, VkExtent2D ctx, VkImage canvas,
     // canvas: TRANSFER_SRC already; capture: UNDEFINED→TRANSFER_DST
     VkImageMemoryBarrier cb1{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     cb1.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    cb1.image = capture_.image;
+    cb1.image = capture.image;
     cb1.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     cb1.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     cb1.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -261,12 +328,12 @@ bool BackdropRenderer::draw(VkCommandBuffer cb, VkExtent2D ctx, VkImage canvas,
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &cb1);
     vkCmdBlitImage(cb, canvas, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   capture_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   capture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    1, &blit, VK_FILTER_LINEAR);
     // capture: TRANSFER_DST → SHADER_READ_ONLY（blur 采样）
     VkImageMemoryBarrier cb2{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     cb2.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    cb2.image = capture_.image;
+    cb2.image = capture.image;
     cb2.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     cb2.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     cb2.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -309,12 +376,12 @@ bool BackdropRenderer::draw(VkCommandBuffer cb, VkExtent2D ctx, VkImage canvas,
     };
 
     // ② blurH：capture → pingA（横向）
-    pushBlur(blurHPipeline_, capture_.descSet, pingAFbo_, true, (std::uint32_t)tw, (std::uint32_t)th);
+    pushBlur(blurHPipeline_, capture.descSet, pingAFbo, true, (std::uint32_t)tw, (std::uint32_t)th);
     vkCmdEndRenderPass(cb);
     // pingA SHADER_READ 依赖 barrier（finalLayout 已自动过渡 layout）
     {
         VkImageMemoryBarrier dep{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        dep.image = pingA_.image;
+        dep.image = pingA.image;
         dep.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         dep.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -327,12 +394,12 @@ bool BackdropRenderer::draw(VkCommandBuffer cb, VkExtent2D ctx, VkImage canvas,
     }
 
     // ③ blurV：pingA → pingB（纵向）
-    pushBlur(blurVPipeline_, pingA_.descSet, pingBFbo_, false, (std::uint32_t)tw, (std::uint32_t)th);
+    pushBlur(blurVPipeline_, pingA.descSet, pingBFbo, false, (std::uint32_t)tw, (std::uint32_t)th);
     vkCmdEndRenderPass(cb);
     // pingB SHADER_READ 依赖 barrier
     {
         VkImageMemoryBarrier dep{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        dep.image = pingB_.image;
+        dep.image = pingB.image;
         dep.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         dep.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -352,11 +419,13 @@ bool BackdropRenderer::draw(VkCommandBuffer cb, VkExtent2D ctx, VkImage canvas,
 //             （纹理与画布同构），圆角 SDF + 折射
 // ================================================================
 void BackdropRenderer::composite(VkCommandBuffer cb, VkExtent2D ctx,
-                                 const BackdropBlurCmd &cmd, const SdfClip *clip) {
-    if (pingB_.view == VK_NULL_HANDLE) return;
+                                 const BackdropBlurCmd &cmd, const SdfClip *clip,
+                                 std::uint32_t frameSlot) {
+    if (frameSlot >= kSlots || pingB_[frameSlot].view == VK_NULL_HANDLE) return;
+    VkDescriptorSet pingBSet = pingB_[frameSlot].descSet;
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline_);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, quadLayout_,
-                            0, 1, &pingB_.descSet, 0, nullptr);
+                            0, 1, &pingBSet, 0, nullptr);
     QuadPushConstants pc{};
     pc.posX = cmd.rect.x; pc.posY = cmd.rect.y;
     pc.sizeX = cmd.rect.width; pc.sizeY = cmd.rect.height;
@@ -386,20 +455,14 @@ void BackdropRenderer::composite(VkCommandBuffer cb, VkExtent2D ctx,
 // ================================================================
 void BackdropRenderer::destroyTargets() {
     if (device_ == VK_NULL_HANDLE) return;
-    auto freeTarget = [](VkDevice d, BackdropTarget &t) {
-        if (t.sampler) vkDestroySampler(d, t.sampler, nullptr);
-        if (t.view)    vkDestroyImageView(d, t.view, nullptr);
-        if (t.image)   vkDestroyImage(d, t.image, nullptr);
-        if (t.memory)  vkFreeMemory(d, t.memory, nullptr);
-        t = {};
-    };
-    if (captureFbo_) vkDestroyFramebuffer(device_, captureFbo_, nullptr);
-    if (pingAFbo_)   vkDestroyFramebuffer(device_, pingAFbo_, nullptr);
-    if (pingBFbo_)   vkDestroyFramebuffer(device_, pingBFbo_, nullptr);
-    captureFbo_ = pingAFbo_ = pingBFbo_ = VK_NULL_HANDLE;
-    freeTarget(device_, capture_);
-    freeTarget(device_, pingA_);
-    freeTarget(device_, pingB_);
+    for (std::uint32_t slot = 0; slot < kSlots; ++slot) {
+        if (captureFbo_[slot]) { vkDestroyFramebuffer(device_, captureFbo_[slot], nullptr); captureFbo_[slot] = VK_NULL_HANDLE; }
+        if (pingAFbo_[slot])   { vkDestroyFramebuffer(device_, pingAFbo_[slot], nullptr);   pingAFbo_[slot] = VK_NULL_HANDLE; }
+        if (pingBFbo_[slot])   { vkDestroyFramebuffer(device_, pingBFbo_[slot], nullptr);   pingBFbo_[slot] = VK_NULL_HANDLE; }
+        freeBackdropTarget(device_, capture_[slot]);
+        freeBackdropTarget(device_, pingA_[slot]);
+        freeBackdropTarget(device_, pingB_[slot]);
+    }
     tw_ = th_ = 0;
 }
 
