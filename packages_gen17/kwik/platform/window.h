@@ -56,6 +56,21 @@ inline constexpr int kBaselineScreenW = 1920;
 inline constexpr int kBaselineScreenH = 1080;
 
 /**
+ * @brief 输入法（IME）挂载策略（Win32 生效；其余平台忽略）
+ *
+ * Lazy：窗口默认解除 IME 关联，仅当文本控件获得焦点（ShowKeyboard）时关联，
+ *       失焦/只读（HideKeyboard）时解除——纯展示窗口不加载输入法 DLL。
+ * Attached：保持旧行为，窗口创建即关联系统默认 IME。
+ * Disabled：在线程首个顶层窗口创建前禁用 TSF/IMM（不可逆），完全避免注入；
+ *           仅适用于确定不需要文本输入的应用（看板/嵌入式/基准），不要与输入控件共用线程。
+ */
+enum class ImePolicy {
+    Lazy,
+    Attached,
+    Disabled,
+};
+
+/**
  * @brief 窗口创建选项
  *
  * 默认值 = 旧 Create(title, w, h) 行为（Normal / 可缩放 / 无图标 / 进任务栏）。
@@ -68,6 +83,7 @@ struct WindowOptions {
     std::string iconPath;                                      ///< 窗口/任务栏图标路径（.ico；空 = 系统默认）
     int iconResourceId = 0;    ///< exe 资源段图标 ID（>0 优先于 iconPath；发布单 exe 不依赖外部 .ico）
     bool showInTaskbar = true;                                 ///< 是否出现在任务栏
+    ImePolicy imePolicy = ImePolicy::Lazy;                     ///< IME 挂载策略（见 ImePolicy；Win32 生效）
 };
 
 /**

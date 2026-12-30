@@ -1,5 +1,26 @@
 # 更新日志
 
+# 0.6.50 — 2026-12-30
+
+### 性能（GPU 资源延迟分配）
+- **Glyph 图集懒创建**：`GlyphRenderer::create()` 不再在启动时预分配 512²×16 R8（4M）图集；新增 `ensureAtlas()`，首次字形绘制/上传时才创建图集、采样器与描述符集（失败可重试，纯展示场景零占用）。
+- **Triangle staging 懒分配**：`TriangleRenderer::create()` 不再在启动时分配并映射 1M host-visible staging；新增 `ensureStaging()`，首次 `drawTriangles`/`drawRing` 才创建，`resetOffset` 在缓冲存在后按帧槽定位。
+- 干净口径实测（Release/Debug）：`example view` Task Manager 内存 **35.8–36.0M → 30.8–30.9M**（约 -5M），commit **61.6–62.2M → 56.7–57.4M**；`text` 首次聚焦字形时按需分配（约 37.2–37.5M），`trend` 按需加载 glyph+triangle（约 39.7–39.8M）。裸 Vulkan 地板保持 57.2M WS / 51.1M commit。
+
+### 新增（Win32 IME 策略 / 懒挂载）
+- `kwik.platform.window` 新增 `ImePolicy { Lazy, Attached, Disabled }` 与 `WindowOptions::imePolicy`（默认 `Lazy`，Win32 生效）。
+- Win32 `PlatformWindowWin32`：
+  - `Lazy`：`Create` 后 `ImmAssociateContext(hwnd, nullptr)` 保存原 `HIMC`；`ShowKeyboard` 首次文本焦点恢复关联（缺失时 `ImmCreateContext` 兜底）；`HideKeyboard` 先 `ImmNotifyIME(NI_COMPOSITIONSTR, CPS_CANCEL)` 取消组合再解除；`Destroy` 恢复上下文。
+  - `Disabled`：线程首个顶层窗口创建前 `ImmDisableIME(0)`（线程级不可逆，首窗后调用退化为解除本窗关联并告警）。
+  - `Attached`：保留旧行为。
+  - 复用现有焦点会话链路（`TextInputTraits` → `ShowKeyboard/HideKeyboard`）；只读编辑器不触发；Win32 CMake / cxx17 包 / SDK 配置补 `imm32`。
+- `test/example.cpp` 支持 `KWIK_DISABLE_IME=1` 验证 `Disabled`；新增 `docs/内存基线-2026-12-30.md` 记录输入法注入定位（搜狗 TSF/DirectWrite/皮肤模块 +25、private WS +~58M）与干净基线。
+- 实测：之前按 `Start-Process` 前台启动会加载搜狗（96 模块、commit 117.1M）；`Lazy` 下前台窗口 **71 模块 / commit 57.4M / 无搜狗模块**，`Disabled` 为 **69 模块 / 57.3M**（另避开 `textinputframework.dll`/`oleacc.dll`）。
+
+### 修复（内圆角裁剪随 padding 内缩）
+- TextArea / Input / RichText / TextEditor / CodeEditor / Dropdown / DateTimePicker 的 `clipRoundedRect(inner, borderRadius)` 改为按 padding 修正内半径 `max(0, borderRadius - max(padding 四边))`，避免外框圆角在已缩进内容盒上二次切角；Dropdown 文本裁剪区弧度同步减 8。
+- 修复串口助手发送框（`padding:[10,8], borderRadius:8`）占位符首字“输”左上角被裁；cxx26 `ctest` 8/8（含 golden_images、perf_gate）通过，串口助手 Release 重编后 60 帧带窗 smoke 退出码 0。
+
 # 0.6.49 — 2026-12-30
 
 ### 重构（TextView → RichText 收口 / 文本展示编辑共享内核）

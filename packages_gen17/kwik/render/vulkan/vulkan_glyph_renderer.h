@@ -21,7 +21,6 @@ public:
     GlyphRenderer() = default;
     ~GlyphRenderer();
     bool create(VkDevice device, VkPipelineCache cache, VkPhysicalDevice physDevice,
-            VkCommandPool cmdPool, VkQueue queue,
             VkRenderPass renderPass,
             VkBuffer vertexBuffer, VkBuffer indexBuffer);
     void destroy();
@@ -38,7 +37,11 @@ public:
                    const Transform2D &t, const SdfClip *clip = nullptr);
 
 private:
+    /** @brief 延迟创建 glyph 图集 + 采样器 + 描述符集（首次有字形绘制/上传时才分配
+     *  4MB 512²×16 R8 图集；纯 View 等无文本场景零占用） */
+    bool ensureAtlas();
     VkDevice device_ = VK_NULL_HANDLE;
+    VkPhysicalDevice physDevice_ = VK_NULL_HANDLE;
     VkBuffer vertexBuffer_ = VK_NULL_HANDLE;
     VkBuffer indexBuffer_ = VK_NULL_HANDLE;
     VkPipeline glyphPipeline_ = VK_NULL_HANDLE;

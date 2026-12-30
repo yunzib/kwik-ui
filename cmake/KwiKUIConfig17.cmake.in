@@ -93,7 +93,7 @@ endif()
 
 # Windows 平台/FFmpeg 静态依赖
 if(WIN32)
-  target_link_libraries(kwik-ui::kwik INTERFACE gdi32 user32 ws2_32 bcrypt ole32)
+  target_link_libraries(kwik-ui::kwik INTERFACE gdi32 user32 ws2_32 bcrypt ole32 imm32)
 endif()
 
 # ── Linux 显示栈：按 SDK 构建后端带依赖 ──

@@ -838,7 +838,11 @@ void CodeEditor::onDraw(Graphics &graphics) {
 
     graphics.save();
     if (focused_) graphics.drawRoundedRectStroke(frame, props.borderRadius, props_.focusedBorderColor, 2.0f);
-    graphics.clipRoundedRect(inner, props.borderRadius);
+    // 内圆角随 padding 内缩（padding ≥ radius 时内圆角为 0），避免内容角被裁
+    const float innerRadius = std::max(
+        0.0f, props.borderRadius - std::max(std::max(props.padding.left, props.padding.right),
+                                            std::max(props.padding.top, props.padding.bottom)));
+    graphics.clipRoundedRect(inner, innerRadius);
 
     // 空文本占位符
     if (model.empty() && !props_.placeholder.empty()) {

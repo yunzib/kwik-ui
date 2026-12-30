@@ -740,6 +740,11 @@ int main(int argc, char *argv[]) {
     // 窗口创建选项：全部示例默认带任务栏/Alt-Tab 图标；frameless = 无边框
     WindowOptions winOpts;
     winOpts.iconPath = "../../resources/icons/kwik.ico";
+    // 无文本输入场景（看板/基准）可用 KWIK_DISABLE_IME=1 彻底禁用本线程 IME，
+    // 避免 TSF/第三方输入法在获得焦点时注入 DLL/资源（不可逆，文本输入 demo 勿用）
+    if (const char *disableIme = std::getenv("KWIK_DISABLE_IME"); disableIme && disableIme[0] == '1') {
+        winOpts.imePolicy = ImePolicy::Disabled;
+    }
     if (argc >= 2 && std::string(argv[1]) == "frameless") winOpts.decoration = WindowDecoration::Borderless;
     if (!window || !window->Create("KwiK UI Demo", 1280, 800, winOpts)) return -1;
     // 冒烟免弹窗：KWIK_SMOKE_OFFSCREEN=1（smoke.py --offscreen 注入）→ 窗口保持

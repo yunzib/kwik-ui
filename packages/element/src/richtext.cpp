@@ -347,7 +347,11 @@ void RichText::onDraw(Graphics &graphics) {
     im.engine.ensureLayout(availW);
 
     graphics.save();
-    graphics.clipRoundedRect(inner, props.borderRadius);
+    // 内圆角随 padding 内缩（padding ≥ radius 时内圆角为 0），避免内容角被裁
+    const float innerRadius = std::max(
+        0.0f, props.borderRadius - std::max(std::max(props.padding.left, props.padding.right),
+                                            std::max(props.padding.top, props.padding.bottom)));
+    graphics.clipRoundedRect(inner, innerRadius);
 
     RichTextPaintOptions opts;
     opts.inner = inner;

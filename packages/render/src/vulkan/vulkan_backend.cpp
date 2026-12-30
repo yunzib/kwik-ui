@@ -76,8 +76,8 @@ bool VulkanBackend::initialize(void *native, bool enable3D, int width, int heigh
         Log::error("RectRenderer init failed");
         return failInit();
     }
-    if (!glyph_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.commandPool(), ctx_.graphicsQueue(),
-                       ctx_.activeRenderPass(), ctx_.vertexBuffer(), ctx_.indexBuffer())) {
+    if (!glyph_.create(ctx_.device(), ctx_.pipelineCache(), ctx_.physicalDevice(), ctx_.activeRenderPass(),
+                       ctx_.vertexBuffer(), ctx_.indexBuffer())) {
         Log::error("GlyphRenderer init failed");
         return failInit();
     }

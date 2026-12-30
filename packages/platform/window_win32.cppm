@@ -24,6 +24,7 @@ export module kwik.platform.win32_window;
 
 import kwik.platform.window;
 import kwik.core.types;
+import kwik.core.input_session;    // TextInputTraits（ShowKeyboard override）
 import std;
 
 /**
@@ -72,6 +73,10 @@ public:
     void SetRawEventCallback(PlatformWindow::RawEventCallback callback) override;
 
     void SetModalLoopPump(PlatformWindow::ModalLoopPump pump) override { modalPump_ = std::move(pump); }
+
+    // 系统 IME 契约（桌面 Win32：ImePolicy::Lazy 下延迟关联/解除，见实现）
+    bool ShowKeyboard(const TextInputTraits &traits) override;
+    void HideKeyboard() override;
 
     // 剪贴板
     bool GetClipboardText(std::string &out) override;
@@ -123,6 +128,10 @@ private:
     ULONGLONG lastSizingTick_ = 0;       // 上条 WM_SIZING 时刻（放大限速时间基准；0=本会话未初始化）
     int lastSizingW_ = 0;                // 上条 WM_SIZING 后的窗口尺寸（限速基准）
     int lastSizingH_ = 0;
+    // ── IME 懒挂载状态（ImePolicy::Lazy）──
+    void *savedImeContext_ = nullptr;    // Create 解除关联时保存的旧 HIMC（void* 隔离 imm.h）
+    bool imeAttached_ = false;           // 当前窗口是否已恢复 IME 关联
+    ImePolicy imePolicy_ = ImePolicy::Lazy;
 };
 
 #endif    // _WIN32

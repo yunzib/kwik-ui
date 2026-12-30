@@ -110,24 +110,37 @@ bool TriangleRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysical
     pipeline_ = b.pipeline;
     pipelineLayout_ = b.layout;
 
-    // ── 创建 host-visible 顶点缓冲 ──
-    // 用于在 render pass 内通过 memcpy 上传三角形顶点数据
-    // 替代 vkCmdUpdateBuffer（不能在 render pass 内调用）
-    bufferCapacity_ = kDefaultCapacity;
-    if (!VulkanContext::createBuffer(device_, physDevice_, bufferCapacity_, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                     stagingBuffer_, stagingMemory_)) {
-        return false;
-    }
-    // 持久映射失败：mappedData_ 无效，后续每帧 memcpy 即野指针写——释放缓冲按 init 失败收场
-    if (vkMapMemory(device_, stagingMemory_, 0, bufferCapacity_, 0, &mappedData_) != VK_SUCCESS) {
-        vkDestroyBuffer(device_, stagingBuffer_, nullptr);
-        stagingBuffer_ = VK_NULL_HANDLE;
-        vkFreeMemory(device_, stagingMemory_, nullptr);
-        stagingMemory_ = VK_NULL_HANDLE;
-        return false;
-    }
+    // staging 延迟到首次 drawTriangles/drawRing 时再分配（ensureStaging）：
+    // 纯 View 等无三角形/圆环场景不再在启动时预分配并映射 1MB 缓冲。
+    bufferCapacity_ = 0;
+    return true;
+}
 
+bool TriangleRenderer::ensureStaging() {
+    if (stagingBuffer_ != VK_NULL_HANDLE && mappedData_ != nullptr) return true;
+    if (device_ == VK_NULL_HANDLE || physDevice_ == VK_NULL_HANDLE) return false;
+    const std::size_t newCap = kDefaultCapacity;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    void *map = nullptr;
+    if (!VulkanContext::createBuffer(device_, physDevice_, newCap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                     buf, mem)) {
+        Log::error("[triangle] lazy staging 创建缓冲失败 ({})", newCap);
+        return false;
+    }
+    if (vkMapMemory(device_, mem, 0, newCap, 0, &map) != VK_SUCCESS) {
+        vkFreeMemory(device_, mem, nullptr);
+        vkDestroyBuffer(device_, buf, nullptr);
+        Log::error("[triangle] lazy staging 映射内存失败 ({})", newCap);
+        return false;
+    }
+    stagingBuffer_ = buf;
+    stagingMemory_ = mem;
+    mappedData_ = map;
+    bufferCapacity_ = newCap;
+    curSlotBase_ = slotBase(curSlot_);
+    writeOffset_ = curSlotBase_;
     return true;
 }
 
@@ -149,6 +162,10 @@ void TriangleRenderer::drawTriangles(VkCommandBuffer cmd, VkExtent2D extent,
     static_assert(sizeof(PushConstants) == 128, "PushConstants size mismatch");
     // 顶点校验：至少 1 个三角形，且数量为 3 的倍数
     if (!vertices || vertexCount < 3 || (vertexCount % 3) != 0) return;
+    if (!ensureStaging()) {
+        Log::warn("[triangle] staging 初始化失败，丢弃命令");
+        return;
+    }
 
     // ── Push constants：颜色 + 视口 + 透明度 + 矩阵 + Sweep 渐变 ──
     // memset 清零保证 pad 字节确定 → 合批等价比较可用 memcmp
@@ -246,6 +263,10 @@ void TriangleRenderer::flushPending(VkCommandBuffer cmd) {
  * 顶点 ATTR1（bary 槽）复用为本地坐标，fragment 用插值结果计算 SDF。
  */
 void TriangleRenderer::drawRing(VkCommandBuffer cmd, VkExtent2D extent, const FillRingCmd &ring, float alpha) {
+    if (!ensureStaging()) {
+        Log::warn("[triangle] ring staging 初始化失败，丢弃");
+        return;
+    }
     flushPending(cmd);    // ring 走 gradMode=2 分支，先冲刷三角形合批区间
     // ── 覆盖整圆包围盒的 quad（外扩 pad 覆盖 AA 过渡带）──
     float R = ring.midR + ring.halfW + ring.pad;

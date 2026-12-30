@@ -571,7 +571,12 @@ void TextArea::onDraw(Graphics &graphics) {
     // 聚焦边框不变色。
     if (focused_) { graphics.drawRoundedRectStroke(frame, props.borderRadius, props_.focusedBorderColor, 2.0f); }
 
-    graphics.clipRoundedRect(inner, props.borderRadius);
+    // 内圆角随 padding 内缩：直接用外框 borderRadius 会再切内容盒四角
+    // （padding ≥ radius 时内圆角应为 0），避免贴角占位符/首字被裁角。
+    const float innerRadius = std::max(
+        0.0f, props.borderRadius - std::max(std::max(props.padding.left, props.padding.right),
+                                            std::max(props.padding.top, props.padding.bottom)));
+    graphics.clipRoundedRect(inner, innerRadius);
 
     // ── 占位符 ────────────────────────────────────────────────────
     if (text().empty() && !props_.placeholder.empty()) {

@@ -4,7 +4,7 @@
 > 自报 `/proc/self/status` RSS）+ `build-linux-gcc162/test/example`
 > （同一轮 600 帧的 VmHWM 峰值 + VmRSS 稳态采样）。
 > 这是 Linux/Wayland 侧的首份基线；Windows 侧基线见
-> `docs/内存基线-2026-11-29.md`，**两者不可直接横比**（驱动/构建类型/
+> `docs/内存基线-2026-12-30.md`，**两者不可直接横比**（驱动/构建类型/
 > 字体资产不同）。
 
 ## 一、测量环境

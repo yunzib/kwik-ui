@@ -739,7 +739,7 @@ cmake/modules/Render.cmake
 cmake/modules/Shaders.cmake
 docs/CHANGELOG.md
 docs/VMware-Ubuntu26-Wayland-lavapipe迁移.md
-docs/内存基线-2026-11-29.md
+docs/内存基线-2026-12-30.md
 docs/内存基线-2026-12-02-Wayland-lavapipe.md
 modules/animation/animation_engine.cppm
 modules/app/kwik_runtime.cppm

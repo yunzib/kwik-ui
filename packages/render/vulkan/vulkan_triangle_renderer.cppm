@@ -171,6 +171,9 @@ private:
      *  仍引用旧缓冲，倒计时 kFrameSlots 帧后（此刻引用者必然已执行完）销毁 */
     std::vector<std::tuple<VkBuffer, VkDeviceMemory, std::uint32_t>> pendingStaging_;
 
+    /** @brief 首次绘制时延迟创建 host-visible staging（默认 1MB 分槽缓冲；
+     *  view 等不画三角形/圆环的场景零分配） */
+    bool ensureStaging();
     /** @brief 扩容重建 staging 缓冲（容量 2× 递增，保留已写数据），失败返回 false */
     bool growStagingBuffer(VkDeviceSize required);
 

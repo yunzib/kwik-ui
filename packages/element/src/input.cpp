@@ -180,7 +180,11 @@ void Input::onDraw(Graphics &graphics) {
     // 若放在 restore() 之后，会继承父级 ②态透传的 injectionMode_=true → drawRoundedRectStroke no-op → 聚焦边框不变色。
     if (focused_) { graphics.drawRoundedRectStroke(frame, props.borderRadius, input_.focusedBorderColor, 2.0f); }
 
-    graphics.clipRoundedRect(inner, props.borderRadius);
+    // 内圆角随 padding 内缩（padding ≥ radius 时内圆角为 0），避免内容角被裁
+    const float innerRadius = std::max(
+        0.0f, props.borderRadius - std::max(std::max(props.padding.left, props.padding.right),
+                                            std::max(props.padding.top, props.padding.bottom)));
+    graphics.clipRoundedRect(inner, innerRadius);
 
     if (text().empty()) {
         // ── 占位符 ──

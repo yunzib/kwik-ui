@@ -113,7 +113,7 @@ target_link_libraries(kwik_element    PRIVATE kwik_core kwik_render TernMath kwi
 target_link_libraries(kwik_bridge     PRIVATE kwik_core kwik_element kwik_engine qjs)
 
 if(KWIK_PLATFORM_BACKEND STREQUAL "win32")
-    target_link_libraries(kwik_platform PRIVATE user32 gdi32)
+    target_link_libraries(kwik_platform PRIVATE user32 gdi32 imm32)
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)

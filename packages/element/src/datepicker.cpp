@@ -1081,7 +1081,11 @@ void DateTimePicker::onDraw(Graphics &g) {
     Rect inner = frame.inset(props.padding.left, props.padding.top, props.padding.right, props.padding.bottom);
     // 展开时主题主色聚焦边框
     if (open_) g.drawRoundedRectStroke(frame, props.borderRadius, theme().colors.primary, 2.0f);
-    g.clipRoundedRect(inner, props.borderRadius);
+    // 内圆角随 padding 内缩（padding ≥ radius 时内圆角为 0），避免内容角被裁
+    const float innerRadius = std::max(
+        0.0f, props.borderRadius - std::max(std::max(props.padding.left, props.padding.right),
+                                            std::max(props.padding.top, props.padding.bottom)));
+    g.clipRoundedRect(inner, innerRadius);
 
     // 触发区文字
     TextLayoutConfig cfg;

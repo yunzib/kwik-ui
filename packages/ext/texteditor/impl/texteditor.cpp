@@ -1033,7 +1033,11 @@ void TextEditor::onDraw(Graphics &graphics) {
                   frame.height - props.padding.vertical()};
 
     graphics.save();
-    graphics.clipRoundedRect(inner, props.borderRadius);
+    // 内圆角随 padding 内缩（padding ≥ radius 时内圆角为 0），避免内容角被裁
+    const float innerRadius = std::max(
+        0.0f, props.borderRadius - std::max(std::max(props.padding.left, props.padding.right),
+                                            std::max(props.padding.top, props.padding.bottom)));
+    graphics.clipRoundedRect(inner, innerRadius);
 
     const std::string &plain = im.edit_.text();
     if (plain.empty() && !im.tvp_.placeholder.empty()) {

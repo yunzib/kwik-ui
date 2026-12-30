@@ -37,7 +37,7 @@ set(KWIK_PLATFORM_LIBS "")
 if(KWIK_PLATFORM_BACKEND STREQUAL "win32")
     set(KWIK_PLATFORM_MODULE_FILE "window_win32.cppm")
     set(KWIK_PLATFORM_SOURCE_FILE "src/window_win32.cpp")
-    set(KWIK_PLATFORM_LIBS user32 gdi32)
+    set(KWIK_PLATFORM_LIBS user32 gdi32 imm32)
 
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     set(KWIK_PLATFORM_MODULE_FILE "window_wayland.cppm")

@@ -504,7 +504,11 @@ void Dropdown::onDraw(Graphics &graphics) {
     if (open_) { graphics.drawRoundedRectStroke(frame, props.borderRadius, theme().colors.primary, 2.0f); }
 
     // ── ① 触发区内容 (限定在 inner 内；文本右侧为箭头让位) ──
-    graphics.clipRoundedRect(inner, props.borderRadius);
+    // 内圆角随 padding 内缩（padding ≥ radius 时内圆角为 0），避免内容角被裁
+    const float innerRadius = std::max(
+        0.0f, props.borderRadius - std::max(std::max(props.padding.left, props.padding.right),
+                                            std::max(props.padding.top, props.padding.bottom)));
+    graphics.clipRoundedRect(inner, innerRadius);
 
     TextLayoutConfig cfg;
     cfg.maxWidth = inner.width - 26;    // 左 8px padding + 右侧箭头区 18px
@@ -512,7 +516,7 @@ void Dropdown::onDraw(Graphics &graphics) {
     // 文本裁剪区：右侧预留箭头区 18px（▼ 居中于其中，距右缘约 4px）
     Rect textClip{inner.x + 8, inner.y, std::max(0.0f, inner.width - 26.0f), inner.height};
     graphics.save();
-    graphics.clipRoundedRect(textClip, props.borderRadius);
+    graphics.clipRoundedRect(textClip, std::max(0.0f, innerRadius - 8.0f));
 
     if (dp_.selectedIndex < 0) {
         // 占位符

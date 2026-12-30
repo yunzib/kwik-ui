@@ -11,6 +11,7 @@
 #endif
 
 #include <windows.h>
+#include <imm.h>    // ImmAssociateContext / ImmNotifyIME / ImmDisableIME（IME 懒挂载/禁用策略）
 // C 库函数全局名（std 模块不导出 C 函数 using 声明）；string.h 无 C++ 包装，直通纯 C
 #include <string.h>
 #include <stdlib.h>
@@ -29,6 +30,10 @@ static std::map<HWND, PlatformWindowWin32 *> g_windowMap;
 
 // 模态循环精简泵定时器 ID（WM_TIMER 过滤用；文件局部常量避免污染公共面）
 static constexpr UINT_PTR kModalPumpTimerId_ = 2;
+
+// 本线程是否已创建过顶层窗口：ImmDisableIME 必须在首个顶层窗口收到 WM_CREATE 前
+// 调用（线程级、不可逆），后续窗口无法补做真正的进程/线程级 IME 禁用。
+static thread_local bool tImeThreadWindowCreated = false;
 
 // [测试专用] golden image 固定渲染比例 begin
 // S₀ 默认随显示器工作区变化（基线图跨机不可比）；KWIK_FORCE_SCALE=1 时
@@ -109,6 +114,19 @@ bool PlatformWindowWin32::Create(const std::string &title, int width, int height
     designWidth_ = width;
     designHeight_ = height;
     decoration_ = options.decoration;
+    imePolicy_ = options.imePolicy;
+    savedImeContext_ = nullptr;
+    imeAttached_ = false;
+
+    // ── IME 禁用策略：必须在当前线程首个顶层窗口收到 WM_CREATE 前调用，
+    //    线程级不可逆（之后无法再恢复 IME）。首窗后调用仅退化为解除本窗口关联。
+    if (imePolicy_ == ImePolicy::Disabled) {
+        if (!tImeThreadWindowCreated) {
+            ImmDisableIME(0);    // 0 = 当前线程（-1 = 进程全部线程）
+        } else {
+            Log::warn("WindowOptions::imePolicy=Disabled 在首个顶层窗口创建后调用，仅解除本窗口 IME 关联");
+        }
+    }
 
     // ── 设计分辨率模式：初始窗口 = 设计稿 × S₀
     //    S₀ = 主屏整屏分辨率 ÷ 基准屏(1920×1080)，与系统 DPI 无关；
@@ -202,11 +220,22 @@ bool PlatformWindowWin32::Create(const std::string &title, int width, int height
     hwnd_ = CreateWindowExW(exStyle, L"KwikUIWindowClass", wtitle.c_str(), style, posX, posY, windowWidth,
                             windowHeight, nullptr, nullptr, GetModuleHandle(nullptr), this);
     if (!hwnd_) return false;
+    tImeThreadWindowCreated = true;
     g_windowMap[hwnd_] = this;
     hdc_ = GetDC(hwnd_);
     width_ = scaledW;
     height_ = scaledH;
     windowState_ = 0;
+
+    // ── IME 懒挂载：Lazy/Disabled 默认解除本窗口输入法关联（保存旧 HIMC），
+    //    避免纯展示窗口在获得前台焦点时被 TSF/第三方输入法加载 DLL/资源；
+    //    Lazy 的文本控件获焦时由 ShowKeyboard 恢复关联。Attached 保持旧行为。
+    if (imePolicy_ != ImePolicy::Attached) {
+        savedImeContext_ = static_cast<void *>(ImmAssociateContext(hwnd_, nullptr));
+        imeAttached_ = false;
+    } else {
+        imeAttached_ = true;
+    }
 
     // ── 图标（窗口/任务栏/Alt-Tab）+ 无边框 Win11 圆角 ──
     // 资源图标签优先（exe 嵌入，发布单 exe 不依赖外部文件）；失败回退
@@ -245,6 +274,14 @@ void PlatformWindowWin32::Destroy() {
         hdc_ = nullptr;
     }
 
+    // 销毁窗口：解除/隐藏的 HIMC 在 DestroyWindow 前恢复关联，让系统随窗口
+    // 正常回收；不恢复会让 detach 出来的上下文成为孤儿句柄。
+    if (hwnd_ && savedImeContext_) {
+        ImmAssociateContext(hwnd_, static_cast<HIMC>(savedImeContext_));
+        savedImeContext_ = nullptr;
+    }
+    imeAttached_ = false;
+
     // 销毁窗口
     if (hwnd_) {
         DestroyWindow(hwnd_);
@@ -269,6 +306,47 @@ void PlatformWindowWin32::Show() {
 
 void PlatformWindowWin32::Hide() {
     if (hwnd_) { ShowWindow(hwnd_, SW_HIDE); }
+}
+
+// ============================================================================
+// 系统 IME 契约（桌面 Win32）
+//
+// ImePolicy::Lazy 下窗口默认不关联 IME；只有焦点会话进入可编辑文本控件
+// （KwikRuntime inputSession 监听器）才调用 ShowKeyboard 恢复 HIMC，失焦/
+// 只读/运行时关闭调 HideKeyboard 取消组合并再次解除关联。
+// ============================================================================
+bool PlatformWindowWin32::ShowKeyboard(const TextInputTraits &traits) {
+    (void)traits;
+    if (!hwnd_) return false;
+    if (imePolicy_ == ImePolicy::Disabled) return false;
+    if (imePolicy_ == ImePolicy::Attached) return true;
+    if (imeAttached_) return true;
+    HIMC ctx = static_cast<HIMC>(savedImeContext_);
+    if (!ctx) {
+        // 创建时没有可保存的默认上下文（极少数无 IME 环境/后装输入法）：补建
+        ctx = ImmCreateContext();
+        if (!ctx) {
+            Log::warn("ShowKeyboard: ImmCreateContext 失败，IME 保持未关联");
+            return false;
+        }
+        savedImeContext_ = static_cast<void *>(ctx);
+    }
+    ImmAssociateContext(hwnd_, ctx);
+    imeAttached_ = true;
+    return true;
+}
+
+void PlatformWindowWin32::HideKeyboard() {
+    if (!hwnd_ || imePolicy_ != ImePolicy::Lazy || !imeAttached_) return;
+    // 失焦前取消尚未结束的组合，避免候选窗/半截拼音残留到下一次焦点
+    HIMC ctx = ImmGetContext(hwnd_);
+    if (ctx) {
+        ImmNotifyIME(ctx, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        ImmReleaseContext(hwnd_, ctx);
+    }
+    HIMC prev = ImmAssociateContext(hwnd_, nullptr);
+    if (prev) savedImeContext_ = static_cast<void *>(prev);
+    imeAttached_ = false;
 }
 
 void PlatformWindowWin32::GetSize(int *width, int *height) const {

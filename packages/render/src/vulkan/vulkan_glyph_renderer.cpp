@@ -77,9 +77,10 @@ void GlyphRenderer::destroy() {
 // ================================================================
 // create — glyph 管线 + 1024x1024 R8G8B8A8_UNORM 图集
 // ================================================================
-bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDevice physDevice, VkCommandPool cmdPool, VkQueue queue,
+bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDevice physDevice,
                            VkRenderPass renderPass, VkBuffer vertexBuffer, VkBuffer indexBuffer) {
     device_ = device;
+    physDevice_ = physDevice;
     vertexBuffer_ = vertexBuffer;
     indexBuffer_ = indexBuffer;
     // ── 管线经工厂创建（清单 §四）。0.2.10 SDF 裁剪：stencil 裁剪变体删除，
@@ -106,7 +107,29 @@ bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     glyphDescSetLayout_ = mainPipe.setLayout;
 
 
-    // ── Glyph atlas 1024x1024 R8G8B8A8_UNORM (FreeType LCD 子像素 RGBA 位图) ───────────
+    // glyph 图集延迟到首次真正绘制/上传字形时再创建（ensureAtlas）：
+    // 纯 View/布局等无文本场景不再在启动时预分配 4MB（512²×16 R8）图集。
+    atlasLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
+    return true;
+}
+// ================================================================
+// ensureAtlas — 首次字形绘制/上传时创建图集、采样器与描述符集
+// ================================================================
+bool GlyphRenderer::ensureAtlas() {
+    if (glyphDescSet_ != VK_NULL_HANDLE && glyphAtlasImage_ != VK_NULL_HANDLE &&
+        glyphAtlasView_ != VK_NULL_HANDLE && glyphAtlasSampler_ != VK_NULL_HANDLE) {
+        return true;
+    }
+    if (device_ == VK_NULL_HANDLE || physDevice_ == VK_NULL_HANDLE || glyphDescSetLayout_ == VK_NULL_HANDLE) return false;
+    // 允许首次失败后重试：先清理半成品，全部成功才落位
+    if (glyphDescPool_ != VK_NULL_HANDLE) { vkDestroyDescriptorPool(device_, glyphDescPool_, nullptr); glyphDescPool_ = VK_NULL_HANDLE; }
+    if (glyphAtlasSampler_ != VK_NULL_HANDLE) { vkDestroySampler(device_, glyphAtlasSampler_, nullptr); glyphAtlasSampler_ = VK_NULL_HANDLE; }
+    if (glyphAtlasView_ != VK_NULL_HANDLE) { vkDestroyImageView(device_, glyphAtlasView_, nullptr); glyphAtlasView_ = VK_NULL_HANDLE; }
+    if (glyphAtlasImage_ != VK_NULL_HANDLE) { vkDestroyImage(device_, glyphAtlasImage_, nullptr); glyphAtlasImage_ = VK_NULL_HANDLE; }
+    if (glyphAtlasMemory_ != VK_NULL_HANDLE) { vkFreeMemory(device_, glyphAtlasMemory_, nullptr); glyphAtlasMemory_ = VK_NULL_HANDLE; }
+    glyphDescSet_ = VK_NULL_HANDLE;
+    atlasLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
+
     std::uint32_t atlasW = TextCache::kAtlasSize, atlasH = TextCache::kAtlasSize;
     VkImageCreateInfo imgInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imgInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -120,54 +143,35 @@ bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     imgInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(device_, &imgInfo, nullptr, &glyphAtlasImage_) != VK_SUCCESS) {
-        destroy();
+        Log::error("GlyphRenderer: lazy vkCreateImage failed");
         return false;
     }
     VkMemoryRequirements mr;
     vkGetImageMemoryRequirements(device_, glyphAtlasImage_, &mr);
     VkMemoryAllocateInfo ai{
         VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size,
-        VulkanContext::findMemoryType(physDevice, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+        VulkanContext::findMemoryType(physDevice_, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
     if (vkAllocateMemory(device_, &ai, nullptr, &glyphAtlasMemory_) != VK_SUCCESS) {
-        destroy();
+        Log::error("GlyphRenderer: lazy vkAllocateMemory failed ({} bytes)", static_cast<std::uint64_t>(mr.size));
+        vkDestroyImage(device_, glyphAtlasImage_, nullptr);
+        glyphAtlasImage_ = VK_NULL_HANDLE;
         return false;
     }
     if (vkBindImageMemory(device_, glyphAtlasImage_, glyphAtlasMemory_, 0) != VK_SUCCESS) {
-        // 绑定失败后续采样/拷贝均非法——按 init 失败整体回收
-        Log::error("GlyphRenderer init: vkBindImageMemory failed");
-        destroy();
+        Log::error("GlyphRenderer: lazy vkBindImageMemory failed");
+        vkDestroyImage(device_, glyphAtlasImage_, nullptr);
+        glyphAtlasImage_ = VK_NULL_HANDLE;
+        vkFreeMemory(device_, glyphAtlasMemory_, nullptr);
+        glyphAtlasMemory_ = VK_NULL_HANDLE;
         return false;
     }
-
-    // ── 初始 layout 过渡: UNDEFINED → SHADER_READ_ONLY_OPTIMAL ──
-    // 失败不落 layout 语义位：图集留在 UNDEFINED，首次字形上传 barrier 以
-    // UNDEFINED 为源（内容无关语义，合法）重做过渡自然恢复；先落位会让
-    // 上传 barrier 误以 SHADER_READ_ONLY 为源（实际未过渡）→ 验证层报错
-    const bool transitioned = VulkanContext::runOneOff(device_, cmdPool, queue, [this](VkCommandBuffer cmd) {
-        VkImageMemoryBarrier initBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        initBarrier.image = glyphAtlasImage_;
-        initBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        initBarrier.subresourceRange.levelCount = 1;
-        initBarrier.subresourceRange.layerCount = VK_REMAINING_ARRAY_LAYERS;
-        initBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        initBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        initBarrier.srcAccessMask = 0;
-        initBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
-                             nullptr, 0, nullptr, 1, &initBarrier);
-    });
-    if (transitioned) {
-        atlasLayout_ = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    } else {
-        Log::error("GlyphRenderer init: 图集初始 layout 过渡失败，留待首次上传路径以 UNDEFINED 源恢复");
-    }
-
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = glyphAtlasImage_;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     vi.format = VK_FORMAT_R8_UNORM;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, TextCache::kMaxPages};
     if (vkCreateImageView(device_, &vi, nullptr, &glyphAtlasView_) != VK_SUCCESS) {
+        Log::error("GlyphRenderer: lazy vkCreateImageView failed");
         destroy();
         return false;
     }
@@ -178,10 +182,10 @@ bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     if (vkCreateSampler(device_, &si, nullptr, &glyphAtlasSampler_) != VK_SUCCESS) {
+        Log::error("GlyphRenderer: lazy vkCreateSampler failed");
         destroy();
         return false;
     }
-    // Descriptor pool
     VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -189,15 +193,17 @@ bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     pi.pPoolSizes = &ps;
     pi.maxSets = 1;
     if (vkCreateDescriptorPool(device_, &pi, nullptr, &glyphDescPool_) != VK_SUCCESS) {
+        Log::error("GlyphRenderer: lazy vkCreateDescriptorPool failed");
+        glyphDescPool_ = VK_NULL_HANDLE;
         destroy();
         return false;
     }
-    // Descriptor set
     VkDescriptorSetAllocateInfo sa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     sa.descriptorPool = glyphDescPool_;
     sa.descriptorSetCount = 1;
     sa.pSetLayouts = &glyphDescSetLayout_;
     if (vkAllocateDescriptorSets(device_, &sa, &glyphDescSet_) != VK_SUCCESS) {
+        Log::error("GlyphRenderer: lazy vkAllocateDescriptorSets failed");
         destroy();
         return false;
     }
@@ -211,11 +217,16 @@ bool GlyphRenderer::create(VkDevice device, VkPipelineCache cache, VkPhysicalDev
     vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
     return true;
 }
+
 // ================================================================
 // drawGlyph
 // ================================================================
 void GlyphRenderer::drawGlyph(VkCommandBuffer cb, VkExtent2D extent, const DrawGlyphCmd &cmd, float globalAlpha,
                               const Transform2D &t, const SdfClip *clip) {
+    if (!ensureAtlas()) {
+        Log::error("GlyphRenderer: 图集创建失败，跳过字形绘制");
+        return;
+    }
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, glyphPipeline_);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, glyphPipelineLayout_, 0, 1, &glyphDescSet_, 0,
                             nullptr);
@@ -274,6 +285,11 @@ void GlyphRenderer::uploadPendingGlyphs(const DeviceContext &dc) {
         if (!job.pixels.empty()) totalSize += job.pixels.size();
     }
     if (totalSize == 0) return;
+    if (!ensureAtlas()) {
+        Log::error("uploadPendingGlyphs: 图集延迟创建失败，批次重入队");
+        textPipeline_->requeueUploads(jobs);
+        return;
+    }
 
     VkBuffer staging;
     VkDeviceMemory stagingMem;
