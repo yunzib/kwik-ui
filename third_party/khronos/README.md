@@ -14,6 +14,8 @@
 | `GL/wglext.h` | Khronos OpenGL Registry | `WGL_WGLEXT_VERSION 20190228` |
 | `EGL/egl.h` | Khronos EGL Registry | EGL 1.5 |
 | `EGL/eglext.h` | Khronos EGL Registry | EGL extensions（含 `EGL_KHR_create_context`、`EGL_PLATFORM_*`） |
+| `EGL/eglplatform.h` | Khronos EGL Registry（最小子集） | 仅定义 `EGLint`/`EGLAPI*`/`EGL_CAST` 与 Wayland 不透明原生句柄类型，不引入 X11/Windows 头 |
+| `EGL/eglext_angle.h` | 本地空占位 | vendored `eglext.h` 末尾无条件包含；ANGLE 私有扩展未 vendoring（离线自包含） |
 | `GLES3/gl3.h` | Khronos OpenGL ES Registry | OpenGL ES 3.0 |
 | `KHR/khrplatform.h` | Khronos Registry | Khronos platform 类型定义 |
 

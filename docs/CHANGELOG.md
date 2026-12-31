@@ -1,5 +1,13 @@
 # 更新日志
 
+# 0.6.54 — 2026-12-31
+
+### 新增（OpenGL 3.3 Core 渲染后端：Linux Wayland EGL）
+- **Linux Wayland EGL 上下文与呈现**：`GLBackend` 新增 Linux 分支——自建 EGL 入口表（`dlopen("libEGL.so.1")` + `eglGetProcAddress` 回退，不链 `-lEGL`），`eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR)`（EGL 1.5 核心优先、`EGL_EXT_platform_base` 回退）、校验 `EGL_KHR_create_context`、`eglBindAPI(EGL_OPENGL_API)`、RGBA8888 窗口配置与 3.3 Core 上下文；`wl_egl_window`（`dlopen("libwayland-egl.so.1")`）按窗口物理尺寸创建并随 `resize()` 同步；`present()` 走 `eglSwapBuffers`，`destroyContext()` 逆序释放并 `eglReleaseThread`；与 Vulkan WSI 同口径由 `wl_surface*` 反查 `wl_display`（`wl_proxy_get_display`），不改 `PlatformWindow` 接口。
+- **Khronos 头补齐**：`third_party/khronos/EGL/eglplatform.h` 最小子集（`EGLint`/`EGLAPI*`/`EGL_CAST`/Wayland 不透明句柄类型，不引入 X11/Windows 头）与 `EGL/eglext_angle.h` 空占位（vendored `eglext.h` 末尾无条件包含）；登记 `third_party/README.md` 与 `third_party/khronos/README.md`。
+- **构建约束**：`packages/render/CMakeLists.txt` 在 Linux 非 Android 下显式拦截 `KWIK_RENDER_GLES`（待板端阶段）与 `KWIK_RENDER_OPENGL` + 非 wayland 平台后端（明确 FATAL 提示）。
+- **文档**：`docs/渲染后端选择指南.md` 更新 Linux 桌面 OpenGL 可用状态、Linux GL-only 构建方式、系统运行库依赖与 EGL 排查项。
+
 # 0.6.53 — 2026-12-31
 
 ### 修复（多窗口运行时隔离与 teardown 生命周期）

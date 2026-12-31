@@ -123,7 +123,9 @@
 - Version: OpenGL Registry 2019-03（glext 20190326 / wglext 20190228）+ EGL 1.5 + GLES 3.0 头文件
 - License: MIT 类许可（Khronos Group）
 - Files extracted: `GL/glext.h` + `GL/glcorearb.h` + `GL/wglext.h`
-  + `EGL/egl.h` + `EGL/eglext.h` + `GLES3/gl3.h` + `KHR/khrplatform.h`
+  + `EGL/egl.h` + `EGL/eglext.h` + `EGL/eglplatform.h`（最小子集，Wayland 不透明句柄）
+  + `EGL/eglext_angle.h`（本地空占位，供 `eglext.h` 末尾包含）
+  + `GLES3/gl3.h` + `KHR/khrplatform.h`
   （桌面 GL 统一用 Khronos `glcorearb.h`，不用 Windows SDK/mingw 的旧 `gl.h`）
   （详见 `third_party/khronos/README.md`）
 - 用途: 仅 `kwik_render` GL/GLES 后端私有 include（类型/常量/loader 声明），不进入公开
