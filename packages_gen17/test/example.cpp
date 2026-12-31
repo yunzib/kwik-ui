@@ -11,9 +11,12 @@
 #include "kwik/compat.h"    // kwik::print 家族（须在 import std 之后）
 
 #include "kwik/platform/window.h"
+#include "kwik/render/backend.h"
 #if defined(_WIN32)
 #include "kwik/platform/window_win32.h"
-#elif defined(__linux__)
+#elif defined(KWIK_PLATFORM_x11)
+#include "kwik/platform/window_x11.h"
+#elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
 #include "kwik/platform/window_wayland.h"
 #endif
 #include "kwik/app/application.h"
@@ -534,7 +537,18 @@ private:
     // 对齐偶数像素，足以验证转色）
     static void pushFrame(VideoStream &vs, PixelFormat fmt, std::uint32_t w, std::uint32_t h, std::uint32_t phase, YuvMatrix m,
                           bool full) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+        // GCC7 不支持聚合指定初始化器：低版本逐字段装配
+        FrameDesc fd;
+        fd.format = fmt;
+        fd.width = w;
+        fd.height = h;
+        fd.matrix = m;
+        fd.fullRange = full;
+        auto wr = vs.acquire(fd);
+#else
         auto wr = vs.acquire({.format = fmt, .width = w, .height = h, .matrix = m, .fullRange = full});
+#endif
         if (!wr) return;    // 池满丢帧（生产者不阻塞）
         auto pl = wr.planes();
         const std::uint32_t lineX = phase % w;
@@ -658,6 +672,7 @@ static std::string resolveDemo(int argc, char *argv[]) {
         if (arg == "input") return "../../test/ui/input.js";
         if (arg == "bench") return "../../test/ui/bench.js";
         if (arg == "example") return "../../test/ui/example.js";
+        if (arg == "example1") return "../../test/ui/example1.js";
         if (arg == "showcase") return "../../test/ui/showcase.js";    // KwiK Studio 原创展示面板（主题/State/粉彩卡片）
         if (arg == "radiobutton") return "../../test/ui/radiobutton.js";
         if (arg == "checkbox") return "../../test/ui/checkbox.js";
@@ -723,7 +738,9 @@ int main(int argc, char *argv[]) {
     // 由下方判空退出
 #if defined(_WIN32)
     auto window = std::make_unique<PlatformWindowWin32>();
-#elif defined(__linux__)
+#elif defined(KWIK_PLATFORM_x11)
+    auto window = std::make_unique<PlatformWindowX11>();
+#elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
     auto window = std::make_unique<PlatformWindowWayland>();
 #else
     Log::error("当前平台的窗口尚未接线");
@@ -773,11 +790,36 @@ int main(int argc, char *argv[]) {
     if (argc >= 2 && std::string(argv[1]) == "video_stream") { VideoStreamDemo::setup(); }
 
     Application app;
+    // 显式后端选择（不做自动探测/回退）：KWIK_RENDER_BACKEND=vulkan|gl|gles；
+    // 未设置时使用构建期默认后端（确定的具体后端：单后端用该后端，多后端默认 Vulkan）
+    BackendType backendRequested = defaultBackendType();
+    if (const char *backendEnv = std::getenv("KWIK_RENDER_BACKEND"); backendEnv && *backendEnv) {
+        const std::string mode = backendEnv;
+        if (mode == "gl" || mode == "opengl") {
+            backendRequested = BackendType::OpenGL;
+        } else if (mode == "gles" || mode == "opengles") {
+            backendRequested = BackendType::OpenGLES;
+        } else if (mode == "vulkan") {
+            backendRequested = BackendType::Vulkan;
+        } else {
+            Log::warn("KWIK_RENDER_BACKEND='{}' 无法识别（支持 vulkan|gl|gles），按构建默认后端请求", mode);
+        }
+    }
     // 114 depth 静态声明：仅 g3d demo 用 3D mesh（G3D/loadModel），其余 demo
     // 不建全屏 depth 附件（省 4.6M @1920×1200）
     const bool need3D = argc >= 2 && std::string(argv[1]) == "g3d";
-    auto &rt = app.createRuntime(*window, {.jsPath = resolveDemo(argc, argv), .fontDirs = {"../../resources/fonts"},
-                                           .enable3D = need3D});
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    // GCC7 不支持聚合指定初始化器：低版本逐字段装配
+    Application::RunConfig runCfg;
+    runCfg.jsPath = resolveDemo(argc, argv);
+    runCfg.fontDirs = {"../../resources/fonts"};
+    runCfg.backend = backendRequested;
+    runCfg.enable3D = need3D;
+#else
+    Application::RunConfig runCfg{ .jsPath = resolveDemo(argc, argv), .fontDirs = {"../../resources/fonts"},
+                                   .backend = backendRequested, .enable3D = need3D };
+#endif
+    auto &rt = app.createRuntime(*window, runCfg);
 
     // ── 双树示例：dual → 第二窗口再跑一棵树（多窗口验证）──
     // 主窗按参数（默认 layer），副窗固定 glass；两树各自 JS/层树/动画/渲染线程。
@@ -785,14 +827,26 @@ int main(int argc, char *argv[]) {
     if (argc >= 2 && std::string(argv[1]) == "dual") {
 #if defined(_WIN32)
         auto win2 = std::make_unique<PlatformWindowWin32>();
-#elif defined(__linux__)
+#elif defined(KWIK_PLATFORM_x11)
+        auto win2 = std::make_unique<PlatformWindowX11>();
+#elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
         auto win2 = std::make_unique<PlatformWindowWayland>();
 #else
         std::unique_ptr<PlatformWindow> win2;    // 非 Windows/Linux 暂无可用窗口：下方判空退化为单窗口
 #endif
         if (win2 && win2->Create("KwiK UI Demo 2", 960, 640)) {
             win2->Show();
-            app.createRuntime(*win2, {.jsPath = "../../test/ui/glass.js", .fontDirs = {"../../resources/fonts"}});
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+            // GCC7 不支持聚合指定初始化器：低版本逐字段装配
+            Application::RunConfig runCfg2;
+            runCfg2.jsPath = "../../test/ui/glass.js";
+            runCfg2.fontDirs = {"../../resources/fonts"};
+            runCfg2.backend = backendRequested;
+            app.createRuntime(*win2, runCfg2);
+#else
+            app.createRuntime(*win2, {.jsPath = "../../test/ui/glass.js", .fontDirs = {"../../resources/fonts"},
+                                      .backend = backendRequested});
+#endif
             static auto keepAlive2 = std::move(win2);    // 静态：存活至 app 析构之后
         } else {
             Log::error("[dual] 第二窗口创建失败，退化为单窗口");

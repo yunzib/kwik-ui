@@ -5,12 +5,12 @@
 #include "kwik/render/graphics.h"
 #include "kwik/core/types.h"
 #include "kwik/core/props.h"
+#include "kwik/core/prop_meta.h"
 #include "kwik/core/constraints.h"
 #include "kwik/event/event.h"
 #include "kwik/core/input_session.h"
 #include "kwik/core/keys.h"
 #include "kwik/core/log.h"
-#include "kwik/core/prop_meta.h"
 #include "kwik/core/color_parser.h"
 #include "kwik/element/layout/out_of_flow.h"
 #include "kwik/element/animation/animation_engine.h"
@@ -761,6 +761,57 @@ View *View::findById(const std::string &id) {
     return nullptr;
 }
 
+// ── dumpTreeText：布局/属性树文本（JS dumpTree 与 KWIK_DUMP_TREE 环境出口共用）──
+namespace {
+void appendTypedValue(const TypedProp &v, std::string &out) {
+    if (auto *d = std::get_if<double>(&v)) {
+        out += kwik::format("{:.6g}", *d);
+    } else if (auto *b = std::get_if<bool>(&v)) {
+        out += *b ? "true" : "false";
+    } else if (auto *c = std::get_if<Color>(&v)) {
+        out += kwik::format("#{:02X}{:02X}{:02X}{:02X}", c->r, c->g, c->b, c->a);
+    } else if (auto *s = std::get_if<std::string>(&v)) {
+        out += kwik::format("\"{}\"", *s);
+    } else if (auto *t = std::get_if<Transform>(&v)) {
+        out += kwik::format("tx={},ty={},rot={},scale={}", t->translateX, t->translateY, t->rotate, t->scale);
+    } else if (auto *e = std::get_if<EdgeInsets>(&v)) {
+        out += kwik::format("l={},t={},r={},b={}", e->left, e->top, e->right, e->bottom);
+    }
+}
+
+void appendViewTree(const View &view, int depth, std::string &out) {
+    std::string indent(static_cast<std::size_t>(depth) * 2, ' ');
+    out += kwik::format("{}- {}{} [x={} y={} w={} h={}]\n", indent, to_string(view.type()),
+                        view.props.id.empty() ? "" : kwik::format("#{}", view.props.id), view.frame.x, view.frame.y,
+                        view.frame.width, view.frame.height);
+    for (PropId id = 0; id < kPropCount; ++id) {
+        const auto &m = getPropMeta(id);
+        TypedProp v = view.readProperty(id);
+        if (std::holds_alternative<std::monostate>(v)) continue;
+        std::string val;
+        appendTypedValue(v, val);
+        out += kwik::format("{}  {} = {}\n", indent, m.name, val);
+    }
+    for (const auto &child : view.children) {
+        if (child) appendViewTree(*child, depth + 1, out);
+    }
+    view.forEachDetachedChild([&](View *detached) {
+        if (detached) appendViewTree(*detached, depth + 1, out);
+    });
+}
+}    // namespace
+
+std::string View::dumpTreeText(const std::string &rootId) const {
+    const View *root = this;
+    if (!rootId.empty()) {
+        root = const_cast<View *>(this)->findById(rootId);
+        if (!root) return {};
+    }
+    std::string out;
+    appendViewTree(*root, 0, out);
+    return out;
+}
+
 
 
 /** @see view.cppm echoBoundState */
@@ -1301,4 +1352,33 @@ void View::requestLayout() {
 const ThemeData &View::theme() const {
     if (parent_) return parent_->theme();
     return ThemeData::defaultTheme();
+}
+
+void View::resolveThemeDefaultsTree() {
+    for (auto &c : children) {
+        if (c) c->resolveThemeDefaultsTree();
+    }
+    forEachDetachedChild([](View *detached) {
+        if (detached) detached->resolveThemeDefaultsTree();
+    });
+    // 通用 ViewProps 层 token（容器同样可用；组件专用字段由覆写处理）
+    const ThemeData &t = theme();
+    for (const auto &[prop, tok] : props.themeTokens) {
+        if (prop == "background") {
+            if (auto v = t.resolveToken(tok)) props.background = *v;
+        } else if (prop == "borderColor") {
+            if (auto v = t.resolveToken(tok)) props.borderColor = *v;
+        } else if (prop == "borderRadius") {
+            if (auto v = t.resolveFloat(tok)) props.borderRadius = *v;
+        } else if (prop == "hover.background") {
+            if (auto v = t.resolveToken(tok)) props.hover.background = *v;
+        } else if (prop == "hover.borderColor") {
+            if (auto v = t.resolveToken(tok)) props.hover.borderColor = *v;
+        } else if (prop == "pressed.background") {
+            if (auto v = t.resolveToken(tok)) props.pressed.background = *v;
+        } else if (prop == "pressed.borderColor") {
+            if (auto v = t.resolveToken(tok)) props.pressed.borderColor = *v;
+        }
+    }
+    resolveThemeDefaults();
 }

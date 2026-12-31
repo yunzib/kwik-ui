@@ -22,7 +22,9 @@ import kwik.platform.window;
 import kwik.render.backend;    // BackendType（KWIK_RENDER_BACKEND 显式后端选择）
 #if defined(_WIN32)
 import kwik.platform.win32_window;    // 平台窗口类型按编译平台选择
-#elif defined(__linux__)
+#elif defined(KWIK_PLATFORM_x11)
+import kwik.platform.x11_window;    // Linux X11：Xlib/XIM + Vulkan/OpenGL X11 WSI
+#elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
 import kwik.platform.wayland_window;    // Linux：原生 Wayland（xdg-shell + Vulkan WSI）
 #endif
 import kwik.app;
@@ -543,7 +545,18 @@ private:
     // 对齐偶数像素，足以验证转色）
     static void pushFrame(VideoStream &vs, PixelFormat fmt, std::uint32_t w, std::uint32_t h, std::uint32_t phase, YuvMatrix m,
                           bool full) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+        // GCC7 不支持聚合指定初始化器：低版本逐字段装配
+        FrameDesc fd;
+        fd.format = fmt;
+        fd.width = w;
+        fd.height = h;
+        fd.matrix = m;
+        fd.fullRange = full;
+        auto wr = vs.acquire(fd);
+#else
         auto wr = vs.acquire({.format = fmt, .width = w, .height = h, .matrix = m, .fullRange = full});
+#endif
         if (!wr) return;    // 池满丢帧（生产者不阻塞）
         auto pl = wr.planes();
         const std::uint32_t lineX = phase % w;
@@ -733,7 +746,9 @@ int main(int argc, char *argv[]) {
     // 由下方判空退出
 #if defined(_WIN32)
     auto window = std::make_unique<PlatformWindowWin32>();
-#elif defined(__linux__)
+#elif defined(KWIK_PLATFORM_x11)
+    auto window = std::make_unique<PlatformWindowX11>();
+#elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
     auto window = std::make_unique<PlatformWindowWayland>();
 #else
     Log::error("当前平台的窗口尚未接线");
@@ -801,8 +816,18 @@ int main(int argc, char *argv[]) {
     // 114 depth 静态声明：仅 g3d demo 用 3D mesh（G3D/loadModel），其余 demo
     // 不建全屏 depth 附件（省 4.6M @1920×1200）
     const bool need3D = argc >= 2 && std::string(argv[1]) == "g3d";
-    auto &rt = app.createRuntime(*window, {.jsPath = resolveDemo(argc, argv), .fontDirs = {"../../resources/fonts"},
-                                           .backend = backendRequested, .enable3D = need3D});
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    // GCC7 不支持聚合指定初始化器：低版本逐字段装配
+    Application::RunConfig runCfg;
+    runCfg.jsPath = resolveDemo(argc, argv);
+    runCfg.fontDirs = {"../../resources/fonts"};
+    runCfg.backend = backendRequested;
+    runCfg.enable3D = need3D;
+#else
+    Application::RunConfig runCfg{ .jsPath = resolveDemo(argc, argv), .fontDirs = {"../../resources/fonts"},
+                                   .backend = backendRequested, .enable3D = need3D };
+#endif
+    auto &rt = app.createRuntime(*window, runCfg);
 
     // ── 双树示例：dual → 第二窗口再跑一棵树（多窗口验证）──
     // 主窗按参数（默认 layer），副窗固定 glass；两树各自 JS/层树/动画/渲染线程。
@@ -810,15 +835,26 @@ int main(int argc, char *argv[]) {
     if (argc >= 2 && std::string(argv[1]) == "dual") {
 #if defined(_WIN32)
         auto win2 = std::make_unique<PlatformWindowWin32>();
-#elif defined(__linux__)
+#elif defined(KWIK_PLATFORM_x11)
+        auto win2 = std::make_unique<PlatformWindowX11>();
+#elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
         auto win2 = std::make_unique<PlatformWindowWayland>();
 #else
         std::unique_ptr<PlatformWindow> win2;    // 非 Windows/Linux 暂无可用窗口：下方判空退化为单窗口
 #endif
         if (win2 && win2->Create("KwiK UI Demo 2", 960, 640)) {
             win2->Show();
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+            // GCC7 不支持聚合指定初始化器：低版本逐字段装配
+            Application::RunConfig runCfg2;
+            runCfg2.jsPath = "../../test/ui/glass.js";
+            runCfg2.fontDirs = {"../../resources/fonts"};
+            runCfg2.backend = backendRequested;
+            app.createRuntime(*win2, runCfg2);
+#else
             app.createRuntime(*win2, {.jsPath = "../../test/ui/glass.js", .fontDirs = {"../../resources/fonts"},
                                       .backend = backendRequested});
+#endif
             static auto keepAlive2 = std::move(win2);    // 静态：存活至 app 析构之后
         } else {
             Log::error("[dual] 第二窗口创建失败，退化为单窗口");

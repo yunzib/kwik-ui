@@ -14,6 +14,7 @@
 - **同仓双构建**：一份源两种交付——cxx26 主线（GCC16 模块 + P2996 反射）；cxx17 兼容线（`packages_gen17/` 入仓快照，经典头/TU，零模块零转译零 Python，面向 C++17 工具链 / Android NDK）。详见 [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md)。
 - **Android 支持**：`KwikActivity` 薄壳（NativeActivity 子类：窗口 surface 交还框架绘制 + 全屏 SurfaceView 交给 native 渲染）与 `KwikImeBridge`（系统 IME/insets/返回）随 `classes.dex` 打包，业务仍全在 C++/JS；系统 Vulkan 渲染，cxx17 快照线交叉构建（arm64-v8a），JS 字节码嵌入单个 `libkwik-android.so`。模板 [examples/external-android](examples/external-android/)，完整手册 [docs/Android开发指南.md](docs/Android开发指南.md)。
 - **HarmonyOS 支持**：ArkTS 薄壳（`XComponent` surface，约 40 行）+ native napi 模块 `libentry.so` 自绘，Vulkan 经 `VK_OHOS_surface` / `vkCreateSurfaceOHOS` 上屏，cxx17 快照线交叉构建（arm64-v8a），JS 字节码嵌入 so；HAP 由 hvigor CLI 打包、`hap-sign-tool` 签名（无需 DevEco Studio）。模板 [examples/external-harmony](examples/external-harmony/)，完整手册 [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md)。
+- **Linux X11 支持**：原生 Xlib 窗口后端（`KWIK_PLATFORM_BACKEND=x11`）——XIM 中文输入、CLIPBOARD 剪贴板、EWMH 窗口控制与无边框拖拽区；渲染接通 Vulkan `VK_KHR_xlib_surface` 与 Desktop OpenGL 3.3 Core（X11 EGL）。完整环境/编译/运行说明见 [docs/X11用户手册.md](docs/X11用户手册.md)。
 - **Linux ARM 支持**：Buildroot 根文件系统上两条显示栈——Weston 合成器（Wayland 客户端）与 DRM/KMS 裸屏直出（Vulkan surfaceless + dma-buf 零拷贝页翻转 + evdev 触摸/键盘）；cxx17 快照线 aarch64 交叉构建，SDK 一次编译、示例独立消费。示例 [examples/external-linux-arm](examples/external-linux-arm/)（Weston）与 [examples/external-linux-arm-drm](examples/external-linux-arm-drm/)（DRM 裸屏），手册 [docs/linux-arm/Linux ARM 移植指南.md](docs/linux-arm/Linux%20ARM%20移植指南.md)。
 - 支持Debug和Release模式， 通过enableHotReload 配置启用
     - Debug： 支持ui文件热重载，实时预览

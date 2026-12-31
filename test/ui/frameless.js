@@ -64,9 +64,10 @@ export default () => {
                 hint: e.maximized ? "已最大化：双击标题栏或点 □ 还原" : "拖动标题栏移动 · 双击最大化/还原 · 边缘缩放",
             }),
         },
-        View({ width: ws.width, height: ws.height, background: "#0F172A" }, [
+        // 外层用 100% 跟随窗口尺寸：最大化/缩放后自绘标题栏与内容铺满整个客户区
+        View({ width: "100%", height: "100%", background: "#0F172A" }, [
             // ── 自绘标题栏（拖拽区在标题栏空白处；按钮区域不计入）──
-            Flex({ direction: "row", height: TITLEBAR_H, background: "#1E293B" }, [
+            Flex({ direction: "row", height: TITLEBAR_H, width: "100%", background: "#1E293B" }, [
                 Text({ text: "KwiK UI · Frameless", fontSize: 14, color: "#E2E8F0", margin: [11, 12, 0, 0] }),
                 View({ flexGrow: 1 }),
                 ctrlBtn("—", "#334155", () => minimizeWindow()),
@@ -74,7 +75,7 @@ export default () => {
                 ctrlBtn("×", "#DC2626", () => closeWindow()),
             ]),
             // ── 内容区 ──
-            View({ padding: [24, 24, 24, 24] }, [
+            View({ width: "100%", padding: [24, 24, 24, 24] }, [
                 Text({ text: "无边框窗口（Borderless）", fontSize: 22, color: "#F1F5F9", margin: [8, 0, 8, 0] }),
                 Text({ text: ref(st, "hint"), fontSize: 13, color: "#94A3B8", margin: [8, 0, 20, 0] }),
                 Flex({ direction: "row", gap: 12 }, [

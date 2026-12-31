@@ -29,6 +29,10 @@ if(NOT KWIK_PLATFORM_BACKEND)
     endif()
 endif()
 
+# ── 渲染后端选项（与主线 packages/render/CMakeLists.txt 同默认）──────────
+option(KWIK_RENDER_VULKAN "Enable Vulkan rendering backend" ON)
+option(KWIK_RENDER_OPENGL "Enable desktop OpenGL 3.3 Core backend" OFF)
+
 # ── 分层库（源 = 快照 TU；链接表镜像各包 CMakeLists）────────
 file(GLOB_RECURSE G17_UTILS_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/utils/*.gen.cpp")
 file(GLOB_RECURSE G17_TERNMATH_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/ternmath/*.gen.cpp")
@@ -36,6 +40,16 @@ file(GLOB_RECURSE G17_CORE_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/core/*.
 file(GLOB_RECURSE G17_EVENT_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/event/*.gen.cpp")
 file(GLOB_RECURSE G17_PLATFORM_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/platform/*.gen.cpp")
 file(GLOB_RECURSE G17_RENDER_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/render/*.gen.cpp")
+# render 后端按开关过滤（快照树含全部后端实现，只编启用的后端；镜像主线条件编源）
+list(FILTER G17_RENDER_SOURCES EXCLUDE REGEX "/render/src/(vulkan|gl)/")
+if(KWIK_RENDER_VULKAN)
+    file(GLOB_RECURSE G17_VULKAN_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/render/src/vulkan/*.gen.cpp")
+    list(APPEND G17_RENDER_SOURCES ${G17_VULKAN_SOURCES})
+endif()
+if(KWIK_RENDER_OPENGL)
+    file(GLOB G17_GL_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/render/src/gl/*.gen.cpp")
+    list(APPEND G17_RENDER_SOURCES ${G17_GL_SOURCES})
+endif()
 file(GLOB_RECURSE G17_ENGINE_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/engine/*.gen.cpp")
 file(GLOB_RECURSE G17_ELEMENT_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/element/*.gen.cpp")
 file(GLOB_RECURSE G17_BRIDGE_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/bridge/*.gen.cpp")
@@ -72,8 +86,9 @@ target_compile_features(TernMath PUBLIC cxx_std_17)
 # 头路径与 Dependencies vendored 布局一致；vendored 库本体仍按各包
 # target_link_libraries 链接（此处只管编译期 include）。
 add_library(kwik17_gen_deps INTERFACE)
-# 桌面/Android 经 SDK 取 Vulkan 头；鸿蒙由 NDK sysroot 自带（不混入 host 头）
-if(NOT OHOS AND NOT CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+# 桌面/Android 经 SDK 取 Vulkan 头；鸿蒙由 NDK sysroot 自带（不混入 host 头）；
+# GL-only 构建（KWIK_RENDER_VULKAN=OFF）不需 Vulkan 头
+if(KWIK_RENDER_VULKAN AND NOT OHOS AND NOT CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     find_package(Vulkan)
 endif()
 target_include_directories(kwik17_gen_deps INTERFACE
@@ -127,6 +142,11 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/cursor-shape-v1-protocol.c"
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/text-input-unstable-v3-protocol.c"
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/tablet-unstable-v2-protocol.c")
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "x11")
+    # X11 原生后端：Xlib 建窗/事件 + XIM 输入法 + 剪贴板/EWMH
+    find_package(X11 REQUIRED)
+    target_link_libraries(kwik_platform PRIVATE ${X11_LIBRARIES})
+    target_include_directories(kwik_platform PRIVATE ${X11_INCLUDE_DIR})
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     # KMS 直出：libdrm（connector/mode/dumb buffer/页翻转）
     find_package(PkgConfig REQUIRED)
@@ -142,27 +162,52 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "android")
         "${CMAKE_ANDROID_NDK}/sources/android/native_app_glue")
     target_link_libraries(kwik_platform PRIVATE android log)
 endif()
+# platform 后端宏 PUBLIC 下发：调用方（example/快照 platform.h）按
+# KWIK_PLATFORM_<backend> 选择具体窗口类型
+target_compile_definitions(kwik_platform PUBLIC KWIK_PLATFORM_${KWIK_PLATFORM_BACKEND})
 
 # ── render：后端链接 + 着色器生成（shaders.cmake 按 kwik_render 挂接）──
-if(ANDROID)
-    # 交叉编译：host 的 vulkan-1.lib 不适用——直接链 NDK 系统库
-    # libvulkan.so（Android 7.0+ 自带，NDK 头 + -lvulkan）
-    target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz vulkan)
-elseif(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
-    # 鸿蒙：系统 libvulkan.so（Vulkan 1.4 接口面，实际能力由 GPU 驱动决定）；
-    # VK_USE_PLATFORM_OHOS 暴露 vkCreateSurfaceOHOS / VK_OHOS_surface
-    target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz vulkan)
-    target_compile_definitions(kwik_render PRIVATE VK_USE_PLATFORM_OHOS=1)
-else()
-    find_package(Vulkan REQUIRED)
-    target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz Vulkan::Vulkan)
+target_link_libraries(kwik_render PRIVATE kwik_core kwik_platform freetype harfbuzz)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(kwik_render PRIVATE ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_VULKAN)
+if(KWIK_RENDER_VULKAN)
+    if(ANDROID)
+        # 交叉编译：host 的 vulkan-1.lib 不适用——直接链 NDK 系统库
+        # libvulkan.so（Android 7.0+ 自带，NDK 头 + -lvulkan）
+        target_link_libraries(kwik_render PRIVATE vulkan)
+    elseif(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+        # 鸿蒙：系统 libvulkan.so（Vulkan 1.4 接口面，实际能力由 GPU 驱动决定）；
+        # VK_USE_PLATFORM_OHOS 暴露 vkCreateSurfaceOHOS / VK_OHOS_surface
+        target_link_libraries(kwik_render PRIVATE vulkan)
+        target_compile_definitions(kwik_render PRIVATE VK_USE_PLATFORM_OHOS=1)
+    else()
+        find_package(Vulkan REQUIRED)
+        target_link_libraries(kwik_render PRIVATE Vulkan::Vulkan)
+    endif()
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_VULKAN)
+endif()
+if(KWIK_RENDER_OPENGL)
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_OPENGL)
+    target_include_directories(kwik_render PRIVATE
+        "${PROJECT_SOURCE_DIR}/third_party/khronos"
+        "${PROJECT_SOURCE_DIR}/packages/render/gl/generated")
+endif()
 if(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     # DRM：Wayland WSI 分支编译掉，Vulkan 走 surfaceless + dma-buf
     target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_DRM=1)
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "x11")
+    # X11：Vulkan WSI 走 VK_KHR_xlib_surface，OpenGL 走 X11 EGL
+    find_package(X11 REQUIRED)
+    target_link_libraries(kwik_render PRIVATE ${X11_LIBRARIES})
+    target_include_directories(kwik_render PRIVATE ${X11_INCLUDE_DIR})
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_X11=1)
+    # VK_USE_PLATFORM_XLIB_KHR 不全局定义（避免 vulkan.h 向全部 render TU 注入
+    # X11/Xlib.h 宏污染）；vulkan_context.cpp 按需显式包含 vulkan_xlib.h
 endif()
-include("${PROJECT_SOURCE_DIR}/packages/render/shaders.cmake")
+if(KWIK_RENDER_VULKAN)
+    include("${PROJECT_SOURCE_DIR}/packages/render/shaders.cmake")
+endif()
 
 # ── app / 聚合 ──────────────────────────────────────────────
 target_link_libraries(kwik_app PRIVATE
@@ -289,7 +334,8 @@ enable_testing()
 if(NOT ANDROID)
     add_executable(example "${KWIK_GEN17}/test/example.cpp")
     target_link_libraries(example PRIVATE kwik kwik17_gen_deps)
-    target_compile_definitions(example PRIVATE KWIK_HAVE_CHART KWIK_HAVE_GAUGE KWIK_HAVE_TREND)
+    target_compile_definitions(example PRIVATE KWIK_HAVE_CHART KWIK_HAVE_GAUGE KWIK_HAVE_TREND
+        KWIK_PLATFORM_${KWIK_PLATFORM_BACKEND})
     if(TARGET kwik_ext_codeeditor)
         target_compile_definitions(example PRIVATE KWIK_HAVE_CODEEDITOR)
     endif()

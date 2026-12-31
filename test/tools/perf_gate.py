@@ -84,11 +84,14 @@ def main():
 
     t0 = time.time()
     try:
-        p = subprocess.run([exe, "perf"], capture_output=True, text=True,
-                           timeout=timeout, env=env, errors="replace")
-        rc, out = p.returncode, p.stdout + p.stderr
+        # Python 3.6 兼容：不使用 3.7+ 的 capture_output/text/errors 参数
+        p = subprocess.run([exe, "perf"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=timeout, env=env)
+        rc, out = p.returncode, (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired as e:
-        out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode(errors="replace")
+        so = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode(errors="replace")
+        se = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode(errors="replace")
+        out = so + se
         print(f"perf_gate FAIL: 超时（{timeout}s）\n{out[-1500:]}")
         return 1
     secs = time.time() - t0

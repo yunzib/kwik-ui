@@ -2,6 +2,17 @@
 
 # 0.6.57 — 2027-01-01
 
+### 新增（Linux X11 平台后端 / 用户手册）
+- **X11 平台窗口后端**：新增 `PlatformWindowX11`（`packages/platform/window_x11.cppm` + `src/window_x11.cpp` + `src/input_x11.h`）——Xlib 建窗/事件泵、XIM 输入法（`XOpenIM`/`XCreateIC(XIMPreeditNothing|XIMStatusNothing)` + `Xutf8LookupString` → `RawEvent::TextInput` 逐码点 UTF-8 提交）、CLIPBOARD selection 剪贴板（`UTF8_STRING`/`text/plain` + 自定义 atom）、EWMH `_NET_WM_STATE` 最大化/全屏/最小化、`_NET_WM_MOVERESIZE` 无边框拖拽/边缘缩放、`_NET_WM_WORKAREA` 工作区、`XCreateFontCursor` 光标；`GetNativeHandle()` 交出 `X11NativeHandle{Display*, Window}`。
+- **X11 Vulkan WSI**：`vulkan_context.cpp` 按 `KWIK_RENDER_X11` 选择 `VK_KHR_xlib_surface`（`vkCreateXlibSurfaceKHR`），保持 Wayland/DRM 分支互不污染。
+- **X11 OpenGL 后端**：`GLBackend` Linux EGL 路径扩展 X11 平台（`EGL_PLATFORM_X11_KHR` + X11NativeHandle），与 Wayland EGL 共用 dlopen loader；cxx17 构建同步接通 `KWIK_RENDER_OPENGL` 后端源与编译定义。
+- **构建与工具链兼容**：`KWIK_PLATFORM_${KWIK_PLATFORM_BACKEND}` 改为 PUBLIC 下发；cxx17 新增 `KWIK_RENDER_VULKAN`/`KWIK_RENDER_OPENGL` 选项与后端源过滤；GCC7/8 兼容层（`kwik::fs` 映射 GCC7 experimental/filesystem 并补 `weaklyCanonical`/`lexicallyNormal`、`formatShortestDouble` 替代浮点 `std::to_chars`、`<charconv>` 条件包含、日志 `source_location` 模板特化、designated initializer 兼容、`propKeyOf` cxx17 哨兵返回）；transpile/sync 脚本兼容 Python 3.6。
+- **X11 Vulkan 呈现验证与格式协商修复**：Vulkan swapchain 格式改为从 surface 支持列表协商（优先 `R8G8B8A8_UNORM`，Mesa X11 仅提供 `B8G8R8A8_*` 时选 `B8G8R8A8_UNORM`），不再硬指定未列出的 RGBA8；`KWIK_CAPTURE` 回读支持 RGBA8/BGRA8。配合本地构建的 Mesa 20.3.5 lavapipe 软件 ICD 完成 Vulkan 运行呈现验证（offscreen 10 帧 errors=0，可见窗口截图与 swapchain 回读逐像素一致）。
+- **X11 OpenGL 缩放/最大化修复**：`gl_backend.cpp` 保存 X11 Window XID；`resize()` 在 X11 下释放上下文绑定、按新窗口尺寸重建 EGL window surface 并用原 EGLContext 重新 `makeCurrent`（再重建 FBO），解决 Mesa 18 EGLSurface 固定初始尺寸导致的最大化右侧/底部黑边与缩放内容不跟随。
+- **X11 无边框拖拽修复与健壮性**：`sendMoveResize` 在发 EWMH `_NET_WM_MOVERESIZE` 前调用 `XUngrabPointer` 释放 ButtonPress 隐式指针抓取，修复 GNOME/Mutter 下标题栏拖动、双击最大化与 6px 边缘缩放不生效；`GetScreenWorkArea` 在 Create 前调用也会先完成 `XInitThreads`/错误处理初始化并修复空输出指针解引用；`EnterNotify` 补更新悬停光标。`test/ui/frameless.js` 外层与标题栏/内容区改为 100% 宽高跟随窗口，修复最大化后自绘内容停在左上角 1280×800、其余区域空白的现象。
+- **测试工具 Python 3.6 兼容**：`test/tools/smoke.py` / `golden.py` / `perf_gate.py` 去掉 Python 3.7+ 的 `subprocess.run(capture_output/text)` 参数，改用 `stdout/stderr=PIPE + universal_newlines`（`golden.py` 类型注解改字符串形式），Ubuntu 18.04 系统 Python 3.6 可直接运行。
+- **文档**：新增 `docs/X11用户手册.md`（环境配置/CMake 4.3.2 安装/编译配置/运行/常见问题/验证记录/本地 lavapipe 软件 ICD 构建与补丁说明 §6.1）；README、README.en、`docs/渲染后端选择指南.md` 补 X11 支持说明。
+
 ### 新增（Linux Wayland IME / 候选窗定位）
 - **Wayland 输入法协议接线**：`PlatformWindowWayland` 绑定 `zwp_text_input_manager_v3` 并为 seat 创建 `zwp_text_input_v3`；实现 `ShowKeyboard`/`HideKeyboard`/`SetImeTextCallback`。按 `TextInputTraits` 下发 enable/disable、`set_surrounding_text`（cursor=selectionEnd、anchor=selectionStart；超 4000 字节按光标裁剪并保持 UTF-8 边界）、`set_text_change_cause`、`set_content_type`（password→`hidden_text|sensitive_data` + `password`，number→`number`，multiline→`multiline`）与 `set_cursor_rectangle`（窗口逻辑坐标，候选窗跟随光标）；`done` 按协议顺序结算 `commit_string`/`delete_surrounding_text`，维护镜像文本与选区并经 `ImeTextCallback` 回送焦点编辑器；`enter/leave` 状态失效重发、`done.serial` 与已发 commit 计数对齐、同快照去重；合成器缺该扩展时回落应用内键盘。
 - **Wayland 协议生成代码**：`third_party/wayland-protocols/` 增加 `text-input-unstable-v3` 客户端生成代码并接线 CMake。

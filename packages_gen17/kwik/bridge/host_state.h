@@ -31,6 +31,9 @@ public:
     /** 查询命名 State 是否存在 */
     static bool has(JSContext *ctx, const std::string &name);
 
+    /** 本 JSContext 当前注册的 HostState 数量（gcStats 树适配观测面用） */
+    static std::size_t count(JSContext *ctx);
+
     /** 直接写顶层标量；返回 false = 未注册/写入失败 */
     static bool setNumber(JSContext *ctx, const std::string &name, const std::string &key, double value);
     static bool setBool(JSContext *ctx, const std::string &name, const std::string &key, bool value);

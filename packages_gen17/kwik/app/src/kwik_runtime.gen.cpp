@@ -34,6 +34,7 @@
 #include "kwik/bridge/host_state.h"
 #include "kwik/bridge/host_prop.h"
 #include "kwik/engine/channel.h"
+#include "kwik/engine/vm_callbacks.h"
 #include "kwik/core/task_queue.h"
 #include "kwik/render/text/text_types.h"
 #include "kwik/render/text/text_render_pipeline.h"
@@ -42,6 +43,8 @@
 #include "kwik/core/timer.h"
 
 #include "kwik/std_umbrella.h"
+
+#include "kwik/compat.h"    // kwik::print/println（KWIK_DUMP_TREE 布局 dump）
 
 // ============================================================================
 // 字节码模块表注册（自 application.cpp 迁入——仅 KwikRuntime::init 消费）
@@ -112,32 +115,90 @@ private:
 // ============================================================================
 // 构造 / 析构 / 生命周期
 // ============================================================================
+// GCC7 兼容：低版本逐字段装配 RenderThreadConfig；GCC8+ 保留聚合指定初始化器
+static RenderThreadConfig makeRenderThreadConfig(const KwikRuntime::Config &config,
+                                                 TextRenderPipeline *pipeline) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    RenderThreadConfig cfg;
+    cfg.backendType = config.backend;
+    cfg.initialWidth = config.width;
+    cfg.initialHeight = config.height;
+    cfg.enable3D = config.enable3D;
+    cfg.textPipeline = pipeline;
+    cfg.callbacks.onError = [](const std::string &e) { Log::error("渲染线程错误: {}", e); };
+    cfg.callbacks.onStarted = []() { Log::info("渲染线程启动"); };
+    cfg.callbacks.onStopped = []() { Log::info("渲染线程停止"); };
+    return cfg;
+#else
+    return RenderThreadConfig{
+        .backendType = config.backend,
+        .initialWidth = config.width,
+        .initialHeight = config.height,
+        .enable3D = config.enable3D,
+        .textPipeline = pipeline,
+        .callbacks = {
+            .onError = [](const std::string &e) { Log::error("渲染线程错误: {}", e); },
+            .onStarted = []() { Log::info("渲染线程启动"); },
+            .onStopped = []() { Log::info("渲染线程停止"); },
+        },
+    };
+#endif
+}
+
 KwikRuntime::KwikRuntime(PlatformWindow &window, const Config &config)
     : window_(window), config_(config), textPipeline_(),
-      renderThread_(window,
-                    RenderThreadConfig{
-                        .backendType = config.backend,
-                        .initialWidth = config.width,
-                        .initialHeight = config.height,
-                        .enable3D = config.enable3D,
-                        .textPipeline = &textPipeline_,
-                        .callbacks = {
-                            .onError = [](const std::string &e) { Log::error("渲染线程错误: {}", e); },
-                            .onStarted = []() { Log::info("渲染线程启动"); },
-                            .onStopped = []() { Log::info("渲染线程停止"); },
-                        },
-                    }),
+      renderThread_(window, makeRenderThreadConfig(config, &textPipeline_)),
       jsCtx_{},
       clipSvc_(std::make_unique<RuntimeClipboardService>(window)),
       selectionSvc_(std::make_unique<TextSelectionService>()) {}
 
 KwikRuntime::~KwikRuntime() { teardown(); }
 
+RuntimeServices KwikRuntime::runtimeServices() const {
+    return RuntimeServices{
+        const_cast<BindingRegistry *>(&bindingRegistry_),
+        const_cast<PlatformWindow *>(&window_),
+        const_cast<RenderThread *>(&renderThread_),
+        const_cast<ClipboardService *>(clipSvc_.get()),
+        const_cast<SourceRegistry *>(&sources_),
+    };
+}
+
+void KwikRuntime::runScopedNow(std::function<void()> task) {
+    RuntimeScope scope(runtimeServices(), this);
+    TextRenderPipeline::Scope textScope(textPipeline_);
+    if (task) task();
+}
+
+std::function<void(std::function<void()>)> KwikRuntime::makeTaskDispatch() {
+    auto token = alive_;
+    TaskQueue *q = taskQueue_;
+    return [this, token, q](std::function<void()> task) {
+        if (!token->load(std::memory_order_acquire)) return;
+        auto run = [this, token, task = std::move(task)]() mutable {
+            if (!token->load(std::memory_order_acquire)) return;
+            runScopedNow(std::move(task));
+        };
+        if (q) {
+            q->post(std::move(run));
+        } else {
+            run();
+        }
+    };
+}
+
 void KwikRuntime::teardown() {
     if (teardownDone_) return;
     teardownDone_ = true;
+    alive_->store(false, std::memory_order_release);    // 待执行任务/回调先失效
     TextRenderPipeline::Scope textScope(textPipeline_);
+    RuntimeScope runtimeScope(runtimeServices(), this);
     window_.HideKeyboard();    // 运行时关闭：先收系统输入法，避免面板悬留
+    // 摘窗口侧回调：窗口由调用方持有，可能活过运行时（关闭后不再回调本对象）
+    window_.SetRawEventCallback(nullptr);
+    window_.SetModalLoopPump(nullptr);
+    window_.SetImeTextCallback(nullptr);
+    window_.SetInsetsCallback(nullptr);
     // ① 先摘本树纹理域并停渲染线程：摘域向本后端入队销毁（线程安全，
     //    只清本树域并摘除域键）；随后渲染线程停机路径解绑本窗口文本域并
     //    销毁后端（cleanup 在渲染线程内完成，避免 UI 线程触碰已释放后端）。
@@ -146,13 +207,11 @@ void KwikRuntime::teardown() {
     }
     renderThread_.stop(true);    // 停机路径解绑本窗口文本域并销毁后端
     renderThread_.setTextPipeline(nullptr);
-    // ② 按契约顺序释放 JS/树绑定服务
+    // ② 按契约顺序释放 JS/树绑定服务（含本树归属 CoreTimer/上下文回调）
     teardownJsBoundRuntime();
     // 树/适配器已随 teardown 摘除；最终释放本运行时数据源
     sources_.clear();
     Channel::shutdown(jsCtx_.getPtr());
-    // 注：CoreTimer 全局不清场（多树防误杀，防线为组件析构 clear）；
-    //     stopAll 仅 Application 进程退出时调用一次
 }
 
 // ============================================================================
@@ -180,15 +239,18 @@ std::int64_t KwikRuntime::takeDataStampNs() {
 }
 
 bool KwikRuntime::StateHandle::setNumber(std::string_view key, double value) {
-    if (!rt_) return false;
+    if (!rt_ || !rt_->alive_->load(std::memory_order_acquire)) return false;
     const std::int64_t stampNs = steadyNowNs();
-    auto apply = [rt = rt_, name = name_, key = std::string(key), value, stampNs]() {
+    auto token = rt_->alive_;
+    auto apply = [rt = rt_, token, name = name_, key = std::string(key), value, stampNs]() {
+        if (!token->load(std::memory_order_acquire)) return;
+        RuntimeScope scope(rt->runtimeServices(), rt);
         TextRenderPipeline::Scope textScope(rt->textPipeline());
         HostStateRegistry::setNumber(rt->jsContext().getPtr(), name, key, value);
         rt->markDataWriteNs(stampNs);
     };
     if (auto *q = rt_->taskQueue(); q && !q->isMainThread()) {
-        q->post(std::move(apply));
+        q->post([apply = std::move(apply)]() { apply(); });
         return true;
     }
     apply();
@@ -196,15 +258,18 @@ bool KwikRuntime::StateHandle::setNumber(std::string_view key, double value) {
 }
 
 bool KwikRuntime::StateHandle::setBool(std::string_view key, bool value) {
-    if (!rt_) return false;
+    if (!rt_ || !rt_->alive_->load(std::memory_order_acquire)) return false;
     const std::int64_t stampNs = steadyNowNs();
-    auto apply = [rt = rt_, name = name_, key = std::string(key), value, stampNs]() {
+    auto token = rt_->alive_;
+    auto apply = [rt = rt_, token, name = name_, key = std::string(key), value, stampNs]() {
+        if (!token->load(std::memory_order_acquire)) return;
+        RuntimeScope scope(rt->runtimeServices(), rt);
         TextRenderPipeline::Scope textScope(rt->textPipeline());
         HostStateRegistry::setBool(rt->jsContext().getPtr(), name, key, value);
         rt->markDataWriteNs(stampNs);
     };
     if (auto *q = rt_->taskQueue(); q && !q->isMainThread()) {
-        q->post(std::move(apply));
+        q->post([apply = std::move(apply)]() { apply(); });
         return true;
     }
     apply();
@@ -212,15 +277,18 @@ bool KwikRuntime::StateHandle::setBool(std::string_view key, bool value) {
 }
 
 bool KwikRuntime::StateHandle::setString(std::string_view key, std::string value) {
-    if (!rt_) return false;
+    if (!rt_ || !rt_->alive_->load(std::memory_order_acquire)) return false;
     const std::int64_t stampNs = steadyNowNs();
-    auto apply = [rt = rt_, name = name_, key = std::string(key), value = std::move(value), stampNs]() {
+    auto token = rt_->alive_;
+    auto apply = [rt = rt_, token, name = name_, key = std::string(key), value = std::move(value), stampNs]() {
+        if (!token->load(std::memory_order_acquire)) return;
+        RuntimeScope scope(rt->runtimeServices(), rt);
         TextRenderPipeline::Scope textScope(rt->textPipeline());
         HostStateRegistry::setString(rt->jsContext().getPtr(), name, key, value);
         rt->markDataWriteNs(stampNs);
     };
     if (auto *q = rt_->taskQueue(); q && !q->isMainThread()) {
-        q->post(std::move(apply));
+        q->post([apply = std::move(apply)]() { apply(); });
         return true;
     }
     apply();
@@ -228,10 +296,13 @@ bool KwikRuntime::StateHandle::setString(std::string_view key, std::string value
 }
 
 bool KwikRuntime::setPropNumber(const char *id, const char *prop, double value) {
-    if (!id || !prop) return false;
+    if (!id || !prop || !alive_->load(std::memory_order_acquire)) return false;
     std::string sid = id, sprop = prop;
     const std::int64_t stampNs = steadyNowNs();
-    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), value, stampNs]() {
+    auto token = alive_;
+    auto apply = [this, token, sid = std::move(sid), sprop = std::move(sprop), value, stampNs]() {
+        if (!token->load(std::memory_order_acquire)) return false;
+        RuntimeScope scope(runtimeServices(), this);
         TextRenderPipeline::Scope textScope(textPipeline_);
         const bool ok = HostProp::setNumber(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), value);
         if (ok) markDataWriteNs(stampNs);
@@ -245,10 +316,13 @@ bool KwikRuntime::setPropNumber(const char *id, const char *prop, double value) 
 }
 
 bool KwikRuntime::setPropBool(const char *id, const char *prop, bool value) {
-    if (!id || !prop) return false;
+    if (!id || !prop || !alive_->load(std::memory_order_acquire)) return false;
     std::string sid = id, sprop = prop;
     const std::int64_t stampNs = steadyNowNs();
-    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), value, stampNs]() {
+    auto token = alive_;
+    auto apply = [this, token, sid = std::move(sid), sprop = std::move(sprop), value, stampNs]() {
+        if (!token->load(std::memory_order_acquire)) return false;
+        RuntimeScope scope(runtimeServices(), this);
         TextRenderPipeline::Scope textScope(textPipeline_);
         const bool ok = HostProp::setBool(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), value);
         if (ok) markDataWriteNs(stampNs);
@@ -262,10 +336,13 @@ bool KwikRuntime::setPropBool(const char *id, const char *prop, bool value) {
 }
 
 bool KwikRuntime::setPropString(const char *id, const char *prop, const char *value) {
-    if (!id || !prop || !value) return false;
+    if (!id || !prop || !value || !alive_->load(std::memory_order_acquire)) return false;
     std::string sid = id, sprop = prop, sval = value;
     const std::int64_t stampNs = steadyNowNs();
-    auto apply = [this, sid = std::move(sid), sprop = std::move(sprop), sval = std::move(sval), stampNs]() {
+    auto token = alive_;
+    auto apply = [this, token, sid = std::move(sid), sprop = std::move(sprop), sval = std::move(sval), stampNs]() {
+        if (!token->load(std::memory_order_acquire)) return false;
+        RuntimeScope scope(runtimeServices(), this);
         TextRenderPipeline::Scope textScope(textPipeline_);
         const bool ok = HostProp::setString(jsCtx_.getPtr(), sid.c_str(), sprop.c_str(), sval.c_str());
         if (ok) markDataWriteNs(stampNs);
@@ -309,17 +386,17 @@ void KwikRuntime::teardownJsBoundRuntime() {
     selectionSvc_->clear();
     // 会话订阅不在此清场：Keyboard 实例随树析构时经 dtor→deactivate 退订
     // （会话声明序早于 tree_，整个树析构期存活）；零强制关闭、零多余回调
-    // 整树即将重建/销毁：绑定注册表的 View* 条目全部随之悬空，必须清空
-    // （reconcile 路径逐节点显式 unbind 自洽，但 HMR 整树 reset 与退出
-    // 不走 reconcile——残留条目在 State 地址复用时 notify 直写已释放内存）
+    // 整树先显式销毁（expr 槽/绑定反向引用在 ctx 与注册表存活期释放），
+    // 再清空绑定注册表：残留条目不会在 State 地址复用时悬空。
+    tree_.reset();
     bindingRegistry_.clear();
     HostStateRegistry::clear(jsCtx_.getPtr());    // 宿主 State 句柄随本树注销
     // 旧树的 Source 适配器即将析构；先摘回调（数据源本身跨 HMR 保留）
     sources_.clearAttachments();
-    setRegisteredSourceRegistry(nullptr);
-    setRegisteredWindow(nullptr);    // JS 视口查询面同步离场（窗口归属本运行时）
-    setRegisteredFrameStats(nullptr);    // JS 帧统计出口同步离场
-    setRegisteredClipboard(nullptr);    // JS 剪贴板出口同步离场
+    // 清本上下文回调（render/rootScope/incremental 捕获 this，防 HMR/teardown 悬垂）
+    clear_context_callbacks(jsCtx_.getPtr());
+    // 仅清本运行时归属的定时器（不误伤其他树/进程级宿主定时器）
+    CoreTimer::clearOwner(this);
 }
 
 // ============================================================================
@@ -329,6 +406,8 @@ bool KwikRuntime::init() {
     // 本窗口文本域作用域：init 内全部 TextRenderPipeline::instance() 解析到
     // 本运行时独立域（共享字体表，独立字形缓存/图集/上传队列/DPI 上下文）
     TextRenderPipeline::Scope textScope(textPipeline_);
+    // 本运行时服务作用域：桥面/JS 回调/定时器归属均解析到本运行时
+    RuntimeScope runtimeScope(runtimeServices(), this);
     // ① 渲染线程：启动前显式注入本窗口文本域（线程内后端初始化后绑定）
     renderThread_.setTextPipeline(&textPipeline_);
     if (!renderThread_.start()) {
@@ -370,20 +449,7 @@ bool KwikRuntime::init() {
         relayoutTree(layoutSize());
         errorPageMode_ = true;
         // Channel 对称初始化（teardown 释放路径期望有绑定实例）
-        Channel::init(
-            jsCtx_.getPtr(),
-            [this](std::function<void()> task) {
-                if (taskQueue_) {
-                    taskQueue_->post([this, task = std::move(task)]() mutable {
-                        TextRenderPipeline::Scope textScope(textPipeline_);
-                        task();
-                    });
-                } else {
-                    TextRenderPipeline::Scope textScope(textPipeline_);
-                    task();
-                }
-            },
-            taskQueue_);
+        Channel::init(jsCtx_.getPtr(), makeTaskDispatch(), taskQueue_);
         needsRedraw_ = true;
         return true;
     }
@@ -395,38 +461,13 @@ bool KwikRuntime::init() {
         relayoutTree(layoutSize());
         errorPageMode_ = true;
         // Channel 仍初始化：teardown 对称释放 + 错误页模式 tick 不触碰其面
-        Channel::init(
-            jsCtx_.getPtr(),
-            [this](std::function<void()> task) {
-                if (taskQueue_) {
-                    taskQueue_->post([this, task = std::move(task)]() mutable {
-                        TextRenderPipeline::Scope textScope(textPipeline_);
-                        task();
-                    });
-                } else {
-                    TextRenderPipeline::Scope textScope(textPipeline_);
-                    task();
-                }
-            },
-            taskQueue_);
+        Channel::init(jsCtx_.getPtr(), makeTaskDispatch(), taskQueue_);
         needsRedraw_ = true;
         return true;
     };
     // ⑤a 窗口/数据源查询面提前接线：JS 模块顶层（evalFile/字节码初始化）
-    // 即可使用 getWindowSize/getViewport 与 getSourceSnapshot
-    sources_.setDispatch([this](std::function<void()> task) {
-        if (taskQueue_) {
-            taskQueue_->post([this, task = std::move(task)]() mutable {
-                TextRenderPipeline::Scope textScope(textPipeline_);
-                task();
-            });
-        } else {
-            TextRenderPipeline::Scope textScope(textPipeline_);
-            task();
-        }
-    });
-    setRegisteredSourceRegistry(&sources_);
-    setRegisteredWindow(&window_);
+    // 即可使用 getWindowSize/getViewport 与 getSourceSnapshot（RuntimeScope 提供）
+    sources_.setDispatch(makeTaskDispatch());
 
     if (config_.enableHotReload) {
         if (!jsCtx_.evalFile(config_.jsPath.c_str())) {
@@ -448,12 +489,7 @@ bool KwikRuntime::init() {
         }
     }
 
-    // ⑤ 注册增量更新：绑定注册表
-    setRegisteredRegistry(&bindingRegistry_);
-    setRegisteredWindow(&window_);    // JS 视口查询面（getWindowSize/getViewport）
-    setRegisteredFrameStats(&renderThread_);    // JS 帧统计出口（frameStats）
-    setRegisteredClipboard(clipSvc_.get());    // JS 剪贴板出口（setClipboardText，树服务槽适配器）
-    setRegisteredSourceRegistry(&sources_);    // Native Source（HMR 后仍保留数据）
+    // ⑤ 增量更新/窗口/帧统计/剪贴板/数据源均由 RuntimeScope 路由到本运行时
 
     // ⑥ 解析 View 树
     tree_ = ElementParser::parse(jsCtx_.getPtr(), jsCtx_.getRootView());
@@ -484,6 +520,7 @@ bool KwikRuntime::init() {
 
     // ⑦ measure 循环 + layout
     relayoutTree(layoutSize());
+    dumpTreeIfRequested();    // KWIK_DUMP_TREE 布局 dump（首屏布局完成后一次）
 
     // 预创建所有 Image 纹理：首屏图片当帧就绪（资源通道入队线程安全，
     // 渲染线程帧首批量上传，无 UI 线程 GPU 提交）
@@ -514,8 +551,10 @@ bool KwikRuntime::init() {
 
     // 系统 IME 最终文本回送（Android/HarmonyOS 隐藏编辑视图 → 焦点编辑器）。
     // 平台在自身事件泵线程调用，与本运行时 tick 同线程（Android PollEvents）。
-    window_.SetImeTextCallback([this](const std::string &text, std::size_t selStart, std::size_t selEnd,
-                                      bool textChanged) {
+    window_.SetImeTextCallback([this, token = alive_](const std::string &text, std::size_t selStart,
+                                                      std::size_t selEnd, bool textChanged) {
+        if (!token->load(std::memory_order_acquire)) return;
+        RuntimeScope scope(runtimeServices(), this);
         TextRenderPipeline::Scope textScope(textPipeline_);
         if (EventTarget *t = eventRouter_.focusManager().focused())
             t->applyImeText(text, selStart, selEnd, textChanged);
@@ -534,20 +573,7 @@ bool KwikRuntime::init() {
     ElementParser::firePendingMounts(tree_.get());
 
     // ⑨ Channel（绑本树 ctx；taskQueue 由 Application 注入的进程级队列）
-    Channel::init(
-        jsCtx_.getPtr(),
-        [this](std::function<void()> task) {
-                if (taskQueue_) {
-                    taskQueue_->post([this, task = std::move(task)]() mutable {
-                        TextRenderPipeline::Scope textScope(textPipeline_);
-                        task();
-                    });
-                } else {
-                    TextRenderPipeline::Scope textScope(textPipeline_);
-                    task();
-                }
-            },
-        taskQueue_);
+    Channel::init(jsCtx_.getPtr(), makeTaskDispatch(), taskQueue_);
 
     needsRedraw_ = true;    // 首帧必画
     return true;
@@ -578,8 +604,25 @@ void KwikRuntime::refreshInputSession() {
 // tick — 一帧的树内处理（原 Application::run 主循环树内段平移）
 // 返回值：true=本帧渲染了（调用方勿休眠）；false=静止（可短休眠）
 // ============================================================================
+void KwikRuntime::pollEvents() {
+    if (!alive_->load(std::memory_order_acquire)) return;
+    RuntimeScope scope(runtimeServices(), this);
+    TextRenderPipeline::Scope textScope(textPipeline_);
+    eventRouter_.poll();
+}
+
+void KwikRuntime::dispatchRawEvent(const RawEvent &rawEvent) {
+    if (!alive_->load(std::memory_order_acquire)) return;
+    RuntimeScope scope(runtimeServices(), this);
+    TextRenderPipeline::Scope textScope(textPipeline_);
+    jsCtx_.resetExecWatchdog();    // 事件回调 JS 共享 1s 预算（防死循环冻结）
+    eventRouter_.feedRawEvent(rawEvent);
+}
+
 bool KwikRuntime::tick(bool hotReloadEnabled) {
+    if (!alive_->load(std::memory_order_acquire)) return false;
     TextRenderPipeline::Scope textScope(textPipeline_);    // 本窗口文本域作用域
+    RuntimeScope scope(runtimeServices(), this);           // 本运行时服务/定时器归属
     jsCtx_.resetExecWatchdog();    // 本帧全部 JS（dispatch/rAF/微任务/工厂）共享 1s 预算，防死循环冻结
     {
         // GC/堆观测：按 500ms 节流采样，避免每帧遍历 QuickJS 分配器
@@ -631,7 +674,7 @@ bool KwikRuntime::tick(bool hotReloadEnabled) {
     // ③ 微任务（Promise.then / async 恢复）——必须在 rebuildTree 前消费
     jsCtx_.processMicrotasks();
 
-    CoreTimer::tick();    // 驱动定时器（全局；多树共用按序触发）
+    CoreTimer::tick();    // 驱动本运行时归属的定时器（RuntimeScope 已设归属=this）
 
     animations_.update(
         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(),
@@ -678,11 +721,15 @@ bool KwikRuntime::tick(bool hotReloadEnabled) {
 }
 
 bool KwikRuntime::needsFrame() const {
+    if (!alive_->load(std::memory_order_acquire)) return false;
+    RuntimeScope scope(runtimeServices(), this);    // expr 队列按本运行时桶查询
     return needsRedraw_ || (tree_ && tree_->hasDirtySubtree()) || jsCtx_.hasPendingAnimationFrame()
            || exprHasPendingUpdates();
 }
 
 std::int64_t KwikRuntime::nextWakeupMs() const {
+    if (!alive_->load(std::memory_order_acquire)) return -1;
+    RuntimeScope scope(runtimeServices(), this);    // expr/CoreTimer 归属按本运行时
     const auto now = std::chrono::steady_clock::now();
     std::int64_t best = -1;
     auto take = [&best](std::int64_t d) {
@@ -742,6 +789,7 @@ void KwikRuntime::rebuildTree() {
     if (tree_) {
         relayoutTree(layoutSize());
         if (tree_) tree_->clearLayoutRequest();    // 防标志残留导致重复 relayout
+        dumpTreeIfRequested();                     // 树重建后补一次布局 dump
     }
 
     layers_.setBase(tree_.get());            // base 跟随 reconcile 后的新树
@@ -767,6 +815,40 @@ void KwikRuntime::rebuildTree() {
     treeStructureChanged_ = ElementParser::lastReconcileStructural();
     // 生命周期: reconcile 新建节点挂载通知（复用节点无 pending 标记，不重触发）
     if (tree_) ElementParser::firePendingMounts(tree_.get());
+}
+
+std::string KwikRuntime::dumpTreeText(const std::string &rootId) const {
+    if (!tree_) return {};
+    return tree_->dumpTreeText(rootId);
+}
+
+// ============================================================================
+// dumpTreeIfRequested — KWIK_DUMP_TREE 启动/环境变量布局 dump 出口
+//
+// 取值：1/true/on/yes/all = 整树；其他非空值 = 子树 id（如 KWIK_DUMP_TREE=root）。
+// 0/false/off/no/empty = 关闭。首屏 init 布局完成后、以及 HMR rebuildTree 布局
+// 后各输出一次（stdout，格式与 JS dumpTree 同源，含 frame 与属性表）。
+// ============================================================================
+void KwikRuntime::dumpTreeIfRequested() {
+    if (!tree_) return;
+    const char *raw = std::getenv("KWIK_DUMP_TREE");
+    if (!raw || !*raw) return;
+    std::string mode(raw);
+    std::string lower;
+    lower.reserve(mode.size());
+    for (char c : mode) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    if (lower == "0" || lower == "false" || lower == "off" || lower == "no" || lower == "none") return;
+    std::string rootId;
+    if (!(lower == "1" || lower == "true" || lower == "on" || lower == "yes" || lower == "all")) {
+        rootId = mode;    // 非布尔值按组件 id 作为子树根
+    }
+    const std::string text = tree_->dumpTreeText(rootId);
+    if (text.empty()) {
+        Log::warn("KWIK_DUMP_TREE: 未找到组件 id='{}'，跳过布局 dump", rootId);
+        return;
+    }
+    kwik::println("── View 树布局 dump（{}）──", rootId.empty() ? "全树" : "id=" + rootId);
+    kwik::print("{}", text);
 }
 
 // ============================================================================
@@ -977,13 +1059,16 @@ void KwikRuntime::handleResize(int width, int height) {
 // VkSurface + swapchain，UI 状态/JS 状态/字形图集全部保留。
 // ============================================================================
 void KwikRuntime::onSurfaceLost() {
+    if (!alive_->load(std::memory_order_acquire)) return;
     window_.HideKeyboard();          // 面板随 surface 一起收走，防悬留
     renderThread_.suspendSurface();    // 渲染线程异步释放 surface 资源并丢帧
     Log::info("[surface] 失效 → 运行时保活，挂起渲染");
 }
 
 void KwikRuntime::onSurfaceReady(int width, int height) {
+    if (!alive_->load(std::memory_order_acquire)) return;
     TextRenderPipeline::Scope textScope(textPipeline_);
+    RuntimeScope scope(runtimeServices(), this);
     renderThread_.rebindSurface(window_.GetNativeHandle(), width, height);
     if (width > 0 && height > 0) {
         handleResize(width, height);    // 视口/排版跟随新 surface 尺寸
@@ -1008,7 +1093,7 @@ void KwikRuntime::pollHotReload() {
 
     for (const auto &path : jsCtx_.loadedModuleFiles()) {
         std::error_code ec;
-        auto mtime = std::filesystem::last_write_time(path, ec);
+        auto mtime = kwik::fs::last_write_time(path, ec);
         if (ec) continue;
 
         auto it = fileWatchCache_.find(path);
@@ -1025,7 +1110,9 @@ void KwikRuntime::pollHotReload() {
 // onHotReloadTriggered — 检测到 JS 文件变更时的热重载处理
 // ══════════════════════════════════════════════════════════════
 void KwikRuntime::onHotReloadTriggered(const std::string &path) {
+    if (!alive_->load(std::memory_order_acquire)) return;
     TextRenderPipeline::Scope textScope(textPipeline_);
+    RuntimeScope runtimeScope(runtimeServices(), this);
     Log::info("[HMR] 文件变更: {} — 重新加载 UI", path);
 
     // ── 前置：排空跨线程任务队列 ──
@@ -1034,11 +1121,8 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
     if (taskQueue_) taskQueue_->flush();
 
     // ── 清理旧 JS 引擎的外部引用 ──
-    // 按契约顺序停动画/清图层（见 teardownJsBoundRuntime 注释）
+    // 按契约顺序停动画/清图层/销毁树（见 teardownJsBoundRuntime 注释）
     teardownJsBoundRuntime();
-
-    // 销毁当前 View 树（View 绑定属性可能持有 JS 函数引用，先释放）
-    tree_.reset();
 
     // 关闭 Channel（内部持 JS context 指针，须在 JS_FreeContext 前 shutdown）
     Channel::shutdown(jsCtx_.getPtr());
@@ -1047,34 +1131,10 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
     jsCtx_.reload();
 
     // 重新初始化 Channel（新 context 需要新的 Channel 实例）
-    Channel::init(
-        jsCtx_.getPtr(),
-        [this](std::function<void()> task) {
-                if (taskQueue_) {
-                    taskQueue_->post([this, task = std::move(task)]() mutable {
-                        TextRenderPipeline::Scope textScope(textPipeline_);
-                        task();
-                    });
-                } else {
-                    TextRenderPipeline::Scope textScope(textPipeline_);
-                    task();
-                }
-            },
-        taskQueue_);
+    Channel::init(jsCtx_.getPtr(), makeTaskDispatch(), taskQueue_);
 
     // 数据源查询面提前接线：新 JS 模块顶层即可读 getSourceSnapshot
-    sources_.setDispatch([this](std::function<void()> task) {
-        if (taskQueue_) {
-            taskQueue_->post([this, task = std::move(task)]() mutable {
-                TextRenderPipeline::Scope textScope(textPipeline_);
-                task();
-            });
-        } else {
-            TextRenderPipeline::Scope textScope(textPipeline_);
-            task();
-        }
-    });
-    setRegisteredSourceRegistry(&sources_);
+    sources_.setDispatch(makeTaskDispatch());
 
     // 重新注册 kwikui C 模块（新 context）。失败点改渲染错误页降级
     // 存活（此前 return：tree_ 已在 reload 前销毁，tick 空转画面冻结）
@@ -1097,12 +1157,7 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
         return;
     }
 
-    // 重新注册绑定注册表
-    setRegisteredRegistry(&bindingRegistry_);
-    setRegisteredWindow(&window_);    // 幂等重挂（JS 视口查询面）
-    setRegisteredFrameStats(&renderThread_);    // 幂等重挂（JS 帧统计出口）
-    setRegisteredClipboard(clipSvc_.get());    // 幂等重挂（JS 剪贴板出口）
-    setRegisteredSourceRegistry(&sources_);    // 幂等重挂（Native Source）
+    // 绑定注册表/窗口/帧统计/剪贴板/数据源由 RuntimeScope 持续路由到本运行时
 
     // 解析 View 树（旧树已销毁，用 parse 而非 reconcile）
     tree_ = ElementParser::parse(jsCtx_.getPtr(), jsCtx_.getRootView());
@@ -1137,7 +1192,7 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
     fileWatchCache_.clear();
     for (const auto &p : jsCtx_.loadedModuleFiles()) {
         std::error_code ec;
-        fileWatchCache_[p] = std::filesystem::last_write_time(p, ec);
+        fileWatchCache_[p] = kwik::fs::last_write_time(p, ec);
     }
 
     // 强制全屏重绘
@@ -1176,7 +1231,9 @@ float KwikRuntime::renderScale() {
 }
 
 void KwikRuntime::applyInsets(const WindowInsets &in) {
+    if (!alive_->load(std::memory_order_acquire)) return;
     TextRenderPipeline::Scope textScope(textPipeline_);
+    RuntimeScope scope(runtimeServices(), this);
     if (insets_ == in) return;
     insets_ = in;
     if (!tree_) return;

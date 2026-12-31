@@ -151,6 +151,16 @@ void updateEma(float &field, float sample) {
     if (!(sample >= 0.0f) || !std::isfinite(sample)) return;
     field = field == 0.0f ? sample : 0.9f * field + 0.1f * sample;
 }
+const char *backendTypeName(BackendType type) {
+    switch (type) {
+    case BackendType::Vulkan: return "Vulkan";
+    case BackendType::OpenGL: return "OpenGL 3.3 Core";
+    case BackendType::OpenGLES: return "OpenGL ES 3.0";
+    case BackendType::Software: return "Software";
+    case BackendType::Metal: return "Metal";
+    default: return "unknown";
+    }
+}
 }    // namespace
 
 void RenderThread::suspendSurface() {
@@ -375,9 +385,10 @@ bool RenderThread::initBackend() {
         // 创建后端实例（具体类型选择集中在 backend_factory，§四）
         backend_ = createBackend(config_.backendType);
         if (!backend_) {
-            lastError_ = "unsupported backend type";
+            lastError_ = std::string("unsupported backend type: ") + backendTypeName(config_.backendType);
             return false;
         }
+        Log::info("[render] backend = {}", backendTypeName(config_.backendType));
 
         // 初始化后端（物理尺寸兜底：Wayland currentExtent undefined 时
         // 首次建链必须由窗口侧给出初始 extent，否则全屏绘制越界）

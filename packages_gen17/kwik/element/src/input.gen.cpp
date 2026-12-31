@@ -740,11 +740,10 @@ void Input::setNumberConstraints(std::optional<double> min, std::optional<double
 }
 
 // ── formatNumber — double 最短文本表示 ──
-// 用 to_chars 的往返保证 (shortest roundtrip), 避免 "%g" 的 locale 与精度尾巴
+// 经 formatShortestDouble 的往返保证 (shortest roundtrip)，避免 "%g" 的
+// locale 与精度尾巴；兼容 GCC7/8 无浮点 to_chars 的 cxx17 工具链
 std::string Input::formatNumber(double v) {
-    char buf[64];
-    auto res = std::to_chars(buf, buf + sizeof(buf), v);
-    return std::string(buf, res.ptr);
+    return formatShortestDouble(v);
 }
 
 // ── focus() / focusWithCursor() ──

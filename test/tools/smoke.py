@@ -43,12 +43,15 @@ def run_demo(demo: str, frames: int, validation: bool, exe: str, offscreen: bool
         env["KWIK_SMOKE_OFFSCREEN"] = "1"    # example 冒烟路径跳过 Show（窗口不弹出）
     t0 = time.time()
     try:
-        p = subprocess.run([exe, demo], capture_output=True, text=True,
-                           timeout=frames // 20 + 30, env=env, errors="replace")
-        rc, out = p.returncode, p.stdout + p.stderr
+        # Python 3.6 兼容：不使用 3.7+ 的 capture_output/text/errors 参数
+        p = subprocess.run([exe, demo], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=frames // 20 + 30, env=env)
+        rc, out = p.returncode, (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired as e:
-        # text=True 时 e.stdout 为 str（或 None），与 bytes 分支统一为 str
-        out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode(errors="replace")
+        # universal_newlines 时 e.stdout/e.stderr 为 str（或 None），统一成 str
+        so = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode(errors="replace")
+        se = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode(errors="replace")
+        out = so + se
         return "TIMEOUT", out, time.time() - t0
     hits = [l.strip() for l in out.splitlines() if ERROR_PAT.search(ANSI_PAT.sub("", l))]
     status = "PASS" if rc == 0 and not hits else "FAIL"

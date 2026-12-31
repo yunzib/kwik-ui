@@ -32,12 +32,27 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <iomanip>
 #include <iterator>
+#include <locale>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <type_traits>
 #include <utility>
+// GCC7 没有 <filesystem>（只有 <experimental/filesystem>）；GCC8+ 有正式头。
+#if defined(__has_include)
+#if __has_include(<filesystem>)
+#include <filesystem>
+#elif __has_include(<experimental/filesystem>)
+#include <experimental/filesystem>
+#endif
+#else
+#include <filesystem>
+#endif
 #endif
 
 // ── consteval（C++20）：cxx17 降为 constexpr ──
@@ -51,6 +66,59 @@
 #endif
 
 namespace kwik {
+
+// ── kwik::fs — 文件系统兼容层（GCC7 experimental TS ↔ C++17 std）──
+// 源码统一经 kwik::fs 使用文件系统；GCC7 只有 experimental/filesystem，
+// 且缺 weakly_canonical / lexically_normal，由下方封装补齐。
+#if __cplusplus >= 202002L || defined(__cpp_lib_filesystem)
+namespace fs = std::filesystem;
+
+inline fs::path lexicallyNormal(const fs::path &p) { return p.lexically_normal(); }
+inline fs::path weaklyCanonical(const fs::path &p, std::error_code &ec) {
+    return fs::weakly_canonical(p, ec);
+}
+#else
+namespace fs = std::experimental::filesystem;
+
+// GCC7 experimental TS 无 lexically_normal：手写词法归一化（丢弃 "."、
+// 折叠 ".."、保留根前缀；不访问文件系统）。
+inline fs::path lexicallyNormal(const fs::path &p) {
+    fs::path out;
+    const fs::path root = p.root_path();
+    if (!root.empty()) out = root;
+    const fs::path rootName = p.root_name();
+    const fs::path rootDir = p.root_directory();
+    const bool hasRootDir = !rootDir.empty();
+    for (const auto &part : p) {
+        if ((!rootName.empty() && part == rootName) || (!rootDir.empty() && part == rootDir)) continue;
+        const std::string s = part.string();
+        if (s.empty() || s == ".") continue;
+        if (s == "..") {
+            const std::string fn = out.filename().string();
+            if (!fn.empty() && fn != ".." && fn != root.filename().string()) out = out.parent_path();
+            else if (!hasRootDir) out /= "..";
+        } else {
+            out /= part;
+        }
+    }
+    return out.empty() ? fs::path(".") : out;
+}
+
+// GCC7 experimental TS 无 weakly_canonical：先 canonical（路径必须存在），
+// 失败回退 absolute，再做词法归一化；字号缓存等调用点均指向真实文件。
+inline fs::path weaklyCanonical(const fs::path &p, std::error_code &ec) {
+    ec.clear();
+    fs::path canon = fs::canonical(p, ec);
+    if (!ec && !canon.empty()) return lexicallyNormal(canon);
+    ec.clear();
+    // GCC7 TS 的 absolute 只有 (path, base) 重载（无 error_code 版）：异常兜底
+    try {
+        return lexicallyNormal(fs::absolute(p));
+    } catch (...) {
+        return lexicallyNormal(p);
+    }
+}
+#endif
 
 #if defined(__cpp_lib_span) || __cplusplus >= 202002L
 
@@ -333,16 +401,23 @@ inline int prec_of(const T &v) {
     }
 }
 
-// 运行期下标的 tuple 分派（嵌套精度参数用）
-template <size_t N, class Tup, class F>
-inline void tup_switch(const Tup &t, size_t i, F &&f) {
-    if constexpr (N < std::tuple_size_v<Tup>) {
-        if (i == N) {
-            f(std::get<N>(t));
-        } else {
-            tup_switch<N + 1>(t, i, static_cast<F &&>(f));
-        }
-    }
+// 运行期下标的 tuple 分派：pack 展开替代泛型 lambda（GCC7 对捕获引用
+// 的泛型 lambda 在模板内有错误码，且泛型 lambda 需 C++14 兼容面）
+template <class Tup, size_t... I>
+inline int prec_at_index(const Tup &t, size_t idx, std::index_sequence<I...>) {
+    int result = -1;
+    (void)std::initializer_list<int>{
+        (idx == I ? (result = detail17::prec_of(std::get<I>(t)), 0) : 0)...};
+    return result;
+}
+
+template <class Tup, size_t... I>
+inline bool fmt_at_index(std::string &out, const Spec &sp, const Tup &t,
+                         size_t idx, int nested, std::index_sequence<I...>) {
+    bool done = false;
+    (void)std::initializer_list<int>{
+        (idx == I ? (fmt_one(out, sp, std::get<I>(t), nested), done = true, 0) : 0)...};
+    return done;
 }
 
 template <class Tup, size_t... I>
@@ -381,22 +456,13 @@ inline void walk(std::string &out, std::string_view fmt, const Tup &t,
             ++ai;
             int nested = -1;
             const size_t prec_idx = ai;
-            if (sp.nested_prec) ++ai;
-            // 值分派（编译期索引数组恰好命中一次）
-            bool done[] = {(value_idx == I ? (tup_switch<0>(
-                                                 t, value_idx,
-                                                 [&](const auto &v) {
-                                                     if (sp.nested_prec) {
-                                                         tup_switch<0>(t, prec_idx,
-                                                                       [&](const auto &pv) {
-                                                                           nested = detail17::prec_of(pv);
-                                                                       });
-                                                     }
-                                                     fmt_one(out, sp, v, nested);
-                                                 }),
-                                             true)
-                                            : false)...};
-            (void)done;
+            if (sp.nested_prec) {
+                ++ai;
+                nested = prec_at_index(t, prec_idx, std::index_sequence<I...>{});
+            }
+            // 值分派：pack 展开按运行期下标命中唯一 tuple 元素
+            (void)fmt_at_index(out, sp, t, value_idx, nested,
+                               std::index_sequence<I...>{});
         }
         i = j + 1;
     }

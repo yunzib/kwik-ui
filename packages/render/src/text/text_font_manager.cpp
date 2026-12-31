@@ -25,6 +25,8 @@ import kwik.core.types;
 import kwik.render.text.types;
 import kwik.render.text.face;
 
+#include "kwik/compat.h"    // kwik::fs（GCC7 experimental ↔ std::filesystem，含弱规范化封装）
+
 namespace {
 
 /** @brief 平台系统默认字体多候选（按优先级；覆盖发行版/语言版路径差异） */
@@ -250,12 +252,13 @@ std::vector<std::string> &listDirFontFiles(const std::string &dir,
     if (it != cache.end()) return it->second;
     std::vector<std::string> files;
     std::error_code ec;
-    std::filesystem::recursive_directory_iterator iter(
-        dir, std::filesystem::directory_options::skip_permission_denied, ec);
-    std::filesystem::recursive_directory_iterator end;
+    kwik::fs::recursive_directory_iterator iter(
+        dir, kwik::fs::directory_options::skip_permission_denied, ec);
+    kwik::fs::recursive_directory_iterator end;
     while (!ec && iter != end) {
         std::error_code fec;
-        if (iter->is_regular_file(fec) && !fec) {
+        // GCC7 experimental TS 的 directory_entry 无 is_regular_file 成员，用自由函数
+        if (kwik::fs::is_regular_file(iter->path(), fec) && !fec) {
             std::string ext = iter->path().extension().string();
             for (char &c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (ext == ".ttf" || ext == ".otf" || ext == ".ttc") files.push_back(iter->path().string());
@@ -285,7 +288,7 @@ std::vector<StyleCandidate> collectStyleCandidates(
             std::string lowerPath = file;
             for (char &c : lowerPath) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (!seen.insert(lowerPath).second) continue;
-            std::string stemNorm = normalizeFontName(std::filesystem::path(file).stem().string());
+            std::string stemNorm = normalizeFontName(kwik::fs::path(file).stem().string());
             for (const auto &root : roots) {
                 if (root.empty() || stemNorm.size() < root.size() || stemNorm.compare(0, root.size(), root) != 0)
                     continue;
@@ -302,7 +305,7 @@ std::vector<StyleCandidate> collectStyleCandidates(
 
 /** @brief 同字重候选优先级：TTF/TTC 优先于 OTF（对齐既有扩展探测序 .ttf→.otf→.ttc） */
 int styleCandidatePriority(const std::string &path) {
-    std::string ext = std::filesystem::path(path).extension().string();
+    std::string ext = kwik::fs::path(path).extension().string();
     for (char &c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (ext == ".ttf") return 0;
     if (ext == ".ttc") return 1;
@@ -356,9 +359,9 @@ int clampWeightNumeric(int weight) { return std::clamp(weight, 100, 900); }
 /** @brief 字体文件路径规范化为绝对/统一分隔形式，保证同文件经字族扫描与直接路径命中同一缓存键 */
 std::string canonicalFontPath(const std::string &path) {
     std::error_code ec;
-    std::filesystem::path canon = std::filesystem::weakly_canonical(path, ec);
+    kwik::fs::path canon = kwik::weaklyCanonical(kwik::fs::path(path), ec);
     if (!ec && !canon.empty()) return canon.string();
-    return std::filesystem::path(path).lexically_normal().string();
+    return kwik::lexicallyNormal(kwik::fs::path(path)).string();
 }
 
 }    // namespace
@@ -550,14 +553,14 @@ FontId FontManager::resolveStyleFont(FontId base, int fontWeight, int fontStyle)
         // 静态字族：在基础文件所在目录 + fontDirs + 平台字体目录找同族变体
         std::vector<std::string> dirs;
         if (!baseRec.path.empty()) {
-            std::string parent = std::filesystem::path(baseRec.path).parent_path().string();
+            std::string parent = kwik::fs::path(baseRec.path).parent_path().string();
             if (!parent.empty()) dirs.push_back(parent);
         }
         for (const auto &d : fontDirs_) dirs.push_back(d);
         for (const auto &d : platformFontDirs()) dirs.push_back(d);
         std::string baseStem = baseRec.path.empty()
                                    ? std::string{}
-                                   : normalizeFontName(std::filesystem::path(baseRec.path).stem().string());
+                                   : normalizeFontName(kwik::fs::path(baseRec.path).stem().string());
         auto roots = buildFamilyRoots(baseRec.familyNorm, baseStem);
         auto candidates = collectStyleCandidates(roots, dirs, baseRec.faceIndex, dirFontFiles_);
         StyleCandidate best;

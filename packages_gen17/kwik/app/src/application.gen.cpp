@@ -16,7 +16,6 @@
 #include "kwik/core/scheduler.h"
 #include "kwik/core/timer.h"
 #include "kwik/app/crash_reporter.h"
-#include "kwik/render/text/text_render_pipeline.h"
 
 #include "kwik/std_umbrella.h"
 
@@ -29,12 +28,13 @@ Application::~Application() {
     // 跨 app 析构），DestroyWindow 期间 Windows 会同步回调 WndProc（焦点
     // shift 的 WM_ACTIVATE / WM_CLOSE），届时再进回调即打悬空的
     // rtPtr/Application（jsContext()/quitIfAllClosed() 全 dangling——
-    // QuickJSRuntime singleton 已随最后一个 ctx 释放，resetWatchdog 写
-    // 已释放块）。摘回调后空 std::function 直呼也不得崩（win32 侧各
-    // 调用点判空同批补齐）
+    // 对应 JSRuntime 已随 QuickJSContext 释放，resetWatchdog 写已释放块）。
+    // 摘回调后空 std::function 直呼也不得崩（win32 侧各调用点判空同批补齐）
     for (auto &rt : runtimes_) {
         rt->window().SetRawEventCallback(nullptr);
         rt->window().SetModalLoopPump(nullptr);
+        rt->window().SetImeTextCallback(nullptr);
+        rt->window().SetInsetsCallback(nullptr);
     }
     // 各运行时 teardown（渲染线程停 → 动画/图层清理 → Channel 关闭 → 纹理销毁）
     // 由 ~KwikRuntime 按序执行；CoreTimer 全局清场在树销毁后补一次（进程退出）
@@ -91,7 +91,6 @@ int Application::run() {
         // 其余平台等价点关闭按钮，走各自 CloseWindow 生命周期）
         rtPtr->eventRouter().setBackUnconsumedHandler([rtPtr]() { rtPtr->window().CloseWindow(); });
         rt->window().SetRawEventCallback([this, rtPtr](const RawEvent &rawEvent) {
-            TextRenderPipeline::Scope textScope(rtPtr->textPipeline());
             if (rawEvent.device == RawEvent::Device::Window) {
                 if (rawEvent.action == RawEvent::Action::WindowClose) {
                     // 置标志（重活由 ~KwikRuntime 按契约顺序执行，不在
@@ -117,9 +116,8 @@ int Application::run() {
                     return;
                 }
             }
-            // 其余事件走统一管线（本树路由）
-            rtPtr->jsContext().resetExecWatchdog();    // 事件回调 JS 共享 1s 预算（防死循环冻结）
-            rtPtr->eventRouter().feedRawEvent(rawEvent);
+            // 其余事件走统一管线（本树路由；运行时作用域 + 看门狗在内部绑定）
+            rtPtr->dispatchRawEvent(rawEvent);
         });
     }
 
@@ -134,10 +132,16 @@ int Application::run() {
     // 以 ~16ms 定时器回调本泵驱动完整 tick（幂等，静止帧不渲染）
     for (auto &rt : runtimes_) {
         auto *rtRaw = rt.get();
-        rt->window().SetModalLoopPump([rtRaw]() { (void)rtRaw->tick(true); });
+        rt->window().SetModalLoopPump([rtRaw]() {
+            if (rtRaw->closeRequested()) return;
+            CoreTimer::tickFor(nullptr);    // 模态循环吞主循环：补驱动进程级宿主定时器
+            (void)rtRaw->tick(true);
+        });
     }
 
     while (running_) {
+        reapClosedRuntimes();
+        if (!running_) break;
         // ── ① 事件泵 ──
         // POSIX：把所有窗口 fd 与跨线程唤醒 fd 一起 poll，空闲时无限期阻塞；
         // 超时取最近定时器/动画/HMR 截止（nextWakeupMs）。Windows 消息循环
@@ -175,17 +179,17 @@ int Application::run() {
         } else {
             int timeout = forceFrame ? 0 : -1;
             if (!forceFrame) {
-                for (auto &rt : runtimes_) {
-                    const std::int64_t d = rt->nextWakeupMs();
+                auto consider = [&timeout](std::int64_t d) {
+                    if (d < 0 || timeout == 0) return;
                     if (d == 0) {
                         timeout = 0;
-                        break;
+                        return;
                     }
-                    if (d > 0) {
-                        const auto clamped = std::min<std::int64_t>(d, std::numeric_limits<int>::max());
-                        if (timeout < 0 || clamped < timeout) timeout = static_cast<int>(clamped);
-                    }
-                }
+                    const auto clamped = std::min<std::int64_t>(d, std::numeric_limits<int>::max());
+                    if (timeout < 0 || clamped < timeout) timeout = static_cast<int>(clamped);
+                };
+                for (auto &rt : runtimes_) consider(rt->nextWakeupMs());
+                consider(CoreTimer::nextDelayMsFor(nullptr));    // 进程级宿主定时器截止
             }
             // ① 有窗口未持读权：渲染线程（Vulkan WSI）正在读同一连接，读到
             //    的主队列事件可能滞留而 fd 不再可读——本次不得无限阻塞
@@ -210,7 +214,8 @@ int Application::run() {
                 if (rev & (POLLERR | POLLHUP)) connLost = true;
             }
             if (connLost) {
-                Log::error("Wayland 连接断开（POLLERR/HUP），退出主循环");
+                // Wayland 与 X11 共用 fd poll 路径：任一连接断开（POLLERR/HUP）退出
+                Log::error("窗口连接断开（POLLERR/HUP），退出主循环");
                 running_ = false;
             }
             // eventfd 计数读空（否则会持续 POLLIN 空转）
@@ -219,19 +224,29 @@ int Application::run() {
             for (auto &rt : runtimes_) { rt->window().PollEvents(); }
         }
 #endif
+        // 事件泵期间可能收了关闭事件并置 closeRequested：在主循环安全点
+        // 移除/停止已关闭运行时（之后不再 poll/tick，避免悬垂回调与空转）
+        reapClosedRuntimes();
+        if (!running_) break;
         for (auto &rt : runtimes_) {
-            // 事件派发可能触发元素/JS 回调 → 绑定当前窗口文本域
-            TextRenderPipeline::Scope textScope(rt->textPipeline());
-            rt->eventRouter().poll();
+            if (rt->closeRequested()) continue;
+            rt->pollEvents();    // 事件派发（内部绑定本运行时作用域/文本域）
         }
 
         // 消费跨线程任务（协程恢复、respond 回调；进程级）。KwikRuntime 投递的
-        // 任务体内部各自绑定所属窗口文本域作用域，这里无需也不能指定单窗口域
+        // 任务体内部各自绑定所属窗口文本域/运行时作用域，这里无需也不能指定单窗口域
         mainThreadTaskQueue_.flush();
+        if (!running_) break;
+        reapClosedRuntimes();    // 任务体内请求关闭的运行时在本轮消费前移除
+        if (!running_) break;
+
+        // 进程级宿主定时器（作用域外创建，归属 nullptr）：每帧只驱动一次
+        CoreTimer::tickFor(nullptr);
 
         // 逐树一帧（Channel flush → 微任务 → 定时器 → 动画 → 布局 → 渲染）
         bool anyRendered = false;
         for (auto &rt : runtimes_) {
+            if (rt->closeRequested()) continue;
             if (rt->tick(true)) anyRendered = true;
         }
         forceFrame = anyRendered;
@@ -263,8 +278,29 @@ int Application::run() {
 // quitIfAllClosed — 全部运行时请求关闭 → 退出主循环（多窗口语义）
 // ============================================================================
 void Application::quitIfAllClosed() {
+    if (runtimes_.empty()) {
+        running_ = false;
+        return;
+    }
     for (auto &rt : runtimes_) {
         if (!rt->closeRequested()) return;
     }
     running_ = false;
+}
+
+void Application::reapClosedRuntimes() {
+    for (auto it = runtimes_.begin(); it != runtimes_.end();) {
+        if (!(*it)->closeRequested()) {
+            ++it;
+            continue;
+        }
+        KwikRuntime &rt = **it;
+        rt.window().SetRawEventCallback(nullptr);
+        rt.window().SetModalLoopPump(nullptr);
+        rt.window().SetImeTextCallback(nullptr);
+        rt.window().SetInsetsCallback(nullptr);
+        rt.teardown();    // 幂等：停渲染线程/清 JS 树/清本树定时器/摘上下文回调
+        it = runtimes_.erase(it);
+    }
+    if (runtimes_.empty()) running_ = false;
 }

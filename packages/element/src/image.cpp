@@ -163,8 +163,13 @@ void Image::loadFromFile(const std::string &path) {
 // loadFromSvg — SVG 文件解码：读文件后走与内联版共用的光栅化段
 // ============================================================================
 void Image::loadFromSvg(const std::string &path) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    // GCC7 无 <filesystem>/u8path：低版本直接以路径字符串打开
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+#else
     // 用 std::filesystem::u8path 读取文件 (解决 Windows 下中文路径问题)
     std::ifstream file(std::filesystem::path(path), std::ios::binary | std::ios::ate);
+#endif
     if (!file) {
         errorMsg_ = "cannot open SVG file: " + path;
         return;

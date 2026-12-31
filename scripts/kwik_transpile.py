@@ -209,7 +209,7 @@ class Rule:
         self.id, self.desc, self.fn = rid, desc, fn
 
 
-RULES: list[Rule] = [
+RULES = [
     Rule("⑧", "export {} 导出块 → 配对删行（状态机）", r_export_block),
     Rule("①", "export module 声明 → 删行", r_export_module),
     Rule("③", "GMF module; → 删行", r_gmf),
@@ -221,9 +221,8 @@ RULES: list[Rule] = [
 ]
 
 
-def transpile(lines: list[str], name_map: dict[str, str], is_header: bool,
-              where: str) -> list[str]:
-    out: list[str] = []
+def transpile(lines, name_map, is_header, where):
+    out = []
     dropped = 0            # 删行数（规则 "drop" 处置）
     exp_depth = 0          # ⑧ 导出块花括号深度（引擎级状态，行末回写）
     prev_is_template = False  # ⑨ 模板头行跟踪：模板与签名分两行书写时，签名行跳过分流
@@ -276,7 +275,7 @@ def normalize(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def read_lines(path: Path) -> list[str]:
+def read_lines(path: Path):
     text = normalize(path.read_bytes().decode("utf-8-sig"))
     lines = text.split("\n")
     while lines and lines[-1] == "":
@@ -300,7 +299,7 @@ def main() -> None:
         sys.exit(f"kwik_transpile: packages 不存在: {pkgs}")
 
     # ── Pass 1: 模块名 → 生成路径表 ──
-    name_map: dict[str, str] = {}
+    name_map = {}
     for f in sorted(pkgs.rglob("*.cppm")):
         m = None
         for line in read_lines(f):
@@ -323,7 +322,8 @@ def main() -> None:
         n_h += 1
 
     for f in sorted(pkgs.rglob("*.cpp")):
-        head = normalize(f.read_bytes()[:2048].decode("utf-8-sig", errors="replace"))
+        # 模块实现单元判定：扫描全文（原 2048 字节窗口会被长 include/GMF 截断）
+        head = normalize(f.read_bytes().decode("utf-8-sig", errors="replace"))
         if not re.search(r"(?m)^module\s+[A-Za-z_]", head):
             continue                    # 非模块实现单元（普通 TU）不动
         relg = f.relative_to(pkgs).as_posix().replace(".cpp", ".gen.cpp")

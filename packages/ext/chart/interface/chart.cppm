@@ -57,9 +57,16 @@ export struct ChartSeries {
 	constexpr bool operator==(const ChartSeries&) const = default;
 #else
 	// cxx17 无 defaulted 比较：逐成员展开（新增成员须同步；cxx26 自动覆盖）
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+	// GCC7 拒绝 constexpr 内调用 std::string/vector 非 constexpr operator==
+	bool operator==(const ChartSeries &o) const {
+		return label == o.label && data == o.data && color == o.color && visible == o.visible;
+	}
+#else
 	constexpr bool operator==(const ChartSeries &o) const {
 		return label == o.label && data == o.data && color == o.color && visible == o.visible;
 	}
+#endif
 #endif
 };
 
@@ -137,7 +144,12 @@ export struct ChartStyle {
 #if __cplusplus >= 202002L
 	constexpr bool operator==(const ChartStyle&) const = default;
 #else
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+	// GCC7拒绝 constexpr 内调用 std::string/vector 非 constexpr operator==
+	bool operator==(const ChartStyle &o) const {
+#else
 	constexpr bool operator==(const ChartStyle &o) const {
+#endif
 		return palette == o.palette && pieLabelFontSize == o.pieLabelFontSize &&
 		       axisTickFontSize == o.axisTickFontSize && categoryFontSize == o.categoryFontSize &&
 		       legendFontSize == o.legendFontSize && tooltipFontSize == o.tooltipFontSize &&

@@ -548,6 +548,15 @@ public:
     EventTarget *hitTest(Point point) override;
 
     // ==================== 脏标记接口 ====================
+    /**
+     * @brief 输出布局与属性树 dump 文本（先序：type#id [frame] + 属性值）
+     *
+     * 每节点输出 `type#id [x/y/w/h]`（frame 实际布局结果）与 kPropKeys 语义表
+     * 可读属性；包含 children 与 header/footer 等 detached 子树。
+     * @param rootId 非空时只输出该 id 子树；未命中返回空串
+     */
+    std::string dumpTreeText(const std::string &rootId = {}) const;
+
     /** @brief 标记本控件为脏 + 向上冒泡 (属性变更／onDraw 内延迟／动画帧统一入口) */
     void markDirty();
 
@@ -749,6 +758,16 @@ public:
      * 基类空实现——无主题消费需求的组件无需覆写。
      */
     virtual void resolveThemeDefaults() {}
+
+    /**
+     * @brief 递归应用主题默认值（子节点 → 自身，含 detached/header-footer 子树）
+     *
+     * 在节点已挂接到树上（parent_ 链完整）后调用：先解析通用 ViewProps
+     * token（background/borderColor/borderRadius/hover/pressed），再调用
+     * 组件覆写的 resolveThemeDefaults()。供主树 parse/reconcile 与运行期
+     * 动态创建的子项（如 LazyList itemBuilder）使用。
+     */
+    void resolveThemeDefaultsTree();
 
     bool isLayerNode() const override { return drawnElsewhere_; }
 

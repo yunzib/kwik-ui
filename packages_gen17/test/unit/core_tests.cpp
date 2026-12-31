@@ -5,6 +5,7 @@
 // 平台键码翻译头（纯头，桌面可验证；置于 import std 之前避免标准头/模块 std 重定义）
 #include "input_evdev.h"    // Linux evdev → 语义键码翻译槽
 #include "input_harmony.h"  // 鸿蒙 XComponent KeyCode → 语义键码
+#include "input_x11.h"      // X11 KeySym → 语义键码（纯头）
 #include "quickjs.h"        // StateBinding 失败写行为锁（Object.freeze 触发写入失败）
 #if defined(__ANDROID__)
 #include "input_android.h"    // Android AKEYCODE 映射（仅 Android 工具链有 NDK 头）
@@ -1261,7 +1262,9 @@ static void test_text_cache_upload_queue_requeue_and_budget() {
         for (const auto &j : jobs) consumedBytes += j.pixels.size();
         CHECK(consumedBytes <= TextCache::kMaxPendingUploadBytes);
         CHECK(cache.pendingUploadBytes() == 0);
-        auto again = makeResult(600.0f);
+        // 新字形字号须仍可装入 512 图集（.notdef 高约 1em；600 会触发 unfittable，
+        // 超大字形零上传由下方 unfittable 锁覆盖）；480 与上方 500..539 键不同
+        auto again = makeResult(480.0f);
         cache.ensureGlyphs(again);
         CHECK(!cache.consumeUploads().empty());
     }
@@ -1461,7 +1464,14 @@ static void test_text_real_weight_and_family_mapping() {
     }
 
     // ⑤ 静态字族选面（Win32 系统 Arial：Bold 挑 arialbd、Italic 挑 ariali 且不叠加伪斜体）
-    if (std::filesystem::exists("C:/Windows/Fonts/arial.ttf")) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    // GCC7 无 <filesystem>：用 ifstream 探测（仅 Windows 路径会命中）
+    std::ifstream arialProbe("C:/Windows/Fonts/arial.ttf");
+    const bool hasArialFont = arialProbe.good();
+#else
+    const bool hasArialFont = std::filesystem::exists("C:/Windows/Fonts/arial.ttf");
+#endif
+    if (hasArialFont) {
         TextRenderPipeline pipe;
         FontId arial = pipe.loadFont("Arial");
         CHECK(arial != kInvalidFontId);
@@ -9814,6 +9824,24 @@ static void test_key_contract_and_platform_translators() {
     CHECK(kwik_harmony::keyFromHarmony(kwik_harmony::kKeyBack) == 0);    // BACK 走 WindowBack 特判
     CHECK(kwik_harmony::keyFromHarmony(9999) == 0);
 
+    // X11 keysym → 语义键码（字母/数字/导航/小键盘/标点与 Shift 标点）
+    CHECK(kwik_x11::keySymToKey('a') == keyValue(Key::KeyA));
+    CHECK(kwik_x11::keySymToKey('Z') == keyValue(Key::KeyZ));
+    CHECK(kwik_x11::keySymToKey('5') == keyValue(Key::Digit5));
+    CHECK(kwik_x11::keySymToKey('!') == keyValue(Key::Digit1));
+    CHECK(kwik_x11::keySymToKey(0xff1bu) == keyValue(Key::Escape));
+    CHECK(kwik_x11::keySymToKey(0xff0du) == keyValue(Key::Enter));
+    CHECK(kwik_x11::keySymToKey(0xff08u) == keyValue(Key::Backspace));
+    CHECK(kwik_x11::keySymToKey(0xff51u) == keyValue(Key::ArrowLeft));
+    CHECK(kwik_x11::keySymToKey(0xffb1u) == keyValue(Key::Numpad1));
+    CHECK(kwik_x11::keySymToKey(0xffafu) == keyValue(Key::NumpadDivide));
+    CHECK(kwik_x11::keySymToKey(0x003bu) == keyValue(Key::Semicolon));
+    CHECK(kwik_x11::keySymToKey(0x003fu) == keyValue(Key::Slash));
+    CHECK(kwik_x11::keySymToKey(0xffffu) == keyValue(Key::Delete));
+    CHECK(kwik_x11::keySymToKey(0xffe1u) == keyValue(Key::Shift));
+    CHECK(kwik_x11::keySymToKey(0xfe20u) == keyValue(Key::Tab));
+    CHECK(kwik_x11::keySymToKey(0x12345678u) == 0);
+
 #if defined(__ANDROID__)
     CHECK(kwik_android::keyFromAndroid(AKEYCODE_0) == keyValue(Key::Digit0));
     CHECK(kwik_android::keyFromAndroid(AKEYCODE_9) == keyValue(Key::Digit9));
@@ -10474,12 +10502,377 @@ static void test_unified_interaction_state() {
     }
 }
 
+// ============================================================================
+// 布局/文本引擎单测系统化（30）：
+//   布局部分：Constraints 代数 / 尺寸解析优先级（px > % > 约束 + min/max）/
+//             out-of-flow 定位矩阵 / 容器 padding 百分比 + absolute 不占流 /
+//             dumpTreeText frame 输出；
+//   文本部分：TextLayout NoWrap/WordWrap 对齐、行高、两端对齐、截断、
+//             UTF-8 cluster 边界、italic 透传与空输入边界。
+// ============================================================================
+static void test_layout_engine_systematic_suite() {
+    auto near = [](float a, float b) { return std::abs(a - b) < 0.05f; };
+    auto measureLayout = [](View &v, float w, float h) {
+        Constraints c = Constraints::loose(Size{w, h});
+        View::setMeasurePhase(false);
+        Size s = v.measure(c);
+        View::setMeasurePhase(true);
+        v.measure(c);
+        v.layout(Rect{0, 0, s.width, s.height});
+        View::setMeasurePhase(false);
+        return s;
+    };
+    auto makeBox = [](float w, float h) {
+        auto v = std::make_unique<View>();
+        v->props.width = w;
+        v->props.height = h;
+        return v;
+    };
+
+    // ① Constraints：四类工厂 / 倒置界归一化 / inset 扣减
+    {
+        Constraints tight = Constraints::tight({120, 80});
+        CHECK(tight.isTight());
+        Size ts = tight.constrain({10, 500});
+        CHECK(near(ts.width, 120) && near(ts.height, 80));
+
+        Constraints loose = Constraints::loose({200, 100});
+        CHECK(!loose.isTight() && loose.isBounded());
+        Size ls = loose.constrain({500, 300});
+        CHECK(near(ls.width, 200) && near(ls.height, 100));
+        CHECK(near(loose.constrain({0, 0}).width, 0));
+
+        Constraints exp = Constraints::expansive();
+        CHECK(!exp.isBounded());
+        Size es = exp.constrain({333, 444});
+        CHECK(near(es.width, 333) && near(es.height, 444));
+
+        // 上游 flex 负剩余空间可能产生 min > max：归一化后仍安全 clamp
+        Constraints inverted(100, 20, 50, 10);
+        Size iv = inverted.constrain({50, 30});
+        CHECK(near(iv.width, 50) && near(iv.height, 30));
+
+        Constraints inset = Constraints(100, 200, 60, 100).inset(EdgeInsets(10, 20, 10, 20));
+        CHECK(near(inset.minWidth, 80) && near(inset.maxWidth, 180) && near(inset.minHeight, 20) &&
+              near(inset.maxHeight, 60));
+    }
+
+    // ② resolveEffectiveSize：显式 px > 百分比 > 约束上限；min/max 先 max 后 min
+    {
+        ViewProps p;
+        p.width = 120;
+        p.widthPct = 0.5f;
+        p.minWidth = 150;
+        p.heightPct = 0.5f;
+        p.maxHeight = 50;
+        p.minHeight = 30;
+        Size s = View::resolveEffectiveSize(p, Constraints::loose({200, 100}));
+        CHECK(near(s.width, 150) && near(s.height, 50));
+
+        ViewProps pct;
+        pct.widthPct = 0.25f;
+        pct.heightPct = 0.5f;
+        pct.maxWidth = 60;
+        Size sp = View::resolveEffectiveSize(pct, Constraints::loose({400, 200}));
+        CHECK(near(sp.width, 60) && near(sp.height, 100));
+
+        ViewProps px;
+        px.width = 70;
+        px.height = 20;
+        Size sx = View::resolveEffectiveSize(px, Constraints::expansive());
+        CHECK(near(sx.width, 70) && near(sx.height, 20));
+    }
+
+    // ③ out-of-flow 定位矩阵：缺省左上 / 单边贴边 / 双边拉伸 / 显式尺寸优先 / 百分比 / x,y 偏移
+    {
+        ViewProps p;
+        Rect r = solveOutOfFlow(p, {50, 30}, 10, 20, 200, 100);
+        CHECK(near(r.x, 10) && near(r.y, 20) && near(r.width, 50) && near(r.height, 30));
+
+        p.absLeft = 12;
+        p.absRight = 18;
+        p.absTop = 5;
+        p.absBottom = 7;
+        r = solveOutOfFlow(p, {50, 30}, 10, 20, 200, 100);
+        CHECK(near(r.x, 22) && near(r.y, 25) && near(r.width, 170) && near(r.height, 88));
+
+        p.width = 80;
+        p.height = 40;
+        r = solveOutOfFlow(p, {50, 30}, 10, 20, 200, 100);
+        CHECK(near(r.x, 22) && near(r.y, 25) && near(r.width, 80) && near(r.height, 40));
+
+        ViewProps q;
+        q.widthPct = 0.5f;
+        q.heightPct = 0.25f;
+        q.absLeft = 4;
+        q.absBottom = 6;
+        q.x = 2;
+        q.y = 3;
+        r = solveOutOfFlow(q, {10, 10}, 0, 0, 200, 100);
+        CHECK(near(r.width, 100) && near(r.height, 25) && near(r.x, 6) && near(r.y, 72));
+
+        ViewProps n;
+        n.absLeft = 80;
+        n.absRight = 80;
+        r = solveOutOfFlow(n, {10, 10}, 0, 0, 100, 100);
+        CHECK(near(r.width, 0));
+    }
+
+    // ④ 容器布局：百分比 padding 基准 / absolute 脱离流不参与自适应 / 百分比子尺寸与右下锚定
+    {
+        View root;
+        root.props.width = 300;
+        root.props.height = 200;
+        root.props.padding.leftPct = 0.1f;    // 300 × 0.1 = 30
+        auto flow = makeBox(50, 20);
+        auto abs = std::make_unique<View>();
+        abs->props.absolute = true;
+        abs->props.widthPct = 0.5f;
+        abs->props.height = 10;
+        abs->props.absRight = 0;
+        abs->props.absBottom = 0;
+        View *fp = flow.get();
+        View *ap = abs.get();
+        root.addChild(std::move(flow));
+        root.addChild(std::move(abs));
+        Size s = measureLayout(root, 300, 200);
+        CHECK(near(s.width, 300) && near(s.height, 200));
+        CHECK(near(fp->frame.x, 30) && near(fp->frame.y, 0) && near(fp->frame.width, 50));
+        CHECK(near(ap->frame.width, 135) && near(ap->frame.height, 10));
+        CHECK(near(ap->frame.x, 165) && near(ap->frame.y, 190));
+
+        // dumpTreeText 输出实际 frame，子树作用域只含目标节点
+        const std::string dump = root.dumpTreeText();
+        CHECK(dump.find("[x=0 y=0 w=300 h=200]") != std::string::npos);
+        CHECK(dump.find("[x=165 y=190 w=135 h=10]") != std::string::npos);
+    }
+
+    // ⑤ Flex 行：主轴剩余分配（grow）+ 交叉轴对齐 + gap；Grid 百分比轨道 + 自动行高
+    {
+        ContainerProps cp;
+        cp.flexDirection = FlexDirection::Row;
+        cp.gap = 10;
+        FlexLayout fl{ViewProps{}, cp};
+        fl.props.width = 200;
+        fl.props.height = 40;
+        auto a = makeBox(40, 20);
+        auto b = makeBox(40, 20);
+        a->props.flexGrow = 1;
+        b->props.flexGrow = 1;
+        View *ap = a.get();
+        View *bp = b.get();
+        fl.addChild(std::move(a));
+        fl.addChild(std::move(b));
+        measureLayout(fl, 200, 40);
+        CHECK(near(ap->frame.x, 0) && near(ap->frame.width, 95));
+        CHECK(near(bp->frame.x, 105) && near(bp->frame.width, 95));
+        CHECK(near(ap->frame.height, 20) && near(bp->frame.height, 20));
+
+        ContainerProps gcp;
+        gcp.gridCols = 2;
+        gcp.gridRows = 2;
+        GridLayout gl{ViewProps{}, gcp};
+        gl.props.width = 300;
+        gl.props.height = 120;
+        auto g1 = makeBox(30, 30);
+        g1->props.width = std::nullopt;
+        g1->props.widthPct = 0.5f;
+        g1->props.justifySelf = CrossAlign::Start;    // 不 stretch，按测量宽摆放
+        View *g1p = g1.get();
+        gl.addChild(std::move(g1));
+        measureLayout(gl, 300, 120);
+        CHECK(near(g1p->frame.width, 75));    // 2 列均分 150 内容格宽，子百分比 50% = 75
+    }
+}
+
+static void test_text_engine_systematic_suite() {
+    auto near = [](float a, float b) { return std::abs(a - b) < 0.05f; };
+    auto mk = [](std::vector<ShapedGlyph> &gs, std::uint32_t cluster, float adv = 10.0f, std::uint32_t nb = 1,
+                 bool nl = false, bool sp = false) {
+        ShapedGlyph g;
+        g.cluster = cluster;
+        g.advanceX = nl ? 0.0f : adv;
+        g.fontSize = 16.0f;
+        g.height = 10.0f;
+        g.numBytes = nb;
+        g.isNewline = nl;
+        g.isSpace = sp;
+        gs.push_back(g);
+    };
+    TextLayout ly;
+
+    // ① NoWrap：单行对齐 Center/Right/End 偏移、baseline、UTF-8 clusterEnd
+    {
+        std::vector<ShapedGlyph> gs;
+        mk(gs, 0, 10, 1);
+        mk(gs, 1, 10, 1);
+        mk(gs, 4, 10, 3);    // 多字节尾字形（cluster=4, numBytes=3）
+        gs[0].x = 0;
+        gs[1].x = 10;
+        gs[2].x = 20;
+        auto run = [&](LayoutTextAlign align) {
+            TextLayoutConfig cfg;
+            cfg.maxWidth = 100.0f;
+            cfg.align = align;
+            cfg.wrap = WrapMode::NoWrap;
+            return ly.layout(gs, cfg);
+        };
+        auto l = run(LayoutTextAlign::Left);
+        CHECK(near(l.totalWidth, 30) && near(l.totalHeight, 10));
+        CHECK(near(l.lines[0].width, 30) && near(l.lines[0].clusterStart, 0) && near(l.lines[0].clusterEnd, 7));
+        CHECK(near(l.glyphs[0].x, 0) && near(l.glyphs[1].x, 10) && near(l.glyphs[2].x, 20));
+
+        auto c = run(LayoutTextAlign::Center);
+        CHECK(near(c.glyphs[0].x, 35) && near(c.glyphs[1].x, 45) && near(c.glyphs[2].x, 55));
+        auto r = run(LayoutTextAlign::Right);
+        CHECK(near(r.glyphs[0].x, 70) && near(r.glyphs[1].x, 80) && near(r.glyphs[2].x, 90));
+        auto e = run(LayoutTextAlign::End);
+        CHECK(near(e.glyphs[0].x, 70));
+    }
+
+    // ② WordWrap：字符级软断行 + 固定 lineHeight 的 half-leading baseline + Center 对齐
+    {
+        std::vector<ShapedGlyph> gs;
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            mk(gs, i, 10);
+            gs.back().x = static_cast<float>(i) * 10.0f;
+        }
+        TextLayoutConfig cfg;
+        cfg.maxWidth = 25.0f;
+        cfg.wrap = WrapMode::WordWrap;
+        cfg.align = LayoutTextAlign::Center;
+        cfg.lineHeight = 30.0f;
+        auto r = ly.layout(gs, cfg);
+        CHECK(r.lines.size() == 2);
+        CHECK(r.lines[0].glyphCount == 2 && r.lines[1].glyphCount == 2);
+        CHECK(near(r.lines[0].width, 20) && near(r.lines[1].width, 20));
+        CHECK(near(r.lines[0].height, 30) && near(r.totalHeight, 60));
+        CHECK(near(r.glyphs[0].x, 2.5f) && near(r.glyphs[0].y, 10.0f));    // baseline = (30-10)/2
+        CHECK(near(r.glyphs[2].x, 2.5f) && near(r.glyphs[2].y, 10.0f));    // 每行相对行顶自身基线
+    }
+
+    // ③ Justify：非末行纯 CJK 无空格按字间均分；末行不拉伸
+    {
+        std::vector<ShapedGlyph> gs;
+        for (std::uint32_t i = 0; i < 5; ++i) {
+            mk(gs, i, 10);
+            gs.back().x = static_cast<float>(i) * 10.0f;
+        }
+        TextLayoutConfig cfg;
+        cfg.maxWidth = 45.0f;
+        cfg.wrap = WrapMode::WordWrap;
+        cfg.align = LayoutTextAlign::Justify;
+        auto r = ly.layout(gs, cfg);
+        CHECK(r.lines.size() == 2);
+        CHECK(r.lines[0].glyphCount == 4 && r.lines[1].glyphCount == 1);
+        CHECK(near(r.glyphs[0].x, 0) && near(r.glyphs[1].x, 10.0f + 5.0f / 3.0f));
+        CHECK(near(r.glyphs[3].x, 30.0f + 5.0f));    // 累计 3 个 gap 填满 45
+        CHECK(near(r.glyphs[4].x, 0));
+    }
+
+    // ④ maxLines 截断语义：真溢出 truncated=true；恰排满 + 尾随 \n 不误截断
+    {
+        std::vector<ShapedGlyph> gs;
+        for (std::uint32_t i = 0; i < 5; ++i) mk(gs, i, 10);
+        TextLayoutConfig cfg;
+        cfg.maxWidth = 25.0f;
+        cfg.wrap = WrapMode::WordWrap;
+        cfg.maxLines = 2;
+        auto r = ly.layout(gs, cfg);
+        CHECK(r.lines.size() == 2 && r.truncated);
+
+        std::vector<ShapedGlyph> exact;
+        mk(exact, 0, 10);
+        mk(exact, 1, 10);
+        mk(exact, 2, 0, 1, true);    // 尾随 \n
+        cfg.maxLines = 1;
+        cfg.maxWidth = 25.0f;
+        auto re = ly.layout(exact, cfg);
+        CHECK(re.lines.size() == 1 && !re.truncated);
+    }
+
+    // ⑤ 配置回填与伪斜体标记；空输入不崩且 total 0
+    {
+        std::vector<ShapedGlyph> gs;
+        mk(gs, 0, 10);
+        TextLayoutConfig cfg;
+        cfg.maxWidth = 100.0f;
+        cfg.wrap = WrapMode::NoWrap;
+        cfg.lineSpacing = 4.0f;
+        cfg.fontStyle = 1;
+        auto r = ly.layout(gs, cfg);
+        CHECK(r.lineSpacing == 4.0f && !r.glyphs.empty() && r.glyphs[0].italic == true);
+
+        std::vector<ShapedGlyph> empty;
+        auto re = ly.layout(empty, cfg);
+        CHECK(near(re.totalWidth, 0) && near(re.totalHeight, 0));
+    }
+}
+
+// CoreTimer 按运行时归属隔离：不同归属各自 tick，clearOwner 只清本树，
+// clear(id) 仍可跨归属取消（组件析构清场路径）。
+static void test_core_timer_owner_isolation() {
+    CoreTimer::stopAll();
+    int a = 0, b = 0, g = 0;
+    int ownerAObj = 0, ownerBObj = 0;
+    const void *ownerA = &ownerAObj;
+    const void *ownerB = &ownerBObj;
+    CoreTimer::Id idA = CoreTimer::setIntervalFor(ownerA, 0, [&] { ++a; });
+    CoreTimer::Id idB = CoreTimer::setIntervalFor(ownerB, 0, [&] { ++b; });
+    CoreTimer::Id idG = CoreTimer::setIntervalFor(nullptr, 0, [&] { ++g; });
+
+    CoreTimer::tickFor(ownerA);
+    CHECK(a == 1 && b == 0 && g == 0);
+    CoreTimer::tickFor(ownerB);
+    CHECK(a == 1 && b == 1 && g == 0);
+    CoreTimer::tickFor(nullptr);
+    CHECK(a == 1 && b == 1 && g == 1);
+
+    // 当前作用域归属：setInterval 默认使用当前归属，swap 保存/恢复旧值
+    const void *prev = CoreTimer::swapOwner(ownerA);
+    CHECK(CoreTimer::currentOwner() == ownerA);
+    int scoped = 0;
+    CoreTimer::setInterval(0, [&] { ++scoped; });
+    CHECK(CoreTimer::swapOwner(prev) == ownerA);
+    CHECK(CoreTimer::currentOwner() == prev);
+    CoreTimer::tickFor(ownerA);
+    CHECK(scoped == 1);
+    const int aAfterTick = a;
+
+    // clearOwner 只清本归属（ownerA），其他归属保持活跃
+    CoreTimer::clearOwner(ownerA);
+    CoreTimer::tickFor(ownerA);
+    CHECK(scoped == 1);
+    CHECK(a == aAfterTick);
+    CoreTimer::tickFor(ownerB);
+    CHECK(b == 2);
+
+    // 跨归属按 Id 取消仍有效（组件析构在任意作用域调用）
+    CoreTimer::clear(idB);
+    CoreTimer::tickFor(ownerB);
+    CHECK(b == 2);
+    CoreTimer::clear(idG);
+    CoreTimer::tickFor(nullptr);
+    CHECK(g == 1);
+
+    // nextDelayMsFor 只观察指定归属
+    CoreTimer::stopAll();
+    CoreTimer::setIntervalFor(ownerA, 5000, [] {});
+    CHECK(CoreTimer::nextDelayMsFor(ownerA) >= 0);
+    CHECK(CoreTimer::nextDelayMsFor(ownerB) == -1);
+    CHECK(CoreTimer::nextDelayMsFor(nullptr) == -1);
+    CoreTimer::stopAll();
+    (void)idA;
+}
+
 int main() {
     test_scheduler_uninit_safe();
     test_state_binding_write_failure_logs();
     test_t07a_event_focus();
     test_disabled_state();
     test_text_layout_wrap_rules();
+    test_layout_engine_systematic_suite();
+    test_text_engine_systematic_suite();
     test_flex_line_capacity_and_grow();
     test_flex_space_justify_every_gap();
     test_rect();
@@ -10601,6 +10994,7 @@ int main() {
     test_video_texture_plan();                // 批 2：帧 → GPU 采样平面规划（YUV 平面 / 4:2:2 双视图）
     test_video_stream_zero_copy_layer();     // 批 3：内存块 / 跨帧固定扩容 / 块退役续命
     test_video_stream_fps();                 // 批 3：帧率环（注入取时 / 停推归零 / 环滚动）
+    test_core_timer_owner_isolation();       // 定时器按运行时归属隔离/teardown 清理
     kwik::println("[tests] total={} failed={}", g_total, g_failed);
     return g_failed > 0 ? 1 : 0;
 }

@@ -1769,6 +1769,21 @@ static JSValue register_state_class(JSContext *ctx, JSValueConst this_val, int a
         freshId = true;
     }
     // class_def/exotic 保持 static——地址必须稳定，JS_NewClass 存储的是指针
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    // GCC7 不支持聚合指定初始化器：低版本逐字段赋值
+    static JSClassDef class_def{};
+    static JSClassExoticMethods exotic{};
+    static bool classDefReady = false;
+    if (!classDefReady) {
+        class_def.class_name = "State";
+        class_def.finalizer = state_finalizer;
+        class_def.gc_mark = state_gc_mark;
+        class_def.call = nullptr;
+        exotic.get_property = state_get_property;
+        exotic.set_property = state_set_property;
+        classDefReady = true;
+    }
+#else
     static JSClassDef class_def = {
         .class_name = "State",
         .finalizer = state_finalizer,
@@ -1780,6 +1795,7 @@ static JSValue register_state_class(JSContext *ctx, JSValueConst this_val, int a
         .get_property = state_get_property,
         .set_property = state_set_property,
     };
+#endif
     class_def.exotic = &exotic;
     // 新 runtime 中此 class_id 尚未注册，JS_NewClass 重新注册
     if (!JS_IsRegisteredClass(rt, state_class_id)) {

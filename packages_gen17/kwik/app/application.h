@@ -30,7 +30,7 @@ public:
         std::vector<std::string> fontDirs;    // 字体搜索目录
         int width = 800;                      // 渲染初始逻辑尺寸
         int height = 600;
-        BackendType backend = BackendType::Vulkan;
+        BackendType backend = defaultBackendType();
         /** 本窗口是否使用 3D（G3D/loadModel 等 mesh 渲染）：false = 后端不建
          *  全屏 depth 附件（省 4.6M @1920×1200），drawMesh 为 no-op。启动定死 */
         bool enable3D = false;
@@ -83,5 +83,7 @@ private:
 
     /** @brief 全部运行时请求关闭 → 退出主循环（多窗口语义） */
     void quitIfAllClosed();
+    /** @brief 移除已请求关闭的运行时（停线程/teardown/摘回调，主循环安全点调用） */
+    void reapClosedRuntimes();
 };
 #endif // KWIK_APP_APPLICATION_H

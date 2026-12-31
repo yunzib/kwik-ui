@@ -415,6 +415,66 @@ inline std::optional<bool> typedToBool(const TypedProp &v) {
 	return std::nullopt;
 }
 
+/**
+ * @brief double → 最短可往返十进制文本（替代直接 std::to_chars(double)）
+ *
+ * GCC7/8 的 libstdc++ 未实现浮点 std::to_chars（GCC11+ 才有，GCC7 更无
+ * <charconv>），cxx17 快照线在旧工具链上经经典 locale 精度 1..17 试探
+ * 往返一致，语义对齐 std::to_chars 的 shortest roundtrip；GCC11+ 原生路径保留。
+ */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 11
+inline std::string formatShortestDouble(double v) {
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    auto roundTrips = [v](const std::string &s) {
+        char *end = nullptr;
+        const double back = std::strtod(s.c_str(), &end);
+        return end != s.c_str() && *end == '\0' && back == v;
+    };
+    if (!std::isfinite(v)) {
+        // nan/inf 与 std::to_chars 输出同形（流输出为 nan/inf/-inf）
+        os << v;
+        return os.str();
+    }
+    for (int prec = 1; prec <= 17; ++prec) {
+        // 默认 general 格式：p 位有效数字
+        os.str(std::string());
+        os.clear();
+        os.setf(std::ios::fmtflags(0), std::ios::floatfield);
+        os << std::setprecision(prec) << v;
+        const std::string g = os.str();
+        if (!roundTrips(g)) continue;
+        std::string best = g;
+        // 同步尝试定点格式：整数/整十数（如 10、50）general p=1 会出 "1e+01"，
+        // 但 std::to_chars 最短表示为 "10"；取往返一致且更短的字符串
+        const double av = std::fabs(v);
+        int decimals = 0;
+        if (av > 0.0) decimals = prec - 1 - static_cast<int>(std::floor(std::log10(av)));
+        if (decimals < 0) decimals = 0;
+        if (decimals <= 20) {
+            os.str(std::string());
+            os.clear();
+            os.setf(std::ios::fixed, std::ios::floatfield);
+            os << std::setprecision(decimals) << v;
+            const std::string f = os.str();
+            if (roundTrips(f) && f.size() < best.size()) best = f;
+        }
+        return best;
+    }
+    os.str(std::string());
+    os.clear();
+    os.setf(std::ios::fmtflags(0), std::ios::floatfield);
+    os << std::setprecision(17) << v;
+    return os.str();
+}
+#else
+inline std::string formatShortestDouble(double v) {
+    char buf[64];
+    auto res = std::to_chars(buf, buf + sizeof(buf), v);
+    return std::string(buf, res.ptr);
+}
+#endif
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 动画系统 — 属性标识
 // ═══════════════════════════════════════════════════════════════════════════

@@ -162,7 +162,7 @@ static void promise_rejection_cb(JSContext *ctx, JSValueConst promise, JSValueCo
 }
 
 QuickJSContext::QuickJSContext()
-    : runtime(QuickJSRuntime::getInstance()), rootView(JS_NULL), needRender(false), expandedRoot(JS_NULL) {
+    : runtime(QuickJSRuntime::create()), rootView(JS_NULL), needRender(false), expandedRoot(JS_NULL) {
     context = JS_NewContext(runtime->getPtr());
     JS_SetContextOpaque(context, this);
     setupModuleLoader();    //  注册模块加载器
@@ -172,8 +172,8 @@ QuickJSContext::QuickJSContext()
     // Promise rejection 跟踪（runtime 级；reload 重建 runtime 后由 reload 内补装）
     JS_SetHostPromiseRejectionTracker(runtime->getPtr(), &promise_rejection_cb, this);
 
-    // 设置渲染回调：当 State 变更时，触发 requestRender
-    set_render_callback([this]() { requestRender(); });
+    // 设置本上下文的渲染回调：当 State 变更时，触发本上下文 requestRender
+    set_render_callback_for(context, [this]() { requestRender(); });
 
     // // register_kwikui_module(context);  // 注册 kwikui 模块，导出 View/Text/State/Channel
     // kwikuiModule_ = register_kwikui_module(context);
@@ -203,6 +203,8 @@ void QuickJSContext::releaseContext() {
     }
     rootView = JS_NULL;
 
+    // 先摘本上下文回调（render/rootScope/incremental 捕获了 this），再释放 ctx
+    clear_context_callbacks(context);
     JS_FreeContext(context);
     context = nullptr;
 }
@@ -215,7 +217,7 @@ void QuickJSContext::adoptContext() {
     if (runtime && runtime->getPtr()) {
         JS_SetHostPromiseRejectionTracker(runtime->getPtr(), &promise_rejection_cb, this);
     }
-    set_render_callback([this]() { requestRender(); });
+    set_render_callback_for(context, [this]() { requestRender(); });
 }
 
 QuickJSContext::QuickJSContext(QuickJSContext &&other) noexcept :
@@ -315,9 +317,9 @@ bool QuickJSContext::extractDefaultExport(JSValue namespaceObj) {
     rootView = defaultExport;
     // 初始化展开视图: 静态对象直接引用, 函数则首次调用
     if (JS_IsFunction(context, rootView)) {
-        notify_root_scope(true);
+        notify_root_scope_for(context, true);
         expandedRoot = JS_Call(context, rootView, JS_UNDEFINED, 0, nullptr);
-        notify_root_scope(false);
+        notify_root_scope_for(context, false);
         if (JS_IsException(expandedRoot)) {
             js_log_pending_exception(context, "DefaultExport");
             JS_FreeValue(context, expandedRoot);
@@ -462,9 +464,9 @@ std::string QuickJSContext::getStringProp(JSContext *ctx, JSValueConst obj, cons
 void QuickJSContext::expandRootView() {
     if (JS_IsFunction(context, rootView)) {
         if (!JS_IsUndefined(expandedRoot) && !JS_IsNull(expandedRoot)) { JS_FreeValue(context, expandedRoot); }
-        notify_root_scope(true);
+        notify_root_scope_for(context, true);
         expandedRoot = JS_Call(context, rootView, JS_UNDEFINED, 0, nullptr);
-        notify_root_scope(false);
+        notify_root_scope_for(context, false);
         if (JS_IsException(expandedRoot)) {
             js_log_pending_exception(context, "expandRootView");
             JS_FreeValue(context, expandedRoot);
@@ -485,10 +487,18 @@ QuickJSContext::MemoryStats QuickJSContext::memoryStats() const {
         JSMemoryUsage usage{};
         JS_ComputeMemoryUsage(runtime->getPtr(), &usage);
         stats.heapBytes = usage.malloc_size;
+        stats.heapLimit = usage.malloc_limit;
+        stats.memoryUsedBytes = usage.memory_used_size;
         stats.mallocCount = usage.malloc_count;
         stats.objectCount = usage.obj_count;
+        stats.propCount = usage.prop_count;
+        stats.shapeCount = usage.shape_count;
     }
     return stats;
+}
+
+void QuickJSContext::runGC() {
+    if (runtime && runtime->getPtr()) JS_RunGC(runtime->getPtr());
 }
 
 void QuickJSContext::registerBytecodeModules(const BytecodeModule *modules, int count) {
@@ -499,7 +509,7 @@ bool QuickJSContext::evalBytecodeModule(const char *module_name) {
     runtime->resetWatchdog(10000);    // 同 evalFile：重入口放宽看门狗
     auto it = bytecodeMap_.find(module_name);
     if (it == bytecodeMap_.end()) {
-        auto name = std::filesystem::path(module_name).filename();
+        auto name = kwik::fs::path(module_name).filename();
         Log::error("[Bytecode] 未找到嵌入式字节码模块: {}", name.string());
         return false;
     }
@@ -670,8 +680,8 @@ void QuickJSContext::reload() {
 
     runtime.reset();
 
-    // ── 重新创建 ──
-    runtime = QuickJSRuntime::getInstance();
+    // ── 重新创建（独立 JSRuntime，旧实例随 runtime.reset() 释放）──
+    runtime = QuickJSRuntime::create();
     context = JS_NewContext(runtime->getPtr());
     init_console(context);
     adoptContext();

@@ -13,6 +13,8 @@
 #include "kwik/platform/window_win32.h"
 #elif defined(KWIK_PLATFORM_wayland)
 #include "kwik/platform/window_wayland.h"
+#elif defined(KWIK_PLATFORM_x11)
+#include "kwik/platform/window_x11.h"
 #elif defined(KWIK_PLATFORM_drm)
 #include "kwik/platform/window_drm.h"
 #elif defined(KWIK_PLATFORM_fbdev)

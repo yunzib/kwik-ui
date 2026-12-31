@@ -86,17 +86,18 @@ endif()
 
 # ── 条件添加 GL / GLES 共享后端（共享 GL 状态机 + 预生成 GLSL/ESSL 头）──
 if(KWIK_RENDER_OPENGL OR KWIK_RENDER_GLES)
-    # Linux 桌面 profile 首版只接通 Wayland EGL + Desktop GL 3.3；嵌入式 GLES 3.0
-    # （Wayland/DRM-GBM/EGLFS）与 DRM/GBM 呈现待板端阶段接入，避免配出“能编但跑不了”
-    # 的后端组合（平台后端已在 packages/platform 解析完毕）。
+    # Linux 桌面 profile 接通 Wayland EGL + X11 EGL（Desktop GL 3.3 Core）；嵌入式
+    # GLES 3.0（Wayland/DRM-GBM/EGLFS）与 DRM/GBM 呈现待板端阶段接入，避免配出
+    # “能编但跑不了”的后端组合（平台后端已在 packages/platform 解析完毕）。
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
         if(KWIK_RENDER_GLES)
             message(FATAL_ERROR
                 "KWIK_RENDER_GLES 嵌入式 GLES 3.0 profile 尚未接入（待板端阶段）；Linux 桌面请用 KWIK_RENDER_OPENGL=ON")
         endif()
-        if(KWIK_RENDER_OPENGL AND NOT KWIK_PLATFORM_BACKEND STREQUAL "wayland")
+        if(KWIK_RENDER_OPENGL AND NOT KWIK_PLATFORM_BACKEND STREQUAL "wayland"
+           AND NOT KWIK_PLATFORM_BACKEND STREQUAL "x11")
             message(FATAL_ERROR
-                "Linux OpenGL profile 首版仅接通 Wayland EGL（当前平台后端: ${KWIK_PLATFORM_BACKEND}）")
+                "Linux OpenGL profile 仅接通 Wayland EGL / X11 EGL（当前平台后端: ${KWIK_PLATFORM_BACKEND}）")
         endif()
     endif()
     list(APPEND RENDER_PUBLIC_MODULES
@@ -160,15 +161,30 @@ if(WIN32 AND KWIK_RENDER_OPENGL)
     target_link_libraries(kwik_render PRIVATE opengl32 gdi32 user32)
 endif()
 
+# Linux GL 后端运行时 dlopen libEGL/libGL（Ubuntu 18 glibc 2.27 需显式 -ldl）
+if(UNIX AND NOT APPLE)
+    target_link_libraries(kwik_render PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
 # Linux Wayland 后端：VulkanContext 在实现单元直接调用 wl_surface_get_display
 # （wl_surface* → VkSurfaceKHR），需链接 wayland-client；win32 不进入该分支。
-# DRM 后端：无 Wayland 依赖，Vulkan 走 surfaceless + dma-buf 呈现，
+# X11 后端：Vulkan 走 VK_KHR_xlib_surface（X11NativeHandle: Display*+Window），
+# OpenGL 走 X11 EGL（dlopen libEGL，仅需 X11 头/库）；需要 Xlib 头与链接。
+# DRM 后端：无 Wayland/X11 依赖，Vulkan 走 surfaceless + dma-buf 呈现，
 # 以 KWIK_RENDER_DRM 把 Wayland WSI 分支编译掉。
 if(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(WAYLAND_CLIENT_RENDER REQUIRED IMPORTED_TARGET wayland-client)
     target_link_libraries(kwik_render PRIVATE PkgConfig::WAYLAND_CLIENT_RENDER)
     target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_WAYLAND=1)
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "x11")
+    find_package(X11 REQUIRED)
+    target_link_libraries(kwik_render PRIVATE ${X11_LIBRARIES})
+    target_include_directories(kwik_render PRIVATE ${X11_INCLUDE_DIR})
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_X11=1)
+    # 不全局定义 VK_USE_PLATFORM_XLIB_KHR：vulkan.h 会因此把 X11/Xlib.h 拉进所有
+    # render TU（Xlib 宏 None/CursorShape 污染核心头）；vulkan_context.cpp 按需
+    # 显式 include <vulkan/vulkan_xlib.h>，其余 WSI 源不接触 Xlib 头。
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_DRM=1)
 endif()

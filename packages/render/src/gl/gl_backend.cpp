@@ -1,5 +1,5 @@
 // ============================================================================
-// GL 渲染后端实现：Win32 WGL / Linux Wayland EGL + 共享 GL 状态机 / 预生成 GLSL 330 / ESSL 300
+// GL 渲染后端实现：Win32 WGL / Linux Wayland EGL / Linux X11 EGL + 共享 GL 状态机 / 预生成 GLSL 330 / ESSL 300
 // ============================================================================
 module;
 // GCC16 模块边界守卫：C 标准头直取 mingw-w64 纯 C 版本（include_next），
@@ -14,20 +14,34 @@ module;
 #define _MMINTRIN_H_INCLUDED
 #define _PMMINTRIN_H_INCLUDED
 #define _CPUID_H_INCLUDED
+// Linux 桌面 GL：Wayland EGL / X11 EGL（共用 EGL dlopen loader；不链 -lEGL）
+#if defined(__linux__) && (defined(KWIK_RENDER_WAYLAND) || defined(KWIK_RENDER_X11))
+#define KWIK_GL_LINUX_EGL 1
+#endif
 #if defined(_WIN32)
 #include <windows.h>
 #include <GL/glcorearb.h>
 #include <GL/wglext.h>
-#elif defined(__linux__) && defined(KWIK_RENDER_WAYLAND)
-// Linux 桌面 GL 3.3 Core profile：Wayland EGL（自建 loader：dlopen libEGL.so.1 /
-// libwayland-egl.so.1，不要求编译机安装 -dev 包；Khronos 头来自 third_party/khronos）
+#elif defined(KWIK_GL_LINUX_EGL)
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GL/glcorearb.h>
 #include <dlfcn.h>
+#if defined(KWIK_RENDER_WAYLAND)
 #include <wayland-client.h>
 #else
-#error "OpenGL/GLES backend: Linux 仅接通 Wayland EGL（DRM/GBM、GLES 3.0 嵌入 profile 待板端阶段接入）"
+// X11：仅取 Display*/Window 类型与 X11NativeHandle 对接（不做直接 Xlib 调用）
+#include <X11/Xlib.h>
+#undef None
+#undef Bool
+#undef Status
+#undef True
+#undef False
+#undef Success
+#undef CursorShape    // X11/X.h 光标尺寸宏与 kwik::CursorShape 同名
+#endif
+#else
+#error "OpenGL/GLES backend: Linux 仅接通 Wayland EGL / X11 EGL（DRM/GBM、GLES 3.0 嵌入 profile 待板端阶段接入）"
 #endif
 #include "gl_shaders.h"
 #include <string.h>
@@ -45,6 +59,10 @@ import kwik.core.path;
 import kwik.core.log;
 
 import std;
+
+#if defined(KWIK_RENDER_X11)
+import kwik.platform.x11_window;    // X11NativeHandle（Display* + Window）
+#endif
 
 #define KWIK_GL_FUNCS(X) \
     X(glViewport, PFNGLVIEWPORTPROC) \
@@ -126,10 +144,11 @@ template <typename T> T loadProc(const char *name) {
     return reinterpret_cast<T>(addr);
 }
 }    // namespace
-#elif defined(__linux__) && defined(KWIK_RENDER_WAYLAND)
+#elif defined(KWIK_GL_LINUX_EGL)
+namespace {
+#if defined(KWIK_RENDER_WAYLAND)
 // libwayland-egl 的三个入口（不依赖 wayland-egl.h 头；与 libEGL 一样运行时 dlopen）
 struct wl_egl_window;
-namespace {
 struct WlEglWindowApi {
     wl_egl_window *(*create)(wl_surface *, int, int) = nullptr;
     void (*destroy)(wl_egl_window *) = nullptr;
@@ -145,6 +164,7 @@ bool loadWlEglWindowApi(WlEglWindowApi &api) {
     api.resize = reinterpret_cast<decltype(api.resize)>(dlsym(lib, "wl_egl_window_resize"));
     return api.create && api.destroy && api.resize;
 }
+#endif
 
 // EGL 入口表：系统/BSP 的 libEGL 运行时加载（不把 EGL 实现打进来，也不链 -lEGL）
 struct EglApi {
@@ -227,17 +247,22 @@ struct GLBackend::Impl {
     HDC hdc_ = nullptr;
     HGLRC hglrc_ = nullptr;
     PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT_ = nullptr;
-#elif defined(__linux__) && defined(KWIK_RENDER_WAYLAND)
-    // ── Linux Wayland EGL context ────────────────────────────────
+#elif defined(KWIK_GL_LINUX_EGL)
+    // ── Linux Wayland / X11 EGL context ──────────────────────────
     EglApi egl_;                  // libEGL 入口表（dlopen，渲染线程持有）
+#if defined(KWIK_RENDER_WAYLAND)
     WlEglWindowApi wlEgl_;        // libwayland-egl 入口表（wl_egl_window_*）
+    wl_egl_window *eglWindow_ = nullptr;    // 绑定 wl_surface 的 EGL 窗口（resize 同步尺寸）
+    wl_surface *wlSurface_ = nullptr;       // 平台窗口持有的 wl_surface（借用，不销毁）
+#endif
     EGLDisplay eglDisplay_ = EGL_NO_DISPLAY;
     EGLSurface eglSurface_ = EGL_NO_SURFACE;
     EGLContext eglContext_ = EGL_NO_CONTEXT;
     EGLConfig eglConfig_ = nullptr;
-    wl_egl_window *eglWindow_ = nullptr;    // 绑定 wl_surface 的 EGL 窗口（resize 同步尺寸）
-    wl_surface *wlSurface_ = nullptr;       // 平台窗口持有的 wl_surface（借用，不销毁）
     bool eglSwapErrorLogged_ = false;       // present 失败只记一次日志，避免逐帧刷屏
+#if defined(KWIK_RENDER_X11)
+    unsigned long x11Window_ = 0;           // X11 Window XID（resize 时重建 EGLSurface 以匹配新窗口尺寸）
+#endif
 #endif
 
     bool enable3D_ = false;
@@ -406,7 +431,7 @@ bool GLBackend::Impl::loadGL() {
         Log::error("[GL] missing GL entry point: {}", #name); \
         return false; \
     }
-#elif defined(__linux__) && defined(KWIK_RENDER_WAYLAND)
+#elif defined(KWIK_GL_LINUX_EGL)
 #define X(name, type) \
     gl.name = loadGLProc<type>(egl_, #name); \
     if (!gl.name) { \
@@ -496,18 +521,12 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
     (void)width;
     (void)height;
     return true;
-#elif defined(__linux__) && defined(KWIK_RENDER_WAYLAND)
+#elif defined(KWIK_GL_LINUX_EGL)
+    // 原生句柄/显示连接选择：Wayland = wl_surface*；X11 = X11NativeHandle*
+#if defined(KWIK_RENDER_WAYLAND)
     wlSurface_ = static_cast<wl_surface *>(nativeHandle);
     if (!wlSurface_) {
         Log::error("[GL] initialize: wl_surface 为空");
-        return false;
-    }
-    if (!loadEglApi(egl_)) {
-        Log::error("[GL] 加载 libEGL 失败（缺少 libEGL.so.1 或必要 EGL 入口）");
-        return false;
-    }
-    if (!loadWlEglWindowApi(wlEgl_)) {
-        Log::error("[GL] 加载 libwayland-egl 失败（缺少 wl_egl_window_* 入口）");
         return false;
     }
     // 与 Vulkan WSI 同口径：wl_display 从 wl_surface 反查，保证与窗口同一连接
@@ -516,13 +535,37 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
         Log::error("[GL] wl_surface 无法反查 wl_display");
         return false;
     }
+#else
+    auto *x11 = static_cast<X11NativeHandle *>(nativeHandle);
+    if (!x11 || !x11->display || !x11->window) {
+        Log::error("[GL] initialize: X11NativeHandle 为空");
+        return false;
+    }
+    x11Window_ = x11->window;
+#endif
+    if (!loadEglApi(egl_)) {
+        Log::error("[GL] 加载 libEGL 失败（缺少 libEGL.so.1 或必要 EGL 入口）");
+        return false;
+    }
+#if defined(KWIK_RENDER_WAYLAND)
+    if (!loadWlEglWindowApi(wlEgl_)) {
+        Log::error("[GL] 加载 libwayland-egl 失败（缺少 wl_egl_window_* 入口）");
+        return false;
+    }
     if (egl_.getPlatformDisplay) {
         eglDisplay_ = egl_.getPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, display, nullptr);
     } else if (egl_.getPlatformDisplayEXT) {
         eglDisplay_ = egl_.getPlatformDisplayEXT(EGL_PLATFORM_WAYLAND_KHR, display, nullptr);
     }
+#else
+    if (egl_.getPlatformDisplay) {
+        eglDisplay_ = egl_.getPlatformDisplay(EGL_PLATFORM_X11_KHR, x11->display, nullptr);
+    } else if (egl_.getPlatformDisplayEXT) {
+        eglDisplay_ = egl_.getPlatformDisplayEXT(EGL_PLATFORM_X11_KHR, x11->display, nullptr);
+    }
+#endif
     if (eglDisplay_ == EGL_NO_DISPLAY) {
-        Log::error("[GL] eglGetPlatformDisplay(Wayland) 失败 (eglError=0x{:x})",
+        Log::error("[GL] eglGetPlatformDisplay(Wayland/X11) 失败 (eglError=0x{:x})",
                    egl_.getError ? static_cast<unsigned>(egl_.getError()) : 0u);
         return false;
     }
@@ -556,6 +599,7 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
                    static_cast<unsigned>(egl_.getError()));
         return false;
     }
+#if defined(KWIK_RENDER_WAYLAND)
     // 首帧尺寸按物理像素建 wl_egl_window；后续窗口 resize 走 Impl::resize 同步
     eglWindow_ = wlEgl_.create(wlSurface_, targetW_, targetH_);
     if (!eglWindow_) {
@@ -564,6 +608,12 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
     }
     eglSurface_ =
         egl_.createWindowSurface(eglDisplay_, eglConfig_, reinterpret_cast<EGLNativeWindowType>(eglWindow_), nullptr);
+#else
+    // X11：EGLNativeWindowType 承载 Window XID（Mesa X11 平台按 XID 识别）
+    eglSurface_ = egl_.createWindowSurface(
+        eglDisplay_, eglConfig_,
+        reinterpret_cast<EGLNativeWindowType>(static_cast<std::uintptr_t>(x11->window)), nullptr);
+#endif
     if (eglSurface_ == EGL_NO_SURFACE) {
         Log::error("[GL] eglCreateWindowSurface 失败 (eglError=0x{:x})", static_cast<unsigned>(egl_.getError()));
         return false;
@@ -610,7 +660,7 @@ void GLBackend::Impl::destroyContext() {
     }
     hwnd_ = nullptr;
     wglSwapIntervalEXT_ = nullptr;
-#elif defined(__linux__) && defined(KWIK_RENDER_WAYLAND)
+#elif defined(KWIK_GL_LINUX_EGL)
     if (eglDisplay_ != EGL_NO_DISPLAY) {
         if (egl_.makeCurrent) egl_.makeCurrent(eglDisplay_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (eglContext_ != EGL_NO_CONTEXT && egl_.destroyContext) {
@@ -621,14 +671,18 @@ void GLBackend::Impl::destroyContext() {
             egl_.destroySurface(eglDisplay_, eglSurface_);
             eglSurface_ = EGL_NO_SURFACE;
         }
+#if defined(KWIK_RENDER_WAYLAND)
         // wl_egl_window 在 eglDestroySurface 之后销毁（surface 先释放对缓冲的引用）
         if (eglWindow_ && wlEgl_.destroy) wlEgl_.destroy(eglWindow_);
         eglWindow_ = nullptr;
+#endif
         if (egl_.terminate) egl_.terminate(eglDisplay_);
         eglDisplay_ = EGL_NO_DISPLAY;
     }
     if (egl_.releaseThread) egl_.releaseThread();    // 清本线程 EGL 绑定状态
+#if defined(KWIK_RENDER_WAYLAND)
     wlSurface_ = nullptr;
+#endif
     eglConfig_ = nullptr;
     eglSwapErrorLogged_ = false;
 #endif
@@ -1071,7 +1125,7 @@ bool GLBackend::Impl::init(BackendType type, void *nativeHandle, bool enable3D, 
 void GLBackend::Impl::destroy() {
 #if defined(_WIN32)
     if (hdc_ && hglrc_) wglMakeCurrent(hdc_, hglrc_);
-#elif defined(__linux__) && defined(KWIK_RENDER_WAYLAND)
+#elif defined(KWIK_GL_LINUX_EGL)
     // 资源销毁（glDeleteProgram 等）需当前上下文：销毁上下文前重新 makeCurrent
     if (eglDisplay_ != EGL_NO_DISPLAY && eglSurface_ != EGL_NO_SURFACE && eglContext_ != EGL_NO_CONTEXT &&
         egl_.makeCurrent)
@@ -1089,6 +1143,39 @@ bool GLBackend::Impl::resize(int w, int h) {
 #if defined(__linux__) && defined(KWIK_RENDER_WAYLAND)
     // Wayland：同步 wl_egl_window 逻辑尺寸，下一次 eglSwapBuffers 按新尺寸 attach 缓冲
     if (eglWindow_ && wlEgl_.resize) wlEgl_.resize(eglWindow_, w, h, 0, 0);
+#elif defined(__linux__) && defined(KWIK_RENDER_X11)
+    // X11：EGL 窗口 surface 在创建时按当时 X 窗口几何分配 backbuffer，窗口拖大后
+    // 不会自动跟随（Maximize 表现为右侧/底部黑边，缩小时画面不跟随）。窗口
+    // 尺寸已由 ConfigureNotify 更新，这里释放上下文当前绑定 → 重建 EGLSurface
+    // （Mesa 创建时重新 XGetGeometry）→ 同一 EGLContext 重新 makeCurrent。
+    if (eglDisplay_ != EGL_NO_DISPLAY && eglContext_ != EGL_NO_CONTEXT && x11Window_ != 0 &&
+        egl_.createWindowSurface && egl_.destroySurface && egl_.makeCurrent &&
+        egl_.makeCurrent(eglDisplay_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) {
+        EGLSurface oldSurface = eglSurface_;
+        EGLSurface newSurface = egl_.createWindowSurface(
+            eglDisplay_, eglConfig_,
+            reinterpret_cast<EGLNativeWindowType>(static_cast<std::uintptr_t>(x11Window_)), nullptr);
+        if (newSurface == EGL_NO_SURFACE) {
+            Log::error("[GL] X11 resize: eglCreateWindowSurface 失败 (eglError=0x{:x})",
+                       egl_.getError ? static_cast<unsigned>(egl_.getError()) : 0u);
+            if (oldSurface != EGL_NO_SURFACE)
+                egl_.makeCurrent(eglDisplay_, oldSurface, oldSurface, eglContext_);
+            return false;
+        }
+        if (oldSurface != EGL_NO_SURFACE) egl_.destroySurface(eglDisplay_, oldSurface);
+        eglSurface_ = newSurface;
+        if (!egl_.makeCurrent(eglDisplay_, eglSurface_, eglSurface_, eglContext_)) {
+            Log::error("[GL] X11 resize: eglMakeCurrent 失败 (eglError=0x{:x})",
+                       egl_.getError ? static_cast<unsigned>(egl_.getError()) : 0u);
+            return false;
+        }
+        if (egl_.swapInterval) egl_.swapInterval(eglDisplay_, 1);
+        eglSwapErrorLogged_ = false;
+    } else if (eglDisplay_ != EGL_NO_DISPLAY && eglContext_ != EGL_NO_CONTEXT && x11Window_ != 0) {
+        Log::error("[GL] X11 resize: 释放当前 EGL 绑定失败 (eglError=0x{:x})",
+                   egl_.getError ? static_cast<unsigned>(egl_.getError()) : 0u);
+        return false;
+    }
 #endif
     return createColorTarget();
 }
@@ -1642,7 +1729,7 @@ bool GLBackend::present() {
     impl_->gl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
 #if defined(_WIN32)
     if (!SwapBuffers(impl_->hdc_)) return false;
-#elif defined(__linux__) && defined(KWIK_RENDER_WAYLAND)
+#elif defined(KWIK_GL_LINUX_EGL)
     if (!impl_->egl_.swapBuffers || impl_->eglDisplay_ == EGL_NO_DISPLAY || impl_->eglSurface_ == EGL_NO_SURFACE)
         return false;
     if (!impl_->egl_.swapBuffers(impl_->eglDisplay_, impl_->eglSurface_)) {

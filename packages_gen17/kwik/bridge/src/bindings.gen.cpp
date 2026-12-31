@@ -354,7 +354,7 @@ static void state_notify_nested(JSContext *ctx, JSValueConst handler, JSValueCon
         needRender = true;
     }
     if (needRender) {
-        if (auto renCb = get_render_callback()) renCb();
+        if (auto renCb = get_render_callback_for(ctx)) renCb();
     }
 }
 
@@ -534,7 +534,7 @@ static int state_set_property(JSContext *ctx, JSValueConst obj, JSAtom atom, JSV
             if (!sd->nativeScalars.empty()) sd->nativeScalars.erase(key);
             // 顶层 key 已换新值：释放旧值子树的嵌套 Proxy 强缓存（防堆泄漏）
             stateDropNestedForTopKey(ctx, sd, key);
-            auto incCb = get_incremental_callback();
+            auto incCb = get_incremental_callback_for(ctx);
             if (incCb) incCb(JS_VALUE_GET_PTR(obj), key, ctx, value);
             const bool rootRead = exprStateKeyReadByRootRender(JS_VALUE_GET_PTR(obj), key);
             exprNotifyStateWrite(JS_VALUE_GET_PTR(obj), key);
@@ -549,7 +549,7 @@ static int state_set_property(JSContext *ctx, JSValueConst obj, JSAtom atom, JSV
                 autoNeed = rootRead;
 
             if (autoNeed) {
-                if (auto renCb = get_render_callback()) {
+                if (auto renCb = get_render_callback_for(ctx)) {
                     Log::debug("State set_property called   renCb (rootRead={})", rootRead);
                     renCb();
                 }
@@ -841,46 +841,9 @@ static JSValue js_textViewIds(JSContext *ctx, JSValueConst this_val, int argc, J
     return arr;
 }
 
-// ── dumpTree(rootId?)：View 树 + ViewProps 属性值 dump（F16 观测面地基）──
-// 反射批 3 落地后的白送产物：kPropKeys 语义表逐行 readProperty，无需任何
-// 额外内省代码。输出 stdout 树形文本（type#id [frame] + 属性名 = 值）。
-static void dumpTypedValue(const TypedProp &v, std::string &out) {
-    if (auto *d = std::get_if<double>(&v)) {
-        out += kwik::format("{:.6g}", *d);
-    } else if (auto *b = std::get_if<bool>(&v)) {
-        out += *b ? "true" : "false";
-    } else if (auto *c = std::get_if<Color>(&v)) {
-        out += kwik::format("#{:02X}{:02X}{:02X}{:02X}", c->r, c->g, c->b, c->a);
-    } else if (auto *s = std::get_if<std::string>(&v)) {
-        out += kwik::format("\"{}\"", *s);
-    } else if (auto *t = std::get_if<Transform>(&v)) {
-        out += kwik::format("tx={},ty={},rot={},scale={}", t->translateX, t->translateY,
-                           t->rotate, t->scale);
-    } else if (auto *e = std::get_if<EdgeInsets>(&v)) {
-        out += kwik::format("l={},t={},r={},b={}", e->left, e->top, e->right, e->bottom);
-    }
-}
-
-static void dumpViewProps(const View &view, const std::string &indent) {
-    for (PropId id = 0; id < kPropCount; ++id) {
-        const auto &m = getPropMeta(id);
-        TypedProp v = view.readProperty(id);
-        if (std::holds_alternative<std::monostate>(v)) continue;    // 桩/不可读行跳过
-        std::string val;
-        dumpTypedValue(v, val);
-        kwik::println("{}  {} = {}", indent, m.name, val);
-    }
-}
-
-static void dumpViewTree(const View &view, int depth) {
-    std::string indent(static_cast<std::size_t>(depth) * 2, ' ');
-    kwik::println("{}- {}{} [x={} y={} w={} h={}]", indent, to_string(view.type()),
-                 view.props.id.empty() ? "" : kwik::format("#{}", view.props.id),
-                 view.props.x, view.props.y, view.frame.width, view.frame.height);
-    dumpViewProps(view, indent);
-    for (const auto &child : view.children) dumpViewTree(*child, depth + 1);
-}
-
+// ── dumpTree(rootId?)：View 树 + 属性值 dump（与 C++ View::dumpTreeText 同源）──
+// 输出 stdout 树形文本（type#id [frame] + 属性名 = 值），观测面同时被
+// KWIK_DUMP_TREE 环境出口复用，样式/结果一致。
 static JSValue js_dumpTree(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     QuickJSContext *qctx = static_cast<QuickJSContext *>(JS_GetContextOpaque(ctx));
     View *root = qctx ? static_cast<View *>(qctx->getUserPointer()) : nullptr;
@@ -895,7 +858,7 @@ static JSValue js_dumpTree(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         return JS_UNDEFINED;
     }
     kwik::println("── View 树 dump（属性语义表 {} 行）──", kPropCount);
-    dumpViewTree(*root, 0);
+    kwik::print("{}", root->dumpTreeText());
     return JS_UNDEFINED;
 }
 
@@ -1115,7 +1078,7 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
             }
         }
 
-        auto incCb = get_incremental_callback();
+        auto incCb = get_incremental_callback_for(ctx);
         for (std::uint32_t i = 0; i < len; ++i) {
             const char *key = JS_AtomToCString(ctx, tab[i].atom);
             if (!key) continue;
@@ -1155,7 +1118,7 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
     // 逐键判定汇总：仅旧根渲染读过的 key（或 autoRender:true）触发根重建；
     // expr/ref 直写由反应层/绑定表直写 View，不再整树 reconcile。
     if (needRootRender) {
-        if (auto renCb = get_render_callback()) renCb();
+        if (auto renCb = get_render_callback_for(ctx)) renCb();
     }
 
     return JS_UNDEFINED;
@@ -1805,6 +1768,21 @@ static JSValue register_state_class(JSContext *ctx, JSValueConst this_val, int a
         freshId = true;
     }
     // class_def/exotic 保持 static——地址必须稳定，JS_NewClass 存储的是指针
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    // GCC7 不支持聚合指定初始化器：低版本逐字段赋值
+    static JSClassDef class_def{};
+    static JSClassExoticMethods exotic{};
+    static bool classDefReady = false;
+    if (!classDefReady) {
+        class_def.class_name = "State";
+        class_def.finalizer = state_finalizer;
+        class_def.gc_mark = state_gc_mark;
+        class_def.call = nullptr;
+        exotic.get_property = state_get_property;
+        exotic.set_property = state_set_property;
+        classDefReady = true;
+    }
+#else
     static JSClassDef class_def = {
         .class_name = "State",
         .finalizer = state_finalizer,
@@ -1816,6 +1794,7 @@ static JSValue register_state_class(JSContext *ctx, JSValueConst this_val, int a
         .get_property = state_get_property,
         .set_property = state_set_property,
     };
+#endif
     class_def.exotic = &exotic;
     // 新 runtime 中此 class_id 尚未注册，JS_NewClass 重新注册
     if (!JS_IsRegisteredClass(rt, state_class_id)) {
@@ -1889,11 +1868,10 @@ static JSValue js_expr(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
 
 // invalidateTree() — 显式整树失效兜底（HMR/整页切换/未包 expr 的复杂变更）
 static JSValue js_invalidateTree(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)ctx;
     (void)this_val;
     (void)argc;
     (void)argv;
-    if (auto renCb = get_render_callback()) renCb();
+    if (auto renCb = get_render_callback_for(ctx)) renCb();
     return JS_UNDEFINED;
 }
 
@@ -2412,6 +2390,47 @@ static JSValue js_getSourceSnapshot(JSContext *ctx, JSValueConst this_val, int a
     return JS_NULL;
 }
 
+// ── gcStats(collect?)：树适配 + QuickJS GC 观测面 ──
+// 返回对象：QuickJS 堆/对象/属性/shape 快照（heapBytes/heapLimit/memoryUsedBytes/
+// mallocCount/objectCount/propCount/shapeCount）+ 树适配计数（viewNodes 当前树
+// 节点数含 detached、liveTargets 事件目标存活数、bindings 绑定条目数、
+// hostStates 当前 ctx 的 HostState 注册数）。可选 collect=true 先执行一次 GC 再采样，
+// 供泄漏/回收回归观测；UI 线程只读，无副作用（collect 仅触发 QuickJS GC）。
+static std::size_t countViewNodes(const View *v) {
+    if (!v) return 0;
+    std::size_t n = 1;
+    for (const auto &c : v->children) n += countViewNodes(c.get());
+    v->forEachDetachedChild([&](View *d) { n += countViewNodes(d); });
+    return n;
+}
+
+static JSValue js_gcStats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    QuickJSContext *qctx = static_cast<QuickJSContext *>(JS_GetContextOpaque(ctx));
+    if (!qctx) return JS_UNDEFINED;
+    if (argc >= 1) {
+        int b = JS_ToBool(ctx, argv[0]);
+        if (b > 0) qctx->runGC();
+    }
+    const auto mem = qctx->memoryStats();
+    const View *root = static_cast<const View *>(qctx->getUserPointer());
+    BindingRegistry *reg = getRegisteredRegistry();
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "heapBytes", JS_NewInt64(ctx, mem.heapBytes));
+    JS_SetPropertyStr(ctx, obj, "heapLimit", JS_NewInt64(ctx, mem.heapLimit));
+    JS_SetPropertyStr(ctx, obj, "memoryUsedBytes", JS_NewInt64(ctx, mem.memoryUsedBytes));
+    JS_SetPropertyStr(ctx, obj, "mallocCount", JS_NewInt64(ctx, mem.mallocCount));
+    JS_SetPropertyStr(ctx, obj, "objectCount", JS_NewInt64(ctx, mem.objectCount));
+    JS_SetPropertyStr(ctx, obj, "propCount", JS_NewInt64(ctx, mem.propCount));
+    JS_SetPropertyStr(ctx, obj, "shapeCount", JS_NewInt64(ctx, mem.shapeCount));
+    JS_SetPropertyStr(ctx, obj, "viewNodes", JS_NewInt64(ctx, static_cast<std::int64_t>(countViewNodes(root))));
+    JS_SetPropertyStr(ctx, obj, "liveTargets",
+                      JS_NewInt64(ctx, static_cast<std::int64_t>(TargetLiveness::instance().size())));
+    JS_SetPropertyStr(ctx, obj, "bindings", JS_NewInt64(ctx, static_cast<std::int64_t>(reg ? reg->size() : 0)));
+    JS_SetPropertyStr(ctx, obj, "hostStates",
+                      JS_NewInt64(ctx, static_cast<std::int64_t>(HostStateRegistry::count(ctx))));
+    return obj;
+}
+
 // ── 帧统计出口（性能打点：渲染帧耗时/各阶段耗时/延迟/队列/GC 观测）──
 // 统计源由 KwikRuntime::init 挂上（teardown 清）；未挂（headless/极早期）
 // 返回 undefined，调用方自行回退。
@@ -2439,8 +2458,8 @@ static JSValue js_frameStats(JSContext *ctx, JSValueConst this_val, int argc, JS
 bool register_kwikui_module(QuickJSContext &qctx) {
     JSContext *ctx = qctx.getPtr();
 
-    // 反应层钩子：根渲染作用域追踪（幂等；每次新 context 重挂）
-    exprInstallHooks();
+    // 反应层钩子：根渲染作用域追踪 + 增量回调（按本 context 挂接，多运行时隔离）
+    exprInstallHooks(ctx);
 
     // LazyList 数据源工厂显式注册（替代被链接器丢弃的静态注册：
     // 无人 import kwik.bridge.js_lazy_list_source → 其对象文件不进静态库链接）
@@ -2528,6 +2547,7 @@ bool register_kwikui_module(QuickJSContext &qctx) {
         JS_CFUNC_DEF("getViewport", 0, js_getViewport),
         JS_CFUNC_DEF("getSafeArea", 0, js_getSafeArea),
         JS_CFUNC_DEF("frameStats", 0, js_frameStats),
+        JS_CFUNC_DEF("gcStats", 1, js_gcStats),
         JS_CFUNC_DEF("getSourceSnapshot", 1, js_getSourceSnapshot),
         JS_CFUNC_DEF("setClipboardText", 1, js_setClipboardText),
         JS_CFUNC_DEF("getClipboardText", 0, js_getClipboardText),

@@ -84,7 +84,7 @@ bool writeScalar(JSContext *ctx, const HostStateEntry &entry, const std::string 
             JS_FreeValue(ctx, current);
             return false;
         }
-        if (auto incCb = get_incremental_callback()) incCb(entry.statePtr, key.c_str(), ctx, current);
+        if (auto incCb = get_incremental_callback_for(ctx)) incCb(entry.statePtr, key.c_str(), ctx, current);
         JS_FreeValue(ctx, current);
     }
 
@@ -99,7 +99,7 @@ bool writeScalar(JSContext *ctx, const HostStateEntry &entry, const std::string 
     else if (sd->autoRenderMode == 0)
         autoNeed = rootRead;
     if (autoNeed) {
-        if (auto renCb = get_render_callback()) renCb();
+        if (auto renCb = get_render_callback_for(ctx)) renCb();
     }
     return true;
 }
@@ -157,6 +157,11 @@ void HostStateRegistry::clear(JSContext *ctx) {
 
 bool HostStateRegistry::has(JSContext *ctx, const std::string &name) {
     return findState(ctx, name) != nullptr;
+}
+
+std::size_t HostStateRegistry::count(JSContext *ctx) {
+    auto it = g_states.find(ctx);
+    return it == g_states.end() ? 0 : it->second.size();
 }
 
 bool HostStateRegistry::setNumber(JSContext *ctx, const std::string &name, const std::string &key, double value) {

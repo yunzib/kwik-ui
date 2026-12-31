@@ -8,6 +8,10 @@
 //   3. 按帧合并: markDirty 入队，运行时调用 exprFlushPending 逐槽求值
 //   4. 属性槽位: 解析 props 中 __expr_<prop>Fn 隐藏键，初始求值捕获依赖，
 //      失效后重算 → TypedProp 比较 → setPropertyTyped + markDirty/transition
+//
+// 多运行时隔离：上述状态按当前 RuntimeScope 的 BindingRegistry 分桶
+// （无作用域/无注册表时退回进程默认桶，兼容 headless 单测）。每个槽位在
+// 构造时绑定所属桶（shared_ptr 保活），队列/根读记录/版本表互不串扰。
 // ============================================================================
 
 #include "quickjs.h"
@@ -38,47 +42,62 @@ struct DepEq {
     }
 };
 
-// (statePtr,key) → 订阅槽位
-std::unordered_map<ExprDep, std::vector<ReactiveSlot *>, DepHash, DepEq> g_depIndex;
-// (statePtr,key) → 写入版本（求值期间写入检测，防丢失更新）
-std::unordered_map<ExprDep, std::uint64_t, DepHash, DepEq> g_versions;
-std::uint64_t g_versionCounter = 0;
-// 最近一次根渲染读取的 State key（未被 expr/ref 抑制）
-std::unordered_set<ExprDep, DepHash, DepEq> g_rootReads;
-// 已告警的根读 key（每 key 只提示一次，防刷屏）
-std::unordered_set<ExprDep, DepHash, DepEq> g_warnedRootReads;
-int g_rootTrackingDepth = 0;
-int g_suppressDepth = 0;
-
 struct CaptureState {
     ReactiveSlot *slot = nullptr;
     std::vector<ExprDep> deps;
     std::vector<std::uint64_t> versions;
     CaptureState *prev = nullptr;
 };
-CaptureState *g_capture = nullptr;
 
-std::deque<ReactiveSlot *> g_queue;
-bool g_structuralChanged = false;
+// 单个运行时的反应层状态（队列/依赖索引/版本/根渲染读取记录）
+struct ExprRuntimeState {
+    // (statePtr,key) → 订阅槽位
+    std::unordered_map<ExprDep, std::vector<ReactiveSlot *>, DepHash, DepEq> depIndex;
+    // (statePtr,key) → 写入版本（求值期间写入检测，防丢失更新）
+    std::unordered_map<ExprDep, std::uint64_t, DepHash, DepEq> versions;
+    std::uint64_t versionCounter = 0;
+    // 最近一次根渲染读取的 State key（未被 expr/ref 抑制）
+    std::unordered_set<ExprDep, DepHash, DepEq> rootReads;
+    // 已告警的根读 key（每 key 只提示一次，防刷屏）
+    std::unordered_set<ExprDep, DepHash, DepEq> warnedRootReads;
+    int rootTrackingDepth = 0;
+    int suppressDepth = 0;
+    CaptureState *capture = nullptr;
+    std::deque<ReactiveSlot *> queue;
+    bool structuralChanged = false;
+};
 
-std::uint64_t currentVersion(const ExprDep &dep) {
-    auto it = g_versions.find(dep);
-    return it == g_versions.end() ? 0 : it->second;
+std::shared_ptr<ExprRuntimeState> g_defaultState = std::make_shared<ExprRuntimeState>();
+std::unordered_map<BindingRegistry *, std::shared_ptr<ExprRuntimeState>> g_statesByRegistry;
+
+std::shared_ptr<ExprRuntimeState> currentStatePtr() {
+    BindingRegistry *reg = getRegisteredRegistry();
+    if (!reg) return g_defaultState;
+    auto &slot = g_statesByRegistry[reg];
+    if (!slot) slot = std::make_shared<ExprRuntimeState>();
+    return slot;
 }
 
-void unindexSlotDeps(ReactiveSlot *slot, const std::vector<ExprDep> &deps) {
+ExprRuntimeState &currentState() { return *currentStatePtr(); }
+
+std::uint64_t currentVersion(const ExprRuntimeState &st, const ExprDep &dep) {
+    auto it = st.versions.find(dep);
+    return it == st.versions.end() ? 0 : it->second;
+}
+
+void unindexSlotDeps(ExprRuntimeState &st, ReactiveSlot *slot, const std::vector<ExprDep> &deps) {
     for (const auto &dep : deps) {
-        auto it = g_depIndex.find(dep);
-        if (it == g_depIndex.end()) continue;
+        auto it = st.depIndex.find(dep);
+        if (it == st.depIndex.end()) continue;
         auto &list = it->second;
         list.erase(std::remove(list.begin(), list.end(), slot), list.end());
-        if (list.empty()) g_depIndex.erase(it);
+        if (list.empty()) st.depIndex.erase(it);
     }
 }
 
-void indexSlotDeps(ReactiveSlot *slot, const std::vector<ExprDep> &deps) {
+void indexSlotDeps(ExprRuntimeState &st, ReactiveSlot *slot, const std::vector<ExprDep> &deps) {
     for (const auto &dep : deps) {
-        auto &list = g_depIndex[dep];
+        auto &list = st.depIndex[dep];
         if (std::find(list.begin(), list.end(), slot) == list.end()) list.push_back(slot);
     }
 }
@@ -175,71 +194,76 @@ struct NodeExprState {
     std::unordered_map<std::string, std::unique_ptr<PropExprSlot>> props;
 };
 
-void rootScopeHook(bool entering) {
-    if (entering) {
-        exprBeginRootRenderTracking();
-    } else {
-        exprEndRootRenderTracking();
-    }
-}
-
 }    // namespace
+
+BindingRegistry::~BindingRegistry() {
+    // 槽位持 shared_ptr 自保活；桶只负责后续新建槽位复用，销毁时释放映射
+    g_statesByRegistry.erase(this);
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ReactiveSlot
 // ═══════════════════════════════════════════════════════════════════════════
 
-ReactiveSlot::ReactiveSlot(JSContext *ctx, JSValueConst fn) : ctx_(ctx), fn_(JS_DupValue(ctx, fn)) {}
+ReactiveSlot::ReactiveSlot(JSContext *ctx, JSValueConst fn) : ctx_(ctx), fn_(JS_DupValue(ctx, fn)) {
+    exprState_ = std::static_pointer_cast<void>(currentStatePtr());
+}
 
 ReactiveSlot::~ReactiveSlot() {
-    unindexSlotDeps(this, deps_);
-    deps_.clear();
-    if (queued_) {
-        auto it = std::find(g_queue.begin(), g_queue.end(), this);
-        if (it != g_queue.end()) g_queue.erase(it);
-        queued_ = false;
+    auto *st = static_cast<ExprRuntimeState *>(exprState_.get());
+    if (st) {
+        unindexSlotDeps(*st, this, deps_);
+        if (queued_) {
+            auto it = std::find(st->queue.begin(), st->queue.end(), this);
+            if (it != st->queue.end()) st->queue.erase(it);
+        }
+        if (st->capture && st->capture->slot == this) st->capture = st->capture->prev;
     }
-    if (g_capture && g_capture->slot == this) g_capture = g_capture->prev;
+    deps_.clear();
     if (ctx_ && !JS_IsUndefined(fn_) && !JS_IsException(fn_)) JS_FreeValue(ctx_, fn_);
     fn_ = JS_UNDEFINED;
+    exprState_.reset();
 }
 
 void ReactiveSlot::markDirty() {
     dirty_ = true;
     if (queued_) return;
     queued_ = true;
-    g_queue.push_back(this);
+    if (auto *st = static_cast<ExprRuntimeState *>(exprState_.get())) st->queue.push_back(this);
 }
 
 JSValue ReactiveSlot::evalTracked(bool &ok) {
     ok = false;
     if (!ctx_ || !JS_IsFunction(ctx_, fn_)) return JS_UNDEFINED;
 
+    auto *st = static_cast<ExprRuntimeState *>(exprState_.get());
+    if (!st) return JS_UNDEFINED;
+
     // 求值前移除旧依赖（成功后换新、异常则原样恢复）
     std::vector<ExprDep> oldDeps = deps_;
-    unindexSlotDeps(this, oldDeps);
+    unindexSlotDeps(*st, this, oldDeps);
 
     CaptureState cap;
     cap.slot = this;
-    cap.prev = g_capture;
-    g_capture = &cap;
+    cap.prev = st->capture;
+    st->capture = &cap;
     JSValue result = JS_Call(ctx_, fn_, JS_UNDEFINED, 0, nullptr);
-    g_capture = cap.prev;
+    st->capture = cap.prev;
 
     if (JS_IsException(result)) {
         deps_ = std::move(oldDeps);
-        indexSlotDeps(this, deps_);
+        indexSlotDeps(*st, this, deps_);
         ok = false;
         return result;
     }
 
     deps_ = std::move(cap.deps);
-    indexSlotDeps(this, deps_);
+    indexSlotDeps(*st, this, deps_);
 
     // 版本守卫：求值期间读过的 key 若又被写入 → 重新标脏（同帧再求值）
     bool stale = false;
     for (std::size_t i = 0; i < deps_.size() && i < cap.versions.size(); ++i) {
-        if (currentVersion(deps_[i]) != cap.versions[i]) {
+        if (currentVersion(*st, deps_[i]) != cap.versions[i]) {
             stale = true;
             break;
         }
@@ -253,47 +277,49 @@ JSValue ReactiveSlot::evalTracked(bool &ok) {
 // 追踪 / 失效 / 调度
 // ═══════════════════════════════════════════════════════════════════════════
 
-void exprInstallHooks() {
-    set_root_scope_callback(rootScopeHook);
-}
-
 void exprBeginRootRenderTracking() {
-    if (g_rootTrackingDepth++ == 0) g_rootReads.clear();
+    auto &st = currentState();
+    if (st.rootTrackingDepth++ == 0) st.rootReads.clear();
 }
 
 void exprEndRootRenderTracking() {
-    if (g_rootTrackingDepth > 0) --g_rootTrackingDepth;
+    auto &st = currentState();
+    if (st.rootTrackingDepth > 0) --st.rootTrackingDepth;
 }
 
 bool exprIsTrackingActive() {
-    return g_suppressDepth == 0 && (g_capture != nullptr || g_rootTrackingDepth > 0);
+    auto &st = currentState();
+    return st.suppressDepth == 0 && (st.capture != nullptr || st.rootTrackingDepth > 0);
 }
 
-void exprPushSuppressTracking() { ++g_suppressDepth; }
+void exprPushSuppressTracking() { ++currentState().suppressDepth; }
 
 void exprPopSuppressTracking() {
-    if (g_suppressDepth > 0) --g_suppressDepth;
+    auto &st = currentState();
+    if (st.suppressDepth > 0) --st.suppressDepth;
 }
 
 void exprTrackStateRead(void *statePtr, const char *key) {
-    if (g_suppressDepth > 0 || !key) return;
+    auto &st = currentState();
+    if (st.suppressDepth > 0 || !key) return;
     ExprDep dep{statePtr, key};
-    if (g_capture) {
-        if (std::find(g_capture->deps.begin(), g_capture->deps.end(), dep) == g_capture->deps.end()) {
-            g_capture->deps.push_back(dep);
-            g_capture->versions.push_back(currentVersion(dep));
+    if (st.capture) {
+        if (std::find(st.capture->deps.begin(), st.capture->deps.end(), dep) == st.capture->deps.end()) {
+            st.capture->deps.push_back(dep);
+            st.capture->versions.push_back(currentVersion(st, dep));
         }
         return;
     }
-    if (g_rootTrackingDepth > 0) g_rootReads.insert(std::move(dep));
+    if (st.rootTrackingDepth > 0) st.rootReads.insert(std::move(dep));
 }
 
 void exprNotifyStateWrite(void *statePtr, const char *key) {
     if (!key) return;
+    auto &st = currentState();
     ExprDep dep{statePtr, key};
-    g_versions[dep] = ++g_versionCounter;
-    auto it = g_depIndex.find(dep);
-    bool hasExprSlot = it != g_depIndex.end() && !it->second.empty();
+    st.versions[dep] = ++st.versionCounter;
+    auto it = st.depIndex.find(dep);
+    bool hasExprSlot = it != st.depIndex.end() && !it->second.empty();
     if (hasExprSlot) {
         // 拷贝订阅列表再标脏：markDirty 只入队不改依赖表，但防御求值/注销重入
         std::vector<ReactiveSlot *> slots = it->second;
@@ -304,10 +330,10 @@ void exprNotifyStateWrite(void *statePtr, const char *key) {
 
     // 根渲染直接读过该 key（未包 expr/ref）→ 写入会兼容整树重建；
     // 若没有任何 ref/expr 订阅，提示改成节点级绑定或显式 invalidateTree()。
-    if (!hasExprSlot && g_rootReads.find(dep) != g_rootReads.end()) {
+    if (!hasExprSlot && st.rootReads.find(dep) != st.rootReads.end()) {
         bool hasRef = false;
         if (BindingRegistry *reg = getRegisteredRegistry()) hasRef = reg->hasKeyBinding(statePtr, key);
-        if (!hasRef && g_warnedRootReads.insert(dep).second) {
+        if (!hasRef && st.warnedRootReads.insert(dep).second) {
             Log::warn("State key '{}' was read by root render but has no ref/expr subscription; "
                       "writing it falls back to full-tree rebuild. Wrap it in expr/ref or call "
                       "invalidateTree() explicitly.",
@@ -318,47 +344,51 @@ void exprNotifyStateWrite(void *statePtr, const char *key) {
 
 bool exprStateKeyReadByRootRender(void *statePtr, const char *key) {
     if (!key) return false;
-    return g_rootReads.find(ExprDep{statePtr, key}) != g_rootReads.end();
+    auto &st = currentState();
+    return st.rootReads.find(ExprDep{statePtr, key}) != st.rootReads.end();
 }
 
-bool exprHasPendingUpdates() {
-    return !g_queue.empty();
-}
+bool exprHasPendingUpdates() { return !currentState().queue.empty(); }
 
-void exprMarkStructuralChange() {
-    g_structuralChanged = true;
-}
+void exprMarkStructuralChange() { currentState().structuralChanged = true; }
 
 void exprForgetState(void *statePtr) {
-    auto eraseMap = [statePtr](auto &map) {
-        for (auto it = map.begin(); it != map.end();) {
-            if (it->first.statePtr == statePtr)
-                it = map.erase(it);
-            else
-                ++it;
-        }
+    auto clean = [statePtr](ExprRuntimeState &st) {
+        auto eraseMap = [statePtr](auto &map) {
+            for (auto it = map.begin(); it != map.end();) {
+                if (it->first.statePtr == statePtr)
+                    it = map.erase(it);
+                else
+                    ++it;
+            }
+        };
+        auto eraseSet = [statePtr](auto &set) {
+            for (auto it = set.begin(); it != set.end();) {
+                if (it->statePtr == statePtr)
+                    it = set.erase(it);
+                else
+                    ++it;
+            }
+        };
+        eraseMap(st.depIndex);
+        eraseMap(st.versions);
+        eraseSet(st.rootReads);
+        eraseSet(st.warnedRootReads);
     };
-    auto eraseSet = [statePtr](auto &set) {
-        for (auto it = set.begin(); it != set.end();) {
-            if (it->statePtr == statePtr)
-                it = set.erase(it);
-            else
-                ++it;
-        }
-    };
-    eraseMap(g_depIndex);
-    eraseMap(g_versions);
-    eraseSet(g_rootReads);
-    eraseSet(g_warnedRootReads);
+    clean(*g_defaultState);
+    for (auto &entry : g_statesByRegistry) {
+        if (entry.second) clean(*entry.second);
+    }
 }
 
 bool exprFlushPending(JSContext *ctx) {
     (void)ctx;
-    g_structuralChanged = false;
+    auto &st = currentState();
+    st.structuralChanged = false;
     std::size_t guard = 0;
-    while (!g_queue.empty()) {
-        ReactiveSlot *slot = g_queue.front();
-        g_queue.pop_front();
+    while (!st.queue.empty()) {
+        ReactiveSlot *slot = st.queue.front();
+        st.queue.pop_front();
         if (!slot) continue;
         slot->onDequeued();
         slot->evaluateSlot();
@@ -367,8 +397,8 @@ bool exprFlushPending(JSContext *ctx) {
             break;
         }
     }
-    bool structural = g_structuralChanged;
-    g_structuralChanged = false;
+    bool structural = st.structuralChanged;
+    st.structuralChanged = false;
     return structural;
 }
 

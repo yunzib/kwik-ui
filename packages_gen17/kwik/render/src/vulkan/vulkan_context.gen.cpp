@@ -5,6 +5,11 @@
 // 与 std 模块内 C++ 链接的同名声明冲突——预置 guard 使文本路径落空（声明仍由
 // import std 提供，用户代码无感）
 #include <vulkan/vulkan.h>
+// Vulkan 1.1.70 旧头缺少 VK_ERROR_UNKNOWN（Vulkan 1.2 枚举，值 -13）；
+// 新 SDK 头自带该枚举，此兼容宏仅旧头生效
+#ifndef VK_ERROR_UNKNOWN
+#define VK_ERROR_UNKNOWN ((VkResult)-13)
+#endif
 #if defined(_WIN32)
 #include <Windows.h>
 #include <vulkan/vulkan_win32.h>
@@ -18,10 +23,24 @@
 #include <vulkan/vulkan_ohos.h>
 #include <native_window/external_window.h>
 #elif defined(__linux__) && !defined(KWIK_RENDER_DRM)
+#if defined(KWIK_RENDER_X11)
+// X11 原生呈现：nativeHandle = X11NativeHandle*（Display* + Window）。
+// Xlib 头需先于 vulkan_xlib.h，随后清掉 Xlib 宏防污染模块代码。
+#include <X11/Xlib.h>
+#include <vulkan/vulkan_xlib.h>
+#undef None
+#undef Bool
+#undef Status
+#undef True
+#undef False
+#undef Success
+#undef CursorShape    // X11/X.h 光标尺寸宏与 kwik::CursorShape 同名
+#else
 // Wayland 原生呈现：nativeHandle = wl_surface*，display 经 wl_surface_get_display 取回。
 // DRM 后端（KWIK_RENDER_DRM）无 Wayland 依赖：Vulkan 走 surfaceless + dma-buf。
 #include <vulkan/vulkan_wayland.h>
 #include <wayland-client.h>
+#endif
 #endif
 #if defined(__linux__) && defined(KWIK_RENDER_DRM)
 #include <unistd.h>    // close（销毁导出的 dma-buf fd）
@@ -37,6 +56,10 @@
 // 下发，这里换成 KMS 扫描输出端（PresentDmabuf）
 #include "kwik/platform/window.h"
 #include "kwik/platform/window_drm.h"
+#endif
+#if defined(KWIK_RENDER_X11)
+// X11 WSI 配对：nativeHandle 为 X11NativeHandle*（Display* + Window）
+#include "kwik/platform/window_x11.h"
 #endif
 
 #include "kwik/compat.h"    // kwik::source_location / kwik::format（须在 import std 之后）
@@ -499,9 +522,9 @@ void VulkanContext::releaseSurface() {
  * @brief 用新原生窗口重建 surface + swapchain（回前台/窗口重建）
  *
  * 与 initialize 的区别：不重建 instance/device/队列/管线，只重做
- * surface 相关链。render pass 按 swapchainFormat_ 创建；本实现统一选
- * R8G8B8A8_UNORM（createSwapchain 内固定），跨 surface 格式稳定，
- * 因此 render pass/管线无需重建。
+ * surface 相关链。render pass 按 swapchainFormat_ 创建；createSwapchain
+ * 从 surface 支持列表选 UNORM（优先 RGBA8，否则 BGRA8），同一平台窗口重建
+ * 时格式稳定，因此 render pass/管线无需重建。
  */
 bool VulkanContext::rebindSurface(void *nativeHandle, int width, int height) {
 #if defined(KWIK_RENDER_DRM)
@@ -583,7 +606,11 @@ bool VulkanContext::createInstance(void *nativeHandle) {
     // 表面扩展为 VK_OHOS_surface（系统 swapchain 层隐式提供）
     ext.push_back(VK_OHOS_SURFACE_EXTENSION_NAME);
 #elif defined(__linux__) && !defined(KWIK_RENDER_DRM)
+#if defined(KWIK_RENDER_X11)
+    ext.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
+#else
     ext.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+#endif
 #endif
 #if defined(__linux__) && defined(KWIK_RENDER_DRM)
     // 1.0 设备（PanVK）导出 dma-buf 需要的能力查询入口：external_memory_capabilities
@@ -749,6 +776,22 @@ bool VulkanContext::createSurface(void *nativeHandle) {
     (void)nativeHandle;
     (void)surfaceResult;
 #elif defined(__linux__)
+#if defined(KWIK_RENDER_X11)
+    // X11 原生：nativeHandle 为 X11NativeHandle*（Display* + Window）
+    auto *x11 = static_cast<X11NativeHandle *>(nativeHandle);
+    if (!x11 || !x11->display || !x11->window) {
+        Log::error("createSurface: X11NativeHandle 为空");
+        return false;
+    }
+    VkXlibSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
+    si.dpy = static_cast<Display *>(x11->display);
+    si.window = static_cast<::Window>(x11->window);
+    surfaceResult = vkCreateXlibSurfaceKHR(vkInstance_, &si, nullptr, &vkSurface_);
+    if (surfaceResult != VK_SUCCESS) {
+        vkSurface_ = VK_NULL_HANDLE;
+        return fail("vkCreateXlibSurfaceKHR", surfaceResult);
+    }
+#else
     // Wayland 原生：nativeHandle 即 wl_surface*；wl_display 由 surface 反查，
     // 与窗口后端同一连接（合成器要求 surface 与 display 同源）
     auto *wlSurface = static_cast<wl_surface *>(nativeHandle);
@@ -764,6 +807,7 @@ bool VulkanContext::createSurface(void *nativeHandle) {
         vkSurface_ = VK_NULL_HANDLE;
         return fail("vkCreateWaylandSurfaceKHR", surfaceResult);
     }
+#endif
 #endif
     return true;
 }
@@ -1348,10 +1392,12 @@ bool VulkanContext::present() {
 //   未开启（capturePath_ 为空）时 endFrame/present 均不进入本段。
 // ======================================================================
 void VulkanContext::recordCapture(VkCommandBuffer cb) {
-    // 回读按 RGBA8 直出；其他 swapchain 格式（少见）直接关闭，避免写出
-    // 通道错位的“假基线”。告警一次后清空路径。
-    if (swapchainFormat_ != VK_FORMAT_R8G8B8A8_UNORM) {
-        Log::error("[capture] 仅支持 R8G8B8A8_UNORM swapchain（当前 {}），已关闭回读",
+    // 回读支持 RGBA8/BGRA8（按 swapchainFormat_ 转成 PPM RGB）；其他 8bit
+    // 以外的 swapchain 格式（少见）直接关闭，避免写出通道错位的“假基线”。
+    // 告警一次后清空路径。
+    if (swapchainFormat_ != VK_FORMAT_R8G8B8A8_UNORM &&
+        swapchainFormat_ != VK_FORMAT_B8G8R8A8_UNORM) {
+        Log::error("[capture] 仅支持 R8G8B8A8_UNORM / B8G8R8A8_UNORM swapchain（当前 {}），已关闭回读",
                    static_cast<int>(swapchainFormat_));
         capturePath_.clear();
         return;
@@ -1429,13 +1475,14 @@ bool VulkanContext::writeCapture() {
     }
     out << "P6\n" << w << " " << h << "\n255\n";
     const auto *src = static_cast<const std::uint8_t *>(map);
+    const bool bgra = swapchainFormat_ == VK_FORMAT_B8G8R8A8_UNORM;
     std::vector<std::uint8_t> row(static_cast<std::size_t>(w) * 3);
     for (std::uint32_t y = 0; y < h; ++y) {
         const std::uint8_t *p = src + static_cast<std::size_t>(y) * w * 4;
         for (std::uint32_t x = 0; x < w; ++x) {
-            row[x * 3 + 0] = p[x * 4 + 0];
+            row[x * 3 + 0] = bgra ? p[x * 4 + 2] : p[x * 4 + 0];
             row[x * 3 + 1] = p[x * 4 + 1];
-            row[x * 3 + 2] = p[x * 4 + 2];
+            row[x * 3 + 2] = bgra ? p[x * 4 + 0] : p[x * 4 + 2];
         }
         out.write(reinterpret_cast<const char *>(row.data()), static_cast<std::streamsize>(row.size()));
     }
@@ -1496,12 +1543,28 @@ bool VulkanContext::createSwapchain(VkSwapchainKHR oldSwapchain) {
     }
     // 使用 UNORM 而非 SRGB: SRGB 格式会导致硬件在线性空间混合, 使文字边缘偏软
     // UNORM + SRGB_NONLINEAR 色彩空间 = sRGB 空间混合, 与浏览器一致, 文字更清晰
+    // 必须从 surface 实际支持的列表里选：Win32/Android 常见 RGBA8，Mesa X11 WSI
+    // 只提供 B8G8R8A8_*；硬指定 RGBA8 会被驱动接受但呈现到 X11 时红蓝通道交换。
     swapchainFormat_ = VK_FORMAT_R8G8B8A8_UNORM;
+    bool pickedFormat = false;
     for (auto &f : fmts) {
         if (f.format == VK_FORMAT_R8G8B8A8_UNORM) {
             swapchainFormat_ = f.format;
+            pickedFormat = true;
             break;
         }
+    }
+    if (!pickedFormat) {
+        for (auto &f : fmts) {
+            if (f.format == VK_FORMAT_B8G8R8A8_UNORM) {
+                swapchainFormat_ = f.format;
+                pickedFormat = true;
+                break;
+            }
+        }
+    }
+    if (!pickedFormat) {
+        swapchainFormat_ = fmts[0].format;
     }
     std::uint32_t pmCount = 0;
     enumRes = vkGetPhysicalDeviceSurfacePresentModesKHR(vkPhysicalDevice_, vkSurface_, &pmCount, nullptr);

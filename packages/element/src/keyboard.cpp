@@ -44,12 +44,10 @@ std::uint64_t steadyMs() {
         .count();
 }
 
-/// float → 最短文本（getProp 回读口径，double 用 to_chars 最短往返表示；
-/// 与 SpinBox::fmtNum 同算法，避免跨组件拉私有符号）
+/// float → 最短文本（getProp 回读口径，double 经 formatShortestDouble
+/// 最短往返表示；与 SpinBox::fmtNum 同算法，避免跨组件拉私有符号）
 std::string fmtNum(float v) {
-    char buf[64];
-    auto res = std::to_chars(buf, buf + sizeof(buf), (double)v);
-    return std::string(buf, res.ptr);
+    return formatShortestDouble(static_cast<double>(v));
 }
 
 /// 该键是否参与长按连发（shift/布局切换是状态键，非输入键——不连发）。

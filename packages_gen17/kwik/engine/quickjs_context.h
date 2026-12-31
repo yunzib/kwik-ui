@@ -178,17 +178,24 @@ public:
     /// 调试：检查根视图状态的诊断信息
     void dumpRootState();
 
-    /** @brief QuickJS 堆/对象统计快照（frameStats 的 GC 观测面） */
+    /** @brief QuickJS 堆/对象统计快照（frameStats / gcStats 的 GC 观测面） */
     struct MemoryStats {
         std::int64_t heapBytes = 0;        // malloc_size：QuickJS 总分配字节
+        std::int64_t heapLimit = 0;        // malloc_limit：堆上限（0 = 无限制）
+        std::int64_t memoryUsedBytes = 0;  // memory_used_size：活跃对象占用字节
         std::int64_t mallocCount = 0;      // malloc_count：分配块数
         std::int64_t objectCount = 0;      // obj_count：JS 对象数
+        std::int64_t propCount = 0;        // prop_count：JS 属性数
+        std::int64_t shapeCount = 0;       // shape_count：JS shape 数
     };
     MemoryStats memoryStats() const;
 
+    /** @brief 立即执行一次 QuickJS GC（gcStats(true) 观测/测试强制回收用） */
+    void runGC();
+
 private:
     // ── 运行时 & 上下文 ──────────────────────────────────────────
-    std::shared_ptr<QuickJSRuntime> runtime;    ///< 共享的 JSRuntime 实例
+    std::shared_ptr<QuickJSRuntime> runtime;    ///< 本上下文独占的 JSRuntime（内存上限/看门狗/模块加载器隔离）
     JSContext *context;                         ///< QuickJS 执行上下文
     // ── 组件树 / 脏标记 ──────────────────────────────────────────
     // JSValue 默认值在实现单元构造函数里以 JS_NULL 初始化（JS_NULL 宏展开

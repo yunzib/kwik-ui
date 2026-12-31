@@ -5,6 +5,7 @@
 // 平台键码翻译头（纯头，桌面可验证；置于 import std 之前避免标准头/模块 std 重定义）
 #include "input_evdev.h"    // Linux evdev → 语义键码翻译槽
 #include "input_harmony.h"  // 鸿蒙 XComponent KeyCode → 语义键码
+#include "input_x11.h"      // X11 KeySym → 语义键码（纯头）
 #include "quickjs.h"        // StateBinding 失败写行为锁（Object.freeze 触发写入失败）
 #if defined(__ANDROID__)
 #include "input_android.h"    // Android AKEYCODE 映射（仅 Android 工具链有 NDK 头）
@@ -1261,7 +1262,9 @@ static void test_text_cache_upload_queue_requeue_and_budget() {
         for (const auto &j : jobs) consumedBytes += j.pixels.size();
         CHECK(consumedBytes <= TextCache::kMaxPendingUploadBytes);
         CHECK(cache.pendingUploadBytes() == 0);
-        auto again = makeResult(600.0f);
+        // 新字形字号须仍可装入 512 图集（.notdef 高约 1em；600 会触发 unfittable，
+        // 超大字形零上传由下方 unfittable 锁覆盖）；480 与上方 500..539 键不同
+        auto again = makeResult(480.0f);
         cache.ensureGlyphs(again);
         CHECK(!cache.consumeUploads().empty());
     }
@@ -1461,7 +1464,14 @@ static void test_text_real_weight_and_family_mapping() {
     }
 
     // ⑤ 静态字族选面（Win32 系统 Arial：Bold 挑 arialbd、Italic 挑 ariali 且不叠加伪斜体）
-    if (std::filesystem::exists("C:/Windows/Fonts/arial.ttf")) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    // GCC7 无 <filesystem>：用 ifstream 探测（仅 Windows 路径会命中）
+    std::ifstream arialProbe("C:/Windows/Fonts/arial.ttf");
+    const bool hasArialFont = arialProbe.good();
+#else
+    const bool hasArialFont = std::filesystem::exists("C:/Windows/Fonts/arial.ttf");
+#endif
+    if (hasArialFont) {
         TextRenderPipeline pipe;
         FontId arial = pipe.loadFont("Arial");
         CHECK(arial != kInvalidFontId);
@@ -9813,6 +9823,24 @@ static void test_key_contract_and_platform_translators() {
     CHECK(kwik_harmony::keyFromHarmony(2117) == keyValue(Key::NumpadDecimal));
     CHECK(kwik_harmony::keyFromHarmony(kwik_harmony::kKeyBack) == 0);    // BACK 走 WindowBack 特判
     CHECK(kwik_harmony::keyFromHarmony(9999) == 0);
+
+    // X11 keysym → 语义键码（字母/数字/导航/小键盘/标点与 Shift 标点）
+    CHECK(kwik_x11::keySymToKey('a') == keyValue(Key::KeyA));
+    CHECK(kwik_x11::keySymToKey('Z') == keyValue(Key::KeyZ));
+    CHECK(kwik_x11::keySymToKey('5') == keyValue(Key::Digit5));
+    CHECK(kwik_x11::keySymToKey('!') == keyValue(Key::Digit1));
+    CHECK(kwik_x11::keySymToKey(0xff1bu) == keyValue(Key::Escape));
+    CHECK(kwik_x11::keySymToKey(0xff0du) == keyValue(Key::Enter));
+    CHECK(kwik_x11::keySymToKey(0xff08u) == keyValue(Key::Backspace));
+    CHECK(kwik_x11::keySymToKey(0xff51u) == keyValue(Key::ArrowLeft));
+    CHECK(kwik_x11::keySymToKey(0xffb1u) == keyValue(Key::Numpad1));
+    CHECK(kwik_x11::keySymToKey(0xffafu) == keyValue(Key::NumpadDivide));
+    CHECK(kwik_x11::keySymToKey(0x003bu) == keyValue(Key::Semicolon));
+    CHECK(kwik_x11::keySymToKey(0x003fu) == keyValue(Key::Slash));
+    CHECK(kwik_x11::keySymToKey(0xffffu) == keyValue(Key::Delete));
+    CHECK(kwik_x11::keySymToKey(0xffe1u) == keyValue(Key::Shift));
+    CHECK(kwik_x11::keySymToKey(0xfe20u) == keyValue(Key::Tab));
+    CHECK(kwik_x11::keySymToKey(0x12345678u) == 0);
 
 #if defined(__ANDROID__)
     CHECK(kwik_android::keyFromAndroid(AKEYCODE_0) == keyValue(Key::Digit0));

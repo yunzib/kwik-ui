@@ -15,22 +15,60 @@
 #include "kwik/render/text/text_types.h"
 #include "kwik/render/text/text_face.h"
 
+#include "kwik/compat.h"    // kwik::fs（GCC7 experimental ↔ std::filesystem，含弱规范化封装）
+
 namespace {
 
-std::string systemDefaultFont() {
+/** @brief 平台系统默认字体多候选（按优先级；覆盖发行版/语言版路径差异） */
+std::vector<std::string> systemDefaultFontCandidates() {
 #if defined(_WIN32)
-    return "C:/Windows/Fonts/msyh.ttc";
+    return {"C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/msyh.ttf", "C:/Windows/Fonts/simhei.ttf",
+            "C:/Windows/Fonts/simsun.ttc"};
 #elif defined(__APPLE__)
-    return "/System/Library/Fonts/PingFang.ttc";
+    return {"/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Medium.ttc", "/Library/Fonts/Arial Unicode.ttf"};
 #elif defined(__ANDROID__)
     // Android 系统字体目录（应用可读）：CJK 无衬线覆盖中英文——Noto 家族
     // 为全设备标配，厂商 ROM 同路径保留兼容文件
-    return "/system/fonts/NotoSansCJK-Regular.ttc";
+    return {"/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansCJK.ttc",
+            "/system/fonts/DroidSansFallbackFull.ttf"};
 #elif defined(__OHOS__)
     // 鸿蒙系统字体（HarmonyOS Sans SC：中英文全覆盖，应用可读）
-    return "/system/fonts/HarmonyOS_Sans_SC.ttf";
+    return {"/system/fonts/HarmonyOS_Sans_SC.ttf", "/system/fonts/HarmonyOS_Sans_SC_Regular.ttf"};
 #else
-    return "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc";
+    // Linux：Debian/Ubuntu（opentype）、Fedora（google-noto-cjk）、Arch、旧版
+    // truetype 目录、文泉驿/Droid 兜底；全部缺失时再由调用方回退自带 NotoSansSC
+    return {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+            "NotoSansCJK"};
+#endif
+}
+
+/** @brief 系统 emoji 回退字体多候选（主字体缺 emoji 字形时逐级尝试） */
+std::vector<std::string> systemEmojiFontCandidates() {
+#if defined(_WIN32)
+    return {"C:/Windows/Fonts/seguiemj.ttf", "C:/Windows/Fonts/seguiemj.ttc"};
+#elif defined(__APPLE__)
+    return {"/System/Library/Fonts/Apple Color Emoji.ttc",
+            "/System/Library/Fonts/Supplemental/Apple Color Emoji.ttc"};
+#elif defined(__ANDROID__) || defined(__OHOS__)
+    return {"/system/fonts/NotoColorEmoji.ttf", "/system/fonts/NotoColorEmoji-Bold.ttf",
+            "NotoColorEmoji"};
+#else
+    // 显式路径优先；family 名由 resolveFontPath 递归扫描平台字体目录兜底
+    return {"/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+            "/usr/share/fonts/truetype/noto-emoji/NotoColorEmoji.ttf",
+            "/usr/share/fonts/noto-emoji/NotoColorEmoji.ttf",
+            "/usr/share/fonts/NotoColorEmoji.ttf",
+            "NotoColorEmoji"};
 #endif
 }
 
@@ -204,12 +242,13 @@ std::vector<std::string> &listDirFontFiles(const std::string &dir,
     if (it != cache.end()) return it->second;
     std::vector<std::string> files;
     std::error_code ec;
-    std::filesystem::recursive_directory_iterator iter(
-        dir, std::filesystem::directory_options::skip_permission_denied, ec);
-    std::filesystem::recursive_directory_iterator end;
+    kwik::fs::recursive_directory_iterator iter(
+        dir, kwik::fs::directory_options::skip_permission_denied, ec);
+    kwik::fs::recursive_directory_iterator end;
     while (!ec && iter != end) {
         std::error_code fec;
-        if (iter->is_regular_file(fec) && !fec) {
+        // GCC7 experimental TS 的 directory_entry 无 is_regular_file 成员，用自由函数
+        if (kwik::fs::is_regular_file(iter->path(), fec) && !fec) {
             std::string ext = iter->path().extension().string();
             for (char &c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (ext == ".ttf" || ext == ".otf" || ext == ".ttc") files.push_back(iter->path().string());
@@ -239,7 +278,7 @@ std::vector<StyleCandidate> collectStyleCandidates(
             std::string lowerPath = file;
             for (char &c : lowerPath) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (!seen.insert(lowerPath).second) continue;
-            std::string stemNorm = normalizeFontName(std::filesystem::path(file).stem().string());
+            std::string stemNorm = normalizeFontName(kwik::fs::path(file).stem().string());
             for (const auto &root : roots) {
                 if (root.empty() || stemNorm.size() < root.size() || stemNorm.compare(0, root.size(), root) != 0)
                     continue;
@@ -256,7 +295,7 @@ std::vector<StyleCandidate> collectStyleCandidates(
 
 /** @brief 同字重候选优先级：TTF/TTC 优先于 OTF（对齐既有扩展探测序 .ttf→.otf→.ttc） */
 int styleCandidatePriority(const std::string &path) {
-    std::string ext = std::filesystem::path(path).extension().string();
+    std::string ext = kwik::fs::path(path).extension().string();
     for (char &c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (ext == ".ttf") return 0;
     if (ext == ".ttc") return 1;
@@ -310,9 +349,9 @@ int clampWeightNumeric(int weight) { return std::clamp(weight, 100, 900); }
 /** @brief 字体文件路径规范化为绝对/统一分隔形式，保证同文件经字族扫描与直接路径命中同一缓存键 */
 std::string canonicalFontPath(const std::string &path) {
     std::error_code ec;
-    std::filesystem::path canon = std::filesystem::weakly_canonical(path, ec);
+    kwik::fs::path canon = kwik::weaklyCanonical(kwik::fs::path(path), ec);
     if (!ec && !canon.empty()) return canon.string();
-    return std::filesystem::path(path).lexically_normal().string();
+    return kwik::lexicallyNormal(kwik::fs::path(path)).string();
 }
 
 }    // namespace
@@ -408,10 +447,13 @@ void FontManager::addFontDir(const std::string &dir) {
 
 FontId FontManager::loadSystemDefaultFont() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    // 主字体 = 平台系统默认（systemDefaultFont() 按平台分支给出路径，见文件头）。
-    // 文件缺失时 loadFont→resolveFontPath 返回无效 id：嵌入式 drm/fbdev 等
-    // 无系统字体环境由调用方回退仓库自带字体
-    return loadFont(systemDefaultFont());
+    // 主字体 = 平台系统默认多候选依次尝试（见文件头）；全部缺失时返回无效 id：
+    // 嵌入式 drm/fbdev 等无系统字体环境由调用方回退仓库自带字体
+    for (const auto &candidate : systemDefaultFontCandidates()) {
+        FontId id = loadFont(candidate);
+        if (id != kInvalidFontId) return id;
+    }
+    return kInvalidFontId;
 }
 
 std::string FontManager::resolveFontPath(const std::string &name) const {
@@ -442,9 +484,8 @@ std::string FontManager::resolveFontPath(const std::string &name) const {
             if (chooseStyleCandidate(candidates, 400, false, best)) return best.path;
         }
     }
-    // ③ 兜底系统默认字体（未知字族历史行为）
-    std::string sysDefault = systemDefaultFont();
-    if (!sysDefault.empty()) {
+    // ③ 兜底系统默认字体（未知字族历史行为）：多候选取首个存在的文件
+    for (const auto &sysDefault : systemDefaultFontCandidates()) {
         std::ifstream f(sysDefault, std::ios::binary);
         if (f.good()) return sysDefault;
     }
@@ -502,14 +543,14 @@ FontId FontManager::resolveStyleFont(FontId base, int fontWeight, int fontStyle)
         // 静态字族：在基础文件所在目录 + fontDirs + 平台字体目录找同族变体
         std::vector<std::string> dirs;
         if (!baseRec.path.empty()) {
-            std::string parent = std::filesystem::path(baseRec.path).parent_path().string();
+            std::string parent = kwik::fs::path(baseRec.path).parent_path().string();
             if (!parent.empty()) dirs.push_back(parent);
         }
         for (const auto &d : fontDirs_) dirs.push_back(d);
         for (const auto &d : platformFontDirs()) dirs.push_back(d);
         std::string baseStem = baseRec.path.empty()
                                    ? std::string{}
-                                   : normalizeFontName(std::filesystem::path(baseRec.path).stem().string());
+                                   : normalizeFontName(kwik::fs::path(baseRec.path).stem().string());
         auto roots = buildFamilyRoots(baseRec.familyNorm, baseStem);
         auto candidates = collectStyleCandidates(roots, dirs, baseRec.faceIndex, dirFontFiles_);
         StyleCandidate best;
@@ -561,26 +602,21 @@ FontId FontManager::resolveForCodepoint(FontId primary, std::uint32_t codepoint)
 void FontManager::registerSystemFallbacks(FontId primary) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (primary == kInvalidFontId) return;
-    // 系统回退链：emoji → 系统默认。候选缺失（平台无该字体）静默跳过，
-    // 链为空时 shaper 行为同旧（无回退）
+    // 系统回退链：emoji → 系统默认。按平台多候选查找，缺失（平台无该字体）
+    // 静默跳过，链为空时 shaper 行为同旧（无回退）
     FontId emoji = kInvalidFontId;
-#if defined(_WIN32)
-    for (const char *p : {"C:/Windows/Fonts/seguiemj.ttf", "C:/Windows/Fonts/seguiemj.ttc"}) {
-        emoji = loadFont(p);
+    for (const auto &candidate : systemEmojiFontCandidates()) {
+        emoji = loadFont(candidate);
         if (emoji != kInvalidFontId) break;
     }
-#endif
     if (emoji != kInvalidFontId && emoji != primary) setFallback(primary, emoji);
 
-    std::string sysPath = systemDefaultFont();
-    if (!sysPath.empty()) {
-        FontId sysId = loadFont(sysPath);
-        if (sysId != kInvalidFontId && sysId != primary) {
-            if (emoji != kInvalidFontId && emoji != sysId) {
-                setFallback(emoji, sysId);          // 主 → emoji → 系统默认
-            } else if (emoji == kInvalidFontId) {
-                setFallback(primary, sysId);        // 主 → 系统默认
-            }
+    FontId sysId = loadSystemDefaultFont();
+    if (sysId != kInvalidFontId && sysId != primary) {
+        if (emoji != kInvalidFontId && emoji != sysId) {
+            setFallback(emoji, sysId);          // 主 → emoji → 系统默认
+        } else if (emoji == kInvalidFontId) {
+            setFallback(primary, sysId);        // 主 → 系统默认
         }
     }
     // 已解析的样式变体同步继承回退链（热路径下字体初始化后先于样式解析通常为空，

@@ -22,7 +22,7 @@ if(KWIK_PLATFORM_BACKEND STREQUAL "auto")
             set(KWIK_PLATFORM_BACKEND "cocoa")
         endif()
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # Linux 缺省 Wayland（x11 后端文件未实现，不作为 fallback）
+        # Linux 缺省 Wayland；X11 后端需显式 KWIK_PLATFORM_BACKEND=x11
         set(KWIK_PLATFORM_BACKEND "wayland")
     else()
         message(FATAL_ERROR "无法自动检测平台后端")
@@ -62,8 +62,11 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "x11")
     set(KWIK_PLATFORM_MODULE_FILE "window_x11.cppm")
     set(KWIK_PLATFORM_SOURCE_FILE "src/window_x11.cpp")
+    # 原生 X11 后端：Xlib 建窗/事件 + XIM 输入法 + 剪贴板/EWMH；呈现走
+    # Vulkan VK_KHR_xlib_surface / OpenGL X11（render 侧接线）
     find_package(X11 REQUIRED)
     set(KWIK_PLATFORM_LIBS ${X11_LIBRARIES})
+    set(KWIK_PLATFORM_INCLUDE_DIRS ${X11_INCLUDE_DIR})
 
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     set(KWIK_PLATFORM_MODULE_FILE "window_drm.cppm")
@@ -140,7 +143,7 @@ target_link_libraries(kwik_platform
 )
 
 target_compile_definitions(kwik_platform
-    PRIVATE
+    PUBLIC
         KWIK_PLATFORM_${KWIK_PLATFORM_BACKEND}
 )
 

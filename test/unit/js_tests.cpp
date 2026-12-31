@@ -147,8 +147,12 @@ static bool eval_module(const char *filename, const std::string &code) {
         f << code;
     }    // 先关文件再评估——否则 evalFile 读到空/半截内容
     bool ok = g_ctx->evalFile(filename);
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    (void)std::remove(filename);    // GCC7 无 <filesystem>：stdio 删除（清场尽力而为）
+#else
     std::error_code ec;
     std::filesystem::remove(filename, ec);    // 清场尽力而为（Windows 偶发短暂占用不致命）
+#endif
     return ok;
 }
 
@@ -3457,8 +3461,12 @@ static void test_engine_lifecycle_move_and_dtor() {
         }
         CHECK(q.evalFile(moveFixture));
         {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+            (void)std::remove(moveFixture);    // GCC7 无 <filesystem>
+#else
             std::error_code ec;
             std::filesystem::remove(moveFixture, ec);
+#endif
         }
         CHECK(q.hasPendingAnimationFrame());
         CHECK(JS_IsObject(q.getRootView()));

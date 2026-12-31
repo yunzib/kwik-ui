@@ -215,7 +215,8 @@ int Application::run() {
                 if (rev & (POLLERR | POLLHUP)) connLost = true;
             }
             if (connLost) {
-                Log::error("Wayland 连接断开（POLLERR/HUP），退出主循环");
+                // Wayland 与 X11 共用 fd poll 路径：任一连接断开（POLLERR/HUP）退出
+                Log::error("窗口连接断开（POLLERR/HUP），退出主循环");
                 running_ = false;
             }
             // eventfd 计数读空（否则会持续 POLLIN 空转）

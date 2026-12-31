@@ -28,7 +28,9 @@ for _s in (sys.stdout, sys.stderr):
 
 def run(cmd):
     # encoding 显式 utf-8：子进程输出中文（Windows 默认 GBK 解码会炸读线程）
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # Python 3.6 兼容：text/capture_output 是 3.7+ 参数，用 universal_newlines + PIPE
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                       encoding="utf-8", errors="replace")
     if r.returncode != 0:
         sys.exit(f"kwik_sync17: {' '.join(cmd)} 失败 (rc={r.returncode})\n{r.stdout}{r.stderr}")
     return r.stdout.strip()

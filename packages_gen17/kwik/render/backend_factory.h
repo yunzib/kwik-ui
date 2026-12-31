@@ -10,7 +10,7 @@
 
 #include "kwik/std_umbrella.h"
 
-/** @brief 按类型创建渲染后端。Software/OpenGL/Metal 尚未实现（后续扩展），
- *         返回 nullptr 由调用方报错。 */
+/** @brief 按确定的类型创建渲染后端；请求未编译后端 / Software / Metal 占位
+ *         返回 nullptr 由调用方报错（不做自动回退）。 */
 std::unique_ptr<RenderBackend> createBackend(BackendType type);
 #endif // KWIK_RENDER_BACKEND_FACTORY_H

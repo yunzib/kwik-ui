@@ -157,8 +157,8 @@ private:
 };
 
 /** @brief 创建命名源表格适配器（registry 可为空：fail-soft 空表） */
-std::shared_ptr<TableDataSource> createNamedTableDataSource(SourceRegistry *registry, std::string name,
-                                                                   Table *table) {
+inline std::shared_ptr<TableDataSource> createNamedTableDataSource(SourceRegistry *registry, std::string name,
+                                                                          Table *table) {
     return std::make_shared<NamedTableDataSource>(registry, std::move(name), table);
 }
 #endif // KWIK_BRIDGE_HOST_SOURCE_H

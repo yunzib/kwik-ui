@@ -148,7 +148,7 @@ def read_png(path: Path):
 
 
 # ── 采集与对比 ────────────────────────────────────────────────────────────
-def run_scene(exe: str, scene: str, frames: int, work: Path, timeout: int, backend: str | None = None):
+def run_scene(exe: str, scene: str, frames: int, work: Path, timeout: int, backend: "str | None" = None):
     ppm = work / f"{scene}.ppm"
     env = dict(os.environ)
     env.update({
@@ -161,11 +161,14 @@ def run_scene(exe: str, scene: str, frames: int, work: Path, timeout: int, backe
         env["KWIK_RENDER_BACKEND"] = backend
     t0 = time.time()
     try:
-        p = subprocess.run([exe, scene], capture_output=True, text=True, timeout=timeout,
-                           env=env, errors="replace")
-        rc, out = p.returncode, p.stdout + p.stderr
+        # Python 3.6 兼容：不使用 3.7+ 的 capture_output/text/errors 参数
+        p = subprocess.run([exe, scene], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=timeout, env=env)
+        rc, out = p.returncode, (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired as e:
-        out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode(errors="replace")
+        so = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode(errors="replace")
+        se = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode(errors="replace")
+        out = so + se
         return None, f"TIMEOUT ({timeout}s)", time.time() - t0, out
     errs = [l.strip() for l in out.splitlines() if ERROR_PAT.search(ANSI_PAT.sub("", l))]
     if rc != 0 or errs:

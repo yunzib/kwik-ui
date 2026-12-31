@@ -17,6 +17,17 @@ inline std::string kw17_format_seq(std::string_view fmt, const Tuple &t,
 }
 #endif
 
+// GCC7 兼容：constexpr lambda 在自身初始化器内用 if constexpr 会被误判
+// （“has_loc used in its own initializer”）；改用模板偏特化递归判断末参
+namespace kwik_log_detail {
+template <typename... Args> struct LastIsSourceLocation : std::false_type {};
+template <typename Last>
+struct LastIsSourceLocation<Last>
+    : std::is_same<std::decay_t<Last>, kwik::source_location> {};
+template <typename First, typename... Rest>
+struct LastIsSourceLocation<First, Rest...> : LastIsSourceLocation<Rest...> {};
+}
+
 enum class LogLevel { Debug, Info, Warning, Error };
 
 class Log {
@@ -54,15 +65,8 @@ private:
     // 内部分派：检测最后一个参数是否为 source_location
     template <typename... Args>
     static void log_dispatch(LogLevel level, std::string_view fmt, Args &&...args) {
-        // ===== 安全判断：空参数包直接返回 false =====
-        constexpr bool has_loc = []() {
-            if constexpr (sizeof...(Args) == 0) {
-                return false;
-            } else {
-                using LastType = std::decay_t<std::tuple_element_t<sizeof...(Args) - 1, std::tuple<Args...>>>;
-                return std::is_same_v<LastType, kwik::source_location>;
-            }
-        }();
+        // 安全判断：空参数包直接返回 false（模板偏特化，兼容 GCC7）
+        constexpr bool has_loc = kwik_log_detail::LastIsSourceLocation<Args...>::value;
 
         auto t = std::forward_as_tuple(std::forward<Args>(args)...);
 

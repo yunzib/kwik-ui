@@ -15,7 +15,11 @@
 #include <atomic>
 #include <cassert>
 #include <cctype>
+#if defined(__has_include)
+#if __has_include(<charconv>)
 #include <charconv>
+#endif
+#endif
 #include <chrono>
 #include <climits>
 #include <condition_variable>
@@ -28,7 +32,11 @@
 #include <ctime>
 #include <deque>
 #include <exception>
+#if defined(__has_include)
+#if __has_include(<filesystem>)
 #include <filesystem>
+#endif
+#endif
 #include <forward_list>
 #include <fstream>
 #include <functional>
@@ -39,6 +47,7 @@
 #include <iterator>
 #include <limits>
 #include <list>
+#include <locale>
 #include <map>
 #include <memory>
 #include <mutex>

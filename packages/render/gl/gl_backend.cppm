@@ -1,6 +1,6 @@
 // ============================================================================
 // module: kwik.render.gl_backend
-// OpenGL / OpenGL ES 渲染后端（共享核心；Win32 WGL 已接入，Linux EGL 待接）
+// OpenGL / OpenGL ES 渲染后端（共享核心；Win32 WGL / Linux Wayland EGL / Linux X11 EGL）
 // ============================================================================
 module;
 
@@ -19,7 +19,7 @@ import std;
  * @brief OpenGL / OpenGL ES 渲染后端
  *
  * 目标 profile 由构造参数选择：
- *  - BackendType::OpenGL   → Desktop GL 3.3 Core（Win32 WGL / Linux 桌面 EGL-OpenGL）
+ *  - BackendType::OpenGL   → Desktop GL 3.3 Core（Win32 WGL / Linux Wayland EGL / Linux X11 EGL）
  *  - BackendType::OpenGLES → GLES 3.0（Linux 嵌入式 EGL）
  *
  * 实现采用 GL 状态机 + 预生成 GLSL 330 / ESSL 300 着色器，复用现有 DisplayList

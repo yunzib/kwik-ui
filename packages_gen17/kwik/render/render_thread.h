@@ -53,7 +53,7 @@ enum class RenderThreadState {
  * @brief 渲染线程配置
  */
 struct RenderThreadConfig {
-    BackendType backendType = BackendType::Vulkan;
+    BackendType backendType = defaultBackendType();
     int initialWidth = 800;
     int initialHeight = 600;
     bool vsync = true;

@@ -12,6 +12,8 @@ export import kwik.platform.window;
 export import kwik.platform.win32_window;
 #elif defined(KWIK_PLATFORM_wayland)
 export import kwik.platform.wayland_window;
+#elif defined(KWIK_PLATFORM_x11)
+export import kwik.platform.x11_window;
 #elif defined(KWIK_PLATFORM_drm)
 export import kwik.platform.drm_window;
 #elif defined(KWIK_PLATFORM_fbdev)

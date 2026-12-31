@@ -116,21 +116,39 @@ private:
 // ============================================================================
 // 构造 / 析构 / 生命周期
 // ============================================================================
+// GCC7 兼容：低版本逐字段装配 RenderThreadConfig；GCC8+ 保留聚合指定初始化器
+static RenderThreadConfig makeRenderThreadConfig(const KwikRuntime::Config &config,
+                                                 TextRenderPipeline *pipeline) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    RenderThreadConfig cfg;
+    cfg.backendType = config.backend;
+    cfg.initialWidth = config.width;
+    cfg.initialHeight = config.height;
+    cfg.enable3D = config.enable3D;
+    cfg.textPipeline = pipeline;
+    cfg.callbacks.onError = [](const std::string &e) { Log::error("渲染线程错误: {}", e); };
+    cfg.callbacks.onStarted = []() { Log::info("渲染线程启动"); };
+    cfg.callbacks.onStopped = []() { Log::info("渲染线程停止"); };
+    return cfg;
+#else
+    return RenderThreadConfig{
+        .backendType = config.backend,
+        .initialWidth = config.width,
+        .initialHeight = config.height,
+        .enable3D = config.enable3D,
+        .textPipeline = pipeline,
+        .callbacks = {
+            .onError = [](const std::string &e) { Log::error("渲染线程错误: {}", e); },
+            .onStarted = []() { Log::info("渲染线程启动"); },
+            .onStopped = []() { Log::info("渲染线程停止"); },
+        },
+    };
+#endif
+}
+
 KwikRuntime::KwikRuntime(PlatformWindow &window, const Config &config)
     : window_(window), config_(config), textPipeline_(),
-      renderThread_(window,
-                    RenderThreadConfig{
-                        .backendType = config.backend,
-                        .initialWidth = config.width,
-                        .initialHeight = config.height,
-                        .enable3D = config.enable3D,
-                        .textPipeline = &textPipeline_,
-                        .callbacks = {
-                            .onError = [](const std::string &e) { Log::error("渲染线程错误: {}", e); },
-                            .onStarted = []() { Log::info("渲染线程启动"); },
-                            .onStopped = []() { Log::info("渲染线程停止"); },
-                        },
-                    }),
+      renderThread_(window, makeRenderThreadConfig(config, &textPipeline_)),
       jsCtx_{},
       clipSvc_(std::make_unique<RuntimeClipboardService>(window)),
       selectionSvc_(std::make_unique<TextSelectionService>()) {}
@@ -1076,7 +1094,7 @@ void KwikRuntime::pollHotReload() {
 
     for (const auto &path : jsCtx_.loadedModuleFiles()) {
         std::error_code ec;
-        auto mtime = std::filesystem::last_write_time(path, ec);
+        auto mtime = kwik::fs::last_write_time(path, ec);
         if (ec) continue;
 
         auto it = fileWatchCache_.find(path);
@@ -1175,7 +1193,7 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
     fileWatchCache_.clear();
     for (const auto &p : jsCtx_.loadedModuleFiles()) {
         std::error_code ec;
-        fileWatchCache_[p] = std::filesystem::last_write_time(p, ec);
+        fileWatchCache_[p] = kwik::fs::last_write_time(p, ec);
     }
 
     // 强制全屏重绘

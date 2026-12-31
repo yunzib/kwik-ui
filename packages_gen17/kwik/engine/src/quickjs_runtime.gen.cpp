@@ -48,14 +48,10 @@
         return 0;
     }
 
+    std::shared_ptr<QuickJSRuntime> QuickJSRuntime::create() {
+        return std::shared_ptr<QuickJSRuntime>(new QuickJSRuntime());
+    }
+
     std::shared_ptr<QuickJSRuntime> QuickJSRuntime::getInstance() {
-        static std::weak_ptr<QuickJSRuntime> weak;
-        static std::mutex mtx;
-        std::lock_guard<std::mutex> lock(mtx);
-        auto ptr = weak.lock();
-        if (!ptr) {
-            ptr = std::shared_ptr<QuickJSRuntime>(new QuickJSRuntime());
-            weak = ptr;
-        }
-        return ptr;
+        return create();
     }

@@ -9,14 +9,15 @@
 //   树根 + 层树/动画/事件路由 + 帧状态。Application 持有 N 个运行时
 //   （多窗口 = N 个；单窗口旧构造 = 1 个）。
 //
-// 已知限制（多树下遗留项）：
-//   - Channel 为全局静态且绑定单一 JS ctx —— 多树时跨树共用一条通道，
-//     完整按树拆分属后续项
-//   - （已消除）原"虚拟键盘注入器全局单份/焦点钩子全局单份"——OSK 注入
-//     经树服务槽 kSvcEventRouter 直取本树路由，焦点钩子改 FocusManager
-//     实例成员 + TextInputSession 每树一份（kwik.core.input_session）
-//   - CoreTimer 全局：树级 teardown 不清场（防误杀其它树），防线为组件
-//     析构 clear（已审计补齐）；stopAll 仅进程退出时调用
+// 多树隔离：
+//   - 桥面服务（BindingRegistry/窗口/帧统计/剪贴板/数据源）经 RuntimeScope
+//     按运行时作用域路由，不写进程全局槽（teardown 不误清其他树）
+//   - 反应层 expr 状态/队列/根读按运行时分桶；QuickJSContext 各自持独立
+//     JSRuntime（内存上限/看门狗/模块加载器隔离）
+//   - CoreTimer 按运行时归属（RuntimeScope 写入归属），teardown 只清本树
+//   - JS Channel 按 jsCtx 生命周期 init/shutdown；本树事件/任务均带运行时
+//     作用域与存活性令牌（关闭后待执行任务安全跳过）
+//   - 已知限制：Channel 内部静态状态仍为进程级（HMR/多树按 ctx 绑定）
 // ============================================================================
 
 #include "kwik/platform/window.h"
@@ -40,6 +41,8 @@
 
 #include "kwik/std_umbrella.h"
 
+#include "kwik/compat.h"    // kwik::fs（GCC7 experimental ↔ std::filesystem）
+
 class KwikRuntime {
 public:
     /** @brief 运行配置（与 Application::RunConfig 的树相关字段同构，每运行时一份） */
@@ -50,7 +53,7 @@ public:
         std::vector<std::string> fontDirs;    // 字体搜索目录
         int width = 800;                      // 窗口逻辑宽度
         int height = 600;                     // 窗口逻辑高度
-        BackendType backend = BackendType::Vulkan;
+        BackendType backend = defaultBackendType();
         /** 本窗口是否使用 3D（G3D/loadModel 等 mesh 渲染）：false = 后端不建
          *  全屏 depth 附件（省 4.6M @1920×1200），3D 绘制为 no-op。启动定死 */
         bool enable3D = false;
@@ -68,16 +71,22 @@ public:
     bool init();
 
     /** @brief 按契约顺序释放绑定 JS/树 的运行时服务（树级 teardown；
-     *         CoreTimer 全局不清场——多树防误杀，见文件头已知限制） */
+     *         清理本树归属的 CoreTimer、摘窗口回调与本上下文回调） */
     void teardown();
 
     /** @brief 一帧的完整处理：动画驱动 → 布局 → 渲染提交（原主循环树内段）。
-     *  @return true=本树仍存活；false=已请求关闭（调用方移除本运行时） */
+     *  @return true=本帧渲染了；false=静止/已请求关闭 */
     bool tick(bool hotReloadEnabled);
 
-    /** @brief 请求关闭本运行时（WM_CLOSE 等；下一 tick 生效） */
+    /** @brief 请求关闭本运行时（WM_CLOSE 等；主循环下一轮移除/停止） */
     void requestClose() { closeRequested_ = true; }
     bool closeRequested() const { return closeRequested_; }
+
+    /** @brief 本树事件路由派发（Application 主循环调用；内部带运行时作用域） */
+    void pollEvents();
+
+    /** @brief 原始窗口事件派发（Application 窗口回调调用；内部带运行时作用域） */
+    void dispatchRawEvent(const RawEvent &rawEvent);
 
     /** @brief 窗口尺寸变化入口（Application 的平台事件回调转发；
      *         内部走 handleResize：swapchain 重建帧 + 全量重排重绘；
@@ -85,6 +94,7 @@ public:
      *         事件，绕过 dispatcher 的 hitTest 路径） */
     void onWindowResize(int width, int height) {
         TextRenderPipeline::Scope textScope(textPipeline_);
+        RuntimeScope runtimeScope(runtimeServices(), this);
         handleResize(width, height);
         // JS 视口感知事件的载荷转设计稿坐标（与 layoutSize 同源）：
         // 各件均为物理像素，DPI>1 时比布局空间大 scale 倍，直喂会造成
@@ -170,6 +180,9 @@ public:
     bool setPropBool(const char *id, const char *prop, bool value);
     bool setPropString(const char *id, const char *prop, const char *value);
 
+    /** @brief 当前布局树 dump 文本（先序 type#id [frame] + 属性；rootId 非空取子树） */
+    std::string dumpTreeText(const std::string &rootId = {}) const;
+
     /** @brief 帧门：本树是否需要渲染一帧（动画/脏/重绘请求） */
     bool needsFrame() const;
 
@@ -213,6 +226,9 @@ private:
     AnimationEngine animations_;         // 本树动画引擎（S2-2 每树一份；根节点服务槽接线）
     BindingRegistry bindingRegistry_;    // 绑定注册表（本树增量更新）
     TaskQueue *taskQueue_ = nullptr;     // 主线程任务队列（Application 进程级注入）
+    // 运行时存活性令牌：关闭 teardown 置 false，队列表/回调里捕获该令牌，
+    // 关闭后待执行任务在解引用 this 前安全退出（防移除运行时后 UAF）
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 
     // ── 帧状态（原 Application 成员平移）──
     bool treeStructureChanged_ = true;   // 结构变化标志，renderFrame 消费后清空
@@ -228,7 +244,7 @@ private:
     bool teardownDone_ = false;         // teardown 幂等防护
     WindowInsets insets_{};              // 平台 insets（安全区 + 键盘高度；布局视口收缩用）
     std::chrono::steady_clock::time_point lastFileCheck_;    // HMR 上次轮询时间戳
-    std::unordered_map<std::string, std::filesystem::file_time_type> fileWatchCache_;    // HMR 文件时间戳缓存
+    std::unordered_map<std::string, kwik::fs::file_time_type> fileWatchCache_;    // HMR 文件时间戳缓存
     std::atomic<std::int64_t> dataStampNs_{0};    // 最近宿主数据写入时刻（ns；取走即清）
     std::chrono::steady_clock::time_point lastGcSample_{};    // GC 堆统计上次采样时刻
     // dev 模式 JS 对象计数日志（5s 节流）上次输出时刻与快照基线
@@ -239,9 +255,15 @@ private:
     bool hasJsStatsLog_ = false;
 
     // ── 流程（原 Application 私有方法平移）──
+    RuntimeServices runtimeServices() const;
+    /** @brief 生成带本运行时作用域/存活令牌的任务派发器（Channel/Source 共用） */
+    std::function<void(std::function<void()>)> makeTaskDispatch();
+    /** @brief 在当前线程以本运行时作用域执行任务（须存活） */
+    void runScopedNow(std::function<void()> task);
     void markDataWriteNs(std::int64_t ns);
     std::int64_t takeDataStampNs();
     void rebuildTree();
+    void dumpTreeIfRequested();
     void renderFrame();
     void relayoutTree(Size sz);
     void handleResize(int width, int height);

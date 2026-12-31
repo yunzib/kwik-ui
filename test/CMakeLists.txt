@@ -11,6 +11,7 @@ if(KWIK_BUILD_EXAMPLES)
     # example — 窗口示例（test/example.cpp）
     add_executable(example ${PROJECT_SOURCE_DIR}/test/example.cpp)
     target_link_libraries(example PRIVATE kwik)
+    target_compile_definitions(example PRIVATE KWIK_PLATFORM_${KWIK_PLATFORM_BACKEND})
     # 图表扩展开启时启用示例的 chart/gauge demo 分支（KWIK_ENABLE_CHART=OFF 时不编译）
     if(TARGET kwik_ext_chart)
         target_compile_definitions(example PRIVATE KWIK_HAVE_CHART)

@@ -10,6 +10,7 @@
 #include "kwik/bytecode_module.h"    // BytecodeModule（嵌入式字节码模块行为锁）
 
 #include "kwik/engine/quickjs_context.h"
+#include "kwik/engine/quickjs_runtime.h"
 #include "kwik/engine/vm_callbacks.h"
 #include "kwik/engine/channel.h"
 #include "kwik/engine/js_value.h"
@@ -146,8 +147,12 @@ static bool eval_module(const char *filename, const std::string &code) {
         f << code;
     }    // 先关文件再评估——否则 evalFile 读到空/半截内容
     bool ok = g_ctx->evalFile(filename);
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+    (void)std::remove(filename);    // GCC7 无 <filesystem>：stdio 删除（清场尽力而为）
+#else
     std::error_code ec;
     std::filesystem::remove(filename, ec);    // 清场尽力而为（Windows 偶发短暂占用不致命）
+#endif
     return ok;
 }
 
@@ -3456,8 +3461,12 @@ static void test_engine_lifecycle_move_and_dtor() {
         }
         CHECK(q.evalFile(moveFixture));
         {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+            (void)std::remove(moveFixture);    // GCC7 无 <filesystem>
+#else
             std::error_code ec;
             std::filesystem::remove(moveFixture, ec);
+#endif
         }
         CHECK(q.hasPendingAnimationFrame());
         CHECK(JS_IsObject(q.getRootView()));
@@ -7889,6 +7898,67 @@ static void test_dump_tree_observability() {
     teardown_callbacks();
 }
 
+// ── 行为锁: 树适配 GC 观测面（gcStats + dumpTreeText 布局 frame）──
+// gcStats(collect?) 返回 QuickJS 堆/对象/属性/shape + 树适配计数
+// （viewNodes/liveTargets/bindings/hostStates）；collect=true 可安全触发一次 GC。
+static void test_gc_stats_observability() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    CHECK(eval_module("gc_stats_a.mjs",
+                      "import { Root, View } from 'kwikui';\n"
+                      "globalThis.__gcnode = Root({ id: 'groottest', width: 100, height: 80 }, [\n"
+                      "  View({ id: 'g1' }), View({ id: 'g2', background: '#123456' })\n"
+                      "]);\n"
+                      "export default null;\n"));
+    {
+        JSValue gv = JS_GetGlobalObject(c);
+        JSValue n = JS_GetPropertyStr(c, gv, "__gcnode");
+        JSValueRef nv(c, n);
+        auto root = ElementParser::parseNode(nv);
+        CHECK(root && root->children.size() == 2);
+        g_ctx->setUserPointer(root.get());
+        CHECK(eval_module("gc_stats_b.mjs",
+                          "import { gcStats } from 'kwikui';\n"
+                          "globalThis.__gc0 = gcStats();\n"
+                          "globalThis.__gc1 = gcStats(true);\n"
+                          "export default null;\n"));
+        JSValue g0 = JS_GetPropertyStr(c, gv, "__gc0");
+        CHECK(JS_IsObject(g0));
+        auto num = [&](JSValue obj, const char *key) {
+            JSValue v = JS_GetPropertyStr(c, obj, key);
+            double d = 0.0;
+            JS_ToFloat64(c, &d, v);
+            JS_FreeValue(c, v);
+            return d;
+        };
+        CHECK(num(g0, "heapBytes") >= 0);
+        CHECK(num(g0, "objectCount") > 0);
+        CHECK(num(g0, "mallocCount") > 0);
+        CHECK(num(g0, "propCount") >= 0);
+        CHECK(num(g0, "shapeCount") >= 0);
+        CHECK(num(g0, "viewNodes") == 3.0);
+        CHECK(num(g0, "liveTargets") >= 3.0);
+        CHECK(num(g0, "bindings") >= 0.0);
+        CHECK(num(g0, "hostStates") >= 0.0);
+        JS_FreeValue(c, g0);
+        JSValue g1 = JS_GetPropertyStr(c, gv, "__gc1");
+        CHECK(JS_IsObject(g1) && num(g1, "heapBytes") >= 0);
+        JS_FreeValue(c, g1);
+        // dumpTreeText：实际布局 frame + 子树 id 作用域
+        const std::string all = root->dumpTreeText();
+        CHECK(all.find("#groottest") != std::string::npos);
+        CHECK(all.find("#g2") != std::string::npos);
+        CHECK(all.find("[x=") != std::string::npos);
+        const std::string sub = root->dumpTreeText("g2");
+        CHECK(sub.find("#g2") != std::string::npos);
+        CHECK(sub.find("#groottest") == std::string::npos);
+        CHECK(root->dumpTreeText("no-such-id").empty());
+        g_ctx->setUserPointer(nullptr);
+        JS_FreeValue(c, gv);
+    }
+    teardown_callbacks();
+}
+
 // ── 行为锁: chartFormatValue 严格浮点规格白名单 ──
 // 旧实现只看末字符：`%s%f`/`%n%f` 会被送 snprintf（double 当指针/写指针 UB）。
 // 现严格解析单个浮点转换（可选尾随 %%），非法回退 legacy；负零归一 0。
@@ -8212,6 +8282,133 @@ static void test_view_position_z_parse() {
     }
 }
 
+// ── 多运行时行为锁：RuntimeScope 服务路由 + expr 状态/队列隔离 ──
+static JSValue test_noop_js_fn(JSContext *, JSValueConst, int, JSValueConst *) { return JS_UNDEFINED; }
+
+namespace {
+class CountingReactiveSlot final : public ReactiveSlot {
+public:
+    using ReactiveSlot::ReactiveSlot;
+    int evals = 0;
+    void evaluateSlot() override { ++evals; }
+};
+}    // namespace
+
+static void test_runtime_scope_services_and_expr_isolation() {
+    BindingRegistry regA, regB;
+    int wA = 0, wB = 0, fsA = 0, fsB = 0, clipA = 0, clipB = 0;
+    SourceRegistry srcA, srcB;
+    BindingRegistry *oldReg = getRegisteredRegistry();
+    void *oldWin = getRegisteredWindow();
+    void *oldFs = getRegisteredFrameStats();
+    void *oldClip = getRegisteredClipboard();
+    SourceRegistry *oldSrc = getRegisteredSourceRegistry();
+    auto oldInc = get_incremental_callback();
+
+    RuntimeServices sa{&regA, &wA, &fsA, &clipA, &srcA};
+    RuntimeServices sb{&regB, &wB, &fsB, &clipB, &srcB};
+    JSContext *c = g_ctx->getPtr();
+    {
+        RuntimeScope scopeA(sa);
+        CHECK(getRegisteredRegistry() == &regA);
+        CHECK(getRegisteredWindow() == &wA);
+        CHECK(getRegisteredFrameStats() == &fsA);
+        CHECK(getRegisteredClipboard() == &clipA);
+        CHECK(getRegisteredSourceRegistry() == &srcA);
+
+        JSValue fnA = JS_NewCFunction(c, test_noop_js_fn, "fa", 0);
+        CountingReactiveSlot slotA(c, fnA);
+        JS_FreeValue(c, fnA);
+        slotA.markDirty();
+        CHECK(exprHasPendingUpdates());
+        exprBeginRootRenderTracking();
+        exprTrackStateRead(&wA, "value");
+        exprEndRootRenderTracking();
+        CHECK(exprStateKeyReadByRootRender(&wA, "value"));
+        {
+            RuntimeScope scopeB(sb);
+            CHECK(getRegisteredRegistry() == &regB);
+            CHECK(getRegisteredWindow() == &wB);
+            CHECK(getRegisteredFrameStats() == &fsB);
+            CHECK(getRegisteredClipboard() == &clipB);
+            CHECK(getRegisteredSourceRegistry() == &srcB);
+            // B 看不到 A 的根读记录与待刷队列
+            CHECK(!exprStateKeyReadByRootRender(&wA, "value"));
+            CHECK(!exprHasPendingUpdates());
+
+            JSValue fnB = JS_NewCFunction(c, test_noop_js_fn, "fb", 0);
+            CountingReactiveSlot slotB(c, fnB);
+            JS_FreeValue(c, fnB);
+            slotB.markDirty();
+            exprBeginRootRenderTracking();
+            exprTrackStateRead(&wB, "value");
+            exprEndRootRenderTracking();
+            CHECK(exprStateKeyReadByRootRender(&wB, "value"));
+            CHECK(!exprFlushPending(c));
+            CHECK(slotB.evals == 1);
+            CHECK(slotA.evals == 0);
+            CHECK(!exprHasPendingUpdates());
+        }
+        // 回到 A：B 的根渲染/刷新没有清 A 的根读记录与队列
+        CHECK(exprStateKeyReadByRootRender(&wA, "value"));
+        CHECK(!exprStateKeyReadByRootRender(&wB, "value"));
+        CHECK(exprHasPendingUpdates());
+        CHECK(!exprFlushPending(c));
+        CHECK(slotA.evals == 1);
+    }
+    // 作用域退出恢复旧全局槽
+    CHECK(getRegisteredRegistry() == oldReg);
+    CHECK(getRegisteredWindow() == oldWin);
+    CHECK(getRegisteredFrameStats() == oldFs);
+    CHECK(getRegisteredClipboard() == oldClip);
+    CHECK(getRegisteredSourceRegistry() == oldSrc);
+    (void)oldInc;
+}
+
+// ── 多上下文行为锁：各自独立 JSRuntime/内存上限 + 上下文级渲染回调隔离 ──
+static void test_context_callbacks_and_runtime_isolation() {
+    auto oldRender = get_render_callback();
+    auto oldInc = get_incremental_callback();
+    set_render_callback(nullptr);
+    set_incremental_callback(nullptr);
+    {
+        auto rt1 = QuickJSRuntime::create();
+        auto rt2 = QuickJSRuntime::create();
+        CHECK(rt1 && rt2 && rt1.get() != rt2.get());
+    }
+    QuickJSContext q1, q2;
+    CHECK(q1.memoryStats().heapLimit == 64LL * 1024 * 1024);
+    CHECK(q2.memoryStats().heapLimit == 64LL * 1024 * 1024);
+    CHECK(register_kwikui_module(q1));
+    CHECK(register_kwikui_module(q2));
+    const char *code = "import { invalidateTree } from 'kwikui';\n"
+                       "globalThis.__invoke = () => invalidateTree();\n"
+                       "export default null;\n";
+    CHECK(q1.evalModule(code, "ctx_isolation_1"));
+    CHECK(q2.evalModule(code, "ctx_isolation_2"));
+    auto invoke = [](QuickJSContext &q) {
+        JSContext *c = q.getPtr();
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue fn = JS_GetPropertyStr(c, g, "__invoke");
+        JS_FreeValue(c, g);
+        JSValue r = JS_Call(c, fn, JS_UNDEFINED, 0, nullptr);
+        JS_FreeValue(c, fn);
+        CHECK(!JS_IsException(r));
+        JS_FreeValue(c, r);
+    };
+    CHECK(!q1.isRenderNeeded());
+    CHECK(!q2.isRenderNeeded());
+    invoke(q1);
+    CHECK(q1.isRenderNeeded());
+    CHECK(!q2.isRenderNeeded());
+    q1.clearRenderFlag();
+    invoke(q2);
+    CHECK(!q1.isRenderNeeded());
+    CHECK(q2.isRenderNeeded());
+    set_render_callback(oldRender);
+    set_incremental_callback(oldInc);
+}
+
 int main() {
     g_ctx = std::make_unique<QuickJSContext>();
 #if defined(KWIK_TEST_G3D)
@@ -8229,6 +8426,7 @@ int main() {
     test_layout_165_parse();             // 165 布局属性解析（min/max/对齐/轨道/百分比边距）
     test_view_position_z_parse();        // View position/top/z 解析与未知属性收口
     test_dump_tree_observability();      // dumpTree 观测出口（F16 地基；须在 storm 前保纯净 VM）
+    test_gc_stats_observability();       // 树适配 GC 观测面（gcStats + 布局 frame dump）
     test_state_update_enumerates_string_keys();
     test_state_nested_proxy_cache_release();
     test_l1_illegal_input_no_crash();
@@ -8325,6 +8523,8 @@ int main() {
     test_dropdown_menu_width_autofit();    // 置末段：真字体 + Dropdown 菜单宽度自适应
     test_button_runtime_setprop_strings(); // Button 运行期 setProp 字符串路径（底色/hover/文字色）
     test_reload_static_default_no_double_free();    // 置末：reload 销毁共享 ctx
+    test_runtime_scope_services_and_expr_isolation();
+    test_context_callbacks_and_runtime_isolation();
 
     g_ctx.reset();
     test_engine_lifecycle_move_and_dtor();    // 独立 context：移动语义/析构顺序（在共享 ctx 释放后）

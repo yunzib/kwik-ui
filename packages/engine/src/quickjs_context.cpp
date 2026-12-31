@@ -510,7 +510,7 @@ bool QuickJSContext::evalBytecodeModule(const char *module_name) {
     runtime->resetWatchdog(10000);    // 同 evalFile：重入口放宽看门狗
     auto it = bytecodeMap_.find(module_name);
     if (it == bytecodeMap_.end()) {
-        auto name = std::filesystem::path(module_name).filename();
+        auto name = kwik::fs::path(module_name).filename();
         Log::error("[Bytecode] 未找到嵌入式字节码模块: {}", name.string());
         return false;
     }

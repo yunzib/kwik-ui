@@ -37,11 +37,9 @@ import kwik.event;
 import std;
 
 // ── 内部工具: double → 最短文本 ──
-// 与 Input::formatNumber 相同算法, 避免依赖其私有静态方法
+// 与 Input::formatNumber 相同算法，经 formatShortestDouble 兜底旧 libstdc++
 static std::string fmtNum(double v) {
-    char buf[64];
-    auto res = std::to_chars(buf, buf + sizeof(buf), v);
-    return std::string(buf, res.ptr);
+    return formatShortestDouble(v);
 }
 
 // ============================================================================

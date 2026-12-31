@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 4.3.2)
-set(CMAKE_C_STANDARD 23)
+# cxx17 验证工具链使用 GCC7/8（不支持 C23），三方 C 源码只需 C11；
+# 主线保持 C23。
+if(KWIK_BUILD_STD STREQUAL "cxx17")
+    set(CMAKE_C_STANDARD 11)
+else()
+    set(CMAKE_C_STANDARD 23)
+endif()
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 # 方言必须在 project() 前定：编译器 ABI 试探就按此标准编译——OHOS/NDK 的
@@ -100,8 +106,16 @@ add_link_options(
 # std::print 运行时（print.cc 的 __open_terminal 等）自 GCC15 拆入 libstdc++exp.a，
 # g++ 默认不链。link_libraries 使其位于链接行对象/库区之后（GNU ld 归档按需
 # 拉入依赖出现顺序——add_link_options 会排在对象之前导致永不拉入）
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+# 仅主线 GCC15+ 的 std::print 需要 stdc++exp；cxx17 走 compat.h 的 printf
+# 回退，且 GCC7/8 没有 libstdc++exp.a，必须排除，否则链接找不到库。
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT KWIK_BUILD_STD STREQUAL "cxx17")
     link_libraries(stdc++exp)
+endif()
+# GCC7/8 的 std::filesystem（含 experimental）在独立库 libstdc++fs；
+# GCC9+ 才并入 libstdc++。仅 cxx17 旧 GNU 需要。
+if(KWIK_BUILD_STD STREQUAL "cxx17" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+    link_libraries(stdc++fs)
 endif()
 
 # ── C++26 静态反射（P2996）──

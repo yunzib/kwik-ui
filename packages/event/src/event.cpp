@@ -354,6 +354,16 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
         }
         // HoverMove: 始终生成 (非 Down 状态的 Move)
         if (!ps || !ps->active) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 8
+            // GCC7 不支持跳过字段的指定初始化器：低版本逐字段赋值
+            DispatchEvent hoverEvt;
+            hoverEvt.type = DispatchEvent::Type::HoverMove;
+            hoverEvt.pointerId = pid;
+            hoverEvt.timestamp = ts;
+            hoverEvt.globalX = raw.x;
+            hoverEvt.globalY = raw.y;
+            out.push_back(hoverEvt);
+#else
             out.push_back(DispatchEvent{
                 .type = DispatchEvent::Type::HoverMove,
                 .pointerId = pid,
@@ -361,6 +371,7 @@ void GestureRecognizer::process(EventTarget *root, PointerTracker &tracker, cons
                 .globalX = raw.x,
                 .globalY = raw.y,
             });
+#endif
 
             // HoverEnter / HoverLeave: 比对上一帧悬停目标（global 补载荷
             // 双载口径——onHoverEnter/Leave 的 e.gx/e.gy 也能取到真实点位）

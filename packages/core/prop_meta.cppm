@@ -599,5 +599,11 @@ export KWIK_CONSTEVAL PropId propKeyOf(std::string_view name) {
     for (std::size_t i = 0; i < kPropRowCount; ++i) {
         if (name == kPropKeys[i].name) return static_cast<PropId>(i);
     }
+#if __cplusplus >= 202002L
     throw "propKeyOf: 名字未登记于语义表（编译期拼写漂移）";
+#else
+    // GCC7 拒绝 constexpr 函数体内的 throw（即使未触发常量求值）；
+    // cxx17 经典线返回哨兵，表完整性由 props_tables.gen.h static_assert 兜底
+    return kPropInvalid;
+#endif
 }
