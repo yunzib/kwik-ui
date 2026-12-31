@@ -195,7 +195,7 @@ public:
 
 private:
     // ── 运行时 & 上下文 ──────────────────────────────────────────
-    std::shared_ptr<QuickJSRuntime> runtime;    ///< 共享的 JSRuntime 实例
+    std::shared_ptr<QuickJSRuntime> runtime;    ///< 本上下文独占的 JSRuntime（内存上限/看门狗/模块加载器隔离）
     JSContext *context;                         ///< QuickJS 执行上下文
     // ── 组件树 / 脏标记 ──────────────────────────────────────────
     // JSValue 默认值在实现单元构造函数里以 JS_NULL 初始化（JS_NULL 宏展开

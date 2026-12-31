@@ -10,6 +10,7 @@
 #include "kwik/bytecode_module.h"    // BytecodeModule（嵌入式字节码模块行为锁）
 
 import kwik.engine.context;        // QuickJSContext（默认构造，无需窗口）
+import kwik.engine.runtime;        // QuickJSRuntime::create（每上下文独立实例）
 import kwik.engine.vm_callbacks;   // set_incremental_callback / set_render_callback
 import kwik.engine.channel;        // Channel::send/flush/shutdown（E4 行为锁直驱）
 import kwik.engine.js_value;       // JSValueRef
@@ -8273,6 +8274,133 @@ static void test_view_position_z_parse() {
     }
 }
 
+// ── 多运行时行为锁：RuntimeScope 服务路由 + expr 状态/队列隔离 ──
+static JSValue test_noop_js_fn(JSContext *, JSValueConst, int, JSValueConst *) { return JS_UNDEFINED; }
+
+namespace {
+class CountingReactiveSlot final : public ReactiveSlot {
+public:
+    using ReactiveSlot::ReactiveSlot;
+    int evals = 0;
+    void evaluateSlot() override { ++evals; }
+};
+}    // namespace
+
+static void test_runtime_scope_services_and_expr_isolation() {
+    BindingRegistry regA, regB;
+    int wA = 0, wB = 0, fsA = 0, fsB = 0, clipA = 0, clipB = 0;
+    SourceRegistry srcA, srcB;
+    BindingRegistry *oldReg = getRegisteredRegistry();
+    void *oldWin = getRegisteredWindow();
+    void *oldFs = getRegisteredFrameStats();
+    void *oldClip = getRegisteredClipboard();
+    SourceRegistry *oldSrc = getRegisteredSourceRegistry();
+    auto oldInc = get_incremental_callback();
+
+    RuntimeServices sa{&regA, &wA, &fsA, &clipA, &srcA};
+    RuntimeServices sb{&regB, &wB, &fsB, &clipB, &srcB};
+    JSContext *c = g_ctx->getPtr();
+    {
+        RuntimeScope scopeA(sa);
+        CHECK(getRegisteredRegistry() == &regA);
+        CHECK(getRegisteredWindow() == &wA);
+        CHECK(getRegisteredFrameStats() == &fsA);
+        CHECK(getRegisteredClipboard() == &clipA);
+        CHECK(getRegisteredSourceRegistry() == &srcA);
+
+        JSValue fnA = JS_NewCFunction(c, test_noop_js_fn, "fa", 0);
+        CountingReactiveSlot slotA(c, fnA);
+        JS_FreeValue(c, fnA);
+        slotA.markDirty();
+        CHECK(exprHasPendingUpdates());
+        exprBeginRootRenderTracking();
+        exprTrackStateRead(&wA, "value");
+        exprEndRootRenderTracking();
+        CHECK(exprStateKeyReadByRootRender(&wA, "value"));
+        {
+            RuntimeScope scopeB(sb);
+            CHECK(getRegisteredRegistry() == &regB);
+            CHECK(getRegisteredWindow() == &wB);
+            CHECK(getRegisteredFrameStats() == &fsB);
+            CHECK(getRegisteredClipboard() == &clipB);
+            CHECK(getRegisteredSourceRegistry() == &srcB);
+            // B 看不到 A 的根读记录与待刷队列
+            CHECK(!exprStateKeyReadByRootRender(&wA, "value"));
+            CHECK(!exprHasPendingUpdates());
+
+            JSValue fnB = JS_NewCFunction(c, test_noop_js_fn, "fb", 0);
+            CountingReactiveSlot slotB(c, fnB);
+            JS_FreeValue(c, fnB);
+            slotB.markDirty();
+            exprBeginRootRenderTracking();
+            exprTrackStateRead(&wB, "value");
+            exprEndRootRenderTracking();
+            CHECK(exprStateKeyReadByRootRender(&wB, "value"));
+            CHECK(!exprFlushPending(c));
+            CHECK(slotB.evals == 1);
+            CHECK(slotA.evals == 0);
+            CHECK(!exprHasPendingUpdates());
+        }
+        // 回到 A：B 的根渲染/刷新没有清 A 的根读记录与队列
+        CHECK(exprStateKeyReadByRootRender(&wA, "value"));
+        CHECK(!exprStateKeyReadByRootRender(&wB, "value"));
+        CHECK(exprHasPendingUpdates());
+        CHECK(!exprFlushPending(c));
+        CHECK(slotA.evals == 1);
+    }
+    // 作用域退出恢复旧全局槽
+    CHECK(getRegisteredRegistry() == oldReg);
+    CHECK(getRegisteredWindow() == oldWin);
+    CHECK(getRegisteredFrameStats() == oldFs);
+    CHECK(getRegisteredClipboard() == oldClip);
+    CHECK(getRegisteredSourceRegistry() == oldSrc);
+    (void)oldInc;
+}
+
+// ── 多上下文行为锁：各自独立 JSRuntime/内存上限 + 上下文级渲染回调隔离 ──
+static void test_context_callbacks_and_runtime_isolation() {
+    auto oldRender = get_render_callback();
+    auto oldInc = get_incremental_callback();
+    set_render_callback(nullptr);
+    set_incremental_callback(nullptr);
+    {
+        auto rt1 = QuickJSRuntime::create();
+        auto rt2 = QuickJSRuntime::create();
+        CHECK(rt1 && rt2 && rt1.get() != rt2.get());
+    }
+    QuickJSContext q1, q2;
+    CHECK(q1.memoryStats().heapLimit == 64LL * 1024 * 1024);
+    CHECK(q2.memoryStats().heapLimit == 64LL * 1024 * 1024);
+    CHECK(register_kwikui_module(q1));
+    CHECK(register_kwikui_module(q2));
+    const char *code = "import { invalidateTree } from 'kwikui';\n"
+                       "globalThis.__invoke = () => invalidateTree();\n"
+                       "export default null;\n";
+    CHECK(q1.evalModule(code, "ctx_isolation_1"));
+    CHECK(q2.evalModule(code, "ctx_isolation_2"));
+    auto invoke = [](QuickJSContext &q) {
+        JSContext *c = q.getPtr();
+        JSValue g = JS_GetGlobalObject(c);
+        JSValue fn = JS_GetPropertyStr(c, g, "__invoke");
+        JS_FreeValue(c, g);
+        JSValue r = JS_Call(c, fn, JS_UNDEFINED, 0, nullptr);
+        JS_FreeValue(c, fn);
+        CHECK(!JS_IsException(r));
+        JS_FreeValue(c, r);
+    };
+    CHECK(!q1.isRenderNeeded());
+    CHECK(!q2.isRenderNeeded());
+    invoke(q1);
+    CHECK(q1.isRenderNeeded());
+    CHECK(!q2.isRenderNeeded());
+    q1.clearRenderFlag();
+    invoke(q2);
+    CHECK(!q1.isRenderNeeded());
+    CHECK(q2.isRenderNeeded());
+    set_render_callback(oldRender);
+    set_incremental_callback(oldInc);
+}
+
 int main() {
     g_ctx = std::make_unique<QuickJSContext>();
 #if defined(KWIK_TEST_G3D)
@@ -8387,6 +8515,8 @@ int main() {
     test_dropdown_menu_width_autofit();    // 置末段：真字体 + Dropdown 菜单宽度自适应
     test_button_runtime_setprop_strings(); // Button 运行期 setProp 字符串路径（底色/hover/文字色）
     test_reload_static_default_no_double_free();    // 置末：reload 销毁共享 ctx
+    test_runtime_scope_services_and_expr_isolation();
+    test_context_callbacks_and_runtime_isolation();
 
     g_ctx.reset();
     test_engine_lifecycle_move_and_dtor();    // 独立 context：移动语义/析构顺序（在共享 ctx 释放后）

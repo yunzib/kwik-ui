@@ -2,7 +2,8 @@
 """冒烟测试：遍历示例 → N 帧自动退出 → 扫描错误 → 报告
 
 用法（在 build/test 目录）:
-  python ../../tools/smoke.py            # 跑默认示例集
+  python ../../tools/smoke.py            # 跑默认示例集（50 个）
+  python ../../tools/smoke.py --ext      # 默认集 + 默认 OFF 扩展示例（需扩展 ON 构建）
   python ../../tools/smoke.py a b c      # 只跑指定示例
   python ../../tools/smoke.py --frames 400 --validation
 
@@ -15,7 +16,8 @@ import subprocess
 import sys
 import time
 
-# 默认示例集（含资源/交互依赖的可按需增删）
+# 默认示例集：50 个非扩展示例（image 已稳定保留在默认集中；个别环境
+# 如遇退出段错误可用 --exclude image 局部排除）。
 DEMOS = [
     "view", "gradient", "text", "button", "flex", "grid", "stack", "image",
     "input", "textarea", "dropdown", "radiobutton", "checkbox", "slider",
@@ -25,8 +27,10 @@ DEMOS = [
     "chart", "datepicker", "car", "g2d", "g3d", "example", "selectable",
     "docs", "expansion", "video_stream", "video_media", "dataplane", "trend", "scope",
 ]
-# 说明：image 曾登记退出竞态（原注释称不进默认集），现已稳定并保留在
-# DEMOS 默认集中；如个别环境再遇退出段错误可用 --exclude image 局部排除。
+
+# 默认 OFF 扩展示例（KWIK_ENABLE_CODEEDITOR / KWIK_ENABLE_TEXTEDITOR）：
+# 不进入默认构建的 DEMOS；显式 --ext 或点名运行（需扩展 ON 的构建）。
+EXT_DEMOS = ["codeeditor", "texteditor"]
 ERROR_PAT = re.compile(r"\[Error\]|failed: -4|Assertion|DEVICE_LOST")
 ANSI_PAT = re.compile(r"\[[0-9;]*m")
 
@@ -60,13 +64,15 @@ def main():
         del argv[i:i + 2]
     validation = "--validation" in argv
     offscreen = "--offscreen" in argv    # 窗口不弹出（渲染照常；手动运行不受影响）
+    include_ext = "--ext" in argv        # 追加默认 OFF 扩展示例（需扩展 ON 构建）
     exclude = set()
     if "--exclude" in argv:              # 逗号分隔的排除集（如 deferred ext）
         i = argv.index("--exclude")
         exclude = set(argv[i + 1].split(","))
         del argv[i:i + 2]
     args = [a for a in argv if not a.startswith("--")]
-    demos = [d for d in (args if args else DEMOS) if d not in exclude]
+    default_list = DEMOS + EXT_DEMOS if include_ext else DEMOS
+    demos = [d for d in (args if args else default_list) if d not in exclude]
 
     exe = "./example.exe" if os.name == "nt" else "./example"
     results, failed = [], 0

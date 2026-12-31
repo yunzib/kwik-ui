@@ -5,6 +5,7 @@ module;
 module kwik.bridge.binding_registry;
 
 import kwik.core.types;
+import kwik.core.timer;
 import kwik.element.view;
 import kwik.element.typed_prop;
 import kwik.core.color_parser;
@@ -18,59 +19,96 @@ import kwik.engine.js_value;        // JSValueRef（RAII 包转 parseEdgeInsets 
 import std;
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 全局指针 — 单一实例桥接器
+// 运行期服务作用域 — 按运行时路由（多窗口/多树隔离）
 //
-// 被两个模块读取：
-//   1. element_parser::applyBindings<T> — parse 阶段写入绑定
-//   2. IncrementalCallback — state 变更时查询并执行增量更新
-//
-// 由 Application::init() 在首次 parse 前设置，rebuildTree 前后均保持
-// 指向同一个 &bindingRegistry_。
+// RuntimeScope 在线程本地安装当前 RuntimeServices；作用域内的桥面调用都
+// 解析到本运行时。作用域外退回落旧全局单槽（仅 headless/测试兼容），
+// KwikRuntime 不再写这些全局槽，teardown 不会误清其他运行时。
 // ═══════════════════════════════════════════════════════════════════════════
-static BindingRegistry *s_activeRegistry = nullptr;
+namespace {
+thread_local RuntimeServices t_activeServices{};
+thread_local bool t_hasActiveServices = false;
+
+// 旧全局槽（headless/单测兼容）
+BindingRegistry *s_activeRegistry = nullptr;
+void *s_registeredWindow = nullptr;
+void *s_registeredFrameStats = nullptr;
+void *s_registeredClipboard = nullptr;
+SourceRegistry *s_registeredSourceRegistry = nullptr;
 
 // 静态桥接函数，匹配 IncrementalCallback C 函数指针签名 ──
-static bool registryIncrementalCallback(void *statePtr, const char *key, JSContext *ctx, JSValueConst newValue) {
-    return s_activeRegistry ? s_activeRegistry->notify(statePtr, key ? key : "", ctx, newValue) : false;
+bool registryIncrementalCallbackImpl(void *statePtr, const char *key, JSContext *ctx, JSValueConst newValue) {
+    BindingRegistry *reg = getRegisteredRegistry();
+    return reg ? reg->notify(statePtr, key ? key : "", ctx, newValue) : false;
+}
+}    // namespace
+
+RuntimeScope::RuntimeScope(const RuntimeServices &services, const void *timerOwner)
+    : prevServices_(t_activeServices), hadPrev_(t_hasActiveServices),
+      prevTimerOwner_(CoreTimer::swapOwner(timerOwner)) {
+    t_activeServices = services;
+    t_hasActiveServices = true;
+}
+
+RuntimeScope::~RuntimeScope() {
+    CoreTimer::swapOwner(prevTimerOwner_);
+    if (hadPrev_) {
+        t_activeServices = prevServices_;
+    } else {
+        t_activeServices = RuntimeServices{};
+        t_hasActiveServices = false;
+    }
 }
 
 void setRegisteredRegistry(BindingRegistry *reg) {
     s_activeRegistry = reg;
-    set_incremental_callback(reg ? registryIncrementalCallback : nullptr);
+    set_incremental_callback(reg ? &registryIncrementalCallbackImpl : nullptr);
 }
 
 BindingRegistry *getRegisteredRegistry() {
-    return s_activeRegistry;
+    return t_hasActiveServices ? t_activeServices.registry : s_activeRegistry;
 }
-
-// ── 运行期窗口钩（JS 视口查询面的 C++ 侧来源；void* 让桥面与平台层解耦）──
-static void *s_registeredWindow = nullptr;
 
 void setRegisteredWindow(void *window) { s_registeredWindow = window; }
 
-void *getRegisteredWindow() { return s_registeredWindow; }
-
-// ── 运行期帧统计源钩（JS 帧统计出口的 C++ 侧来源；void* 让桥面与渲染层解耦）──
-static void *s_registeredFrameStats = nullptr;
+void *getRegisteredWindow() {
+    return t_hasActiveServices ? t_activeServices.window : s_registeredWindow;
+}
 
 void setRegisteredFrameStats(void *source) { s_registeredFrameStats = source; }
 
-void *getRegisteredFrameStats() { return s_registeredFrameStats; }
-
-// ── 运行期剪贴板服务钩（JS setClipboardText 的 C++ 侧来源；void* 让桥面
-//    与元素层解耦，使用方转型 ClipboardService）──
-static void *s_registeredClipboard = nullptr;
+void *getRegisteredFrameStats() {
+    return t_hasActiveServices ? t_activeServices.frameStats : s_registeredFrameStats;
+}
 
 void setRegisteredClipboard(void *svc) { s_registeredClipboard = svc; }
 
-void *getRegisteredClipboard() { return s_registeredClipboard; }
-
-// ── 运行期数据源注册表钩（Native Source 的桥面入口；运行时持有所有权）──
-static SourceRegistry *s_registeredSourceRegistry = nullptr;
+void *getRegisteredClipboard() {
+    return t_hasActiveServices ? t_activeServices.clipboard : s_registeredClipboard;
+}
 
 void setRegisteredSourceRegistry(SourceRegistry *registry) { s_registeredSourceRegistry = registry; }
 
-SourceRegistry *getRegisteredSourceRegistry() { return s_registeredSourceRegistry; }
+SourceRegistry *getRegisteredSourceRegistry() {
+    return t_hasActiveServices ? t_activeServices.sourceRegistry : s_registeredSourceRegistry;
+}
+
+// 根渲染作用域与增量回调按 JSContext 挂接（每上下文一份，多运行时隔离）
+void exprInstallHooks(JSContext *ctx) {
+    auto rootScopeHook = [](bool entering) {
+        if (entering)
+            exprBeginRootRenderTracking();
+        else
+            exprEndRootRenderTracking();
+    };
+    if (ctx) {
+        set_root_scope_callback_for(ctx, rootScopeHook);
+        set_incremental_callback_for(ctx, &registryIncrementalCallbackImpl);
+    } else {
+        set_root_scope_callback(std::move(rootScopeHook));
+        set_incremental_callback(&registryIncrementalCallbackImpl);
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // jsValueToTypedProp — JSValue → TypedProp 按类型转换
@@ -269,7 +307,8 @@ bool BindingRegistry::notify(void *statePtr, const std::string &key, JSContext *
 }
 
 bool lastBindingNotifyDataOnly() {
-    return s_activeRegistry ? s_activeRegistry->lastNotifyDataOnly() : false;
+    BindingRegistry *reg = getRegisteredRegistry();
+    return reg ? reg->lastNotifyDataOnly() : false;
 }
 
 bool BindingRegistry::hasBinding(View *view, std::string_view propName) const {

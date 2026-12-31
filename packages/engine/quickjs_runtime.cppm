@@ -9,6 +9,10 @@ import std;
 export class QuickJSRuntime {
     public:
          ~QuickJSRuntime();         // shared_ptr需要访问析构函数
+        /** @brief 创建独立的 JSRuntime（每个 QuickJSContext 一份：内存上限/看门狗/
+         *         模块加载器与模块缓存按运行时隔离，多窗口互不覆盖） */
+        static std::shared_ptr<QuickJSRuntime> create();
+        /** @brief 兼容旧接口：创建独立实例（不再共享单例） */
         static std::shared_ptr<QuickJSRuntime> getInstance();
         JSRuntime* getPtr() const {return runtime;}
 

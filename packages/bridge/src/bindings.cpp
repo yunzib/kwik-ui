@@ -355,7 +355,7 @@ static void state_notify_nested(JSContext *ctx, JSValueConst handler, JSValueCon
         needRender = true;
     }
     if (needRender) {
-        if (auto renCb = get_render_callback()) renCb();
+        if (auto renCb = get_render_callback_for(ctx)) renCb();
     }
 }
 
@@ -535,7 +535,7 @@ static int state_set_property(JSContext *ctx, JSValueConst obj, JSAtom atom, JSV
             if (!sd->nativeScalars.empty()) sd->nativeScalars.erase(key);
             // 顶层 key 已换新值：释放旧值子树的嵌套 Proxy 强缓存（防堆泄漏）
             stateDropNestedForTopKey(ctx, sd, key);
-            auto incCb = get_incremental_callback();
+            auto incCb = get_incremental_callback_for(ctx);
             if (incCb) incCb(JS_VALUE_GET_PTR(obj), key, ctx, value);
             const bool rootRead = exprStateKeyReadByRootRender(JS_VALUE_GET_PTR(obj), key);
             exprNotifyStateWrite(JS_VALUE_GET_PTR(obj), key);
@@ -550,7 +550,7 @@ static int state_set_property(JSContext *ctx, JSValueConst obj, JSAtom atom, JSV
                 autoNeed = rootRead;
 
             if (autoNeed) {
-                if (auto renCb = get_render_callback()) {
+                if (auto renCb = get_render_callback_for(ctx)) {
                     Log::debug("State set_property called   renCb (rootRead={})", rootRead);
                     renCb();
                 }
@@ -1079,7 +1079,7 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
             }
         }
 
-        auto incCb = get_incremental_callback();
+        auto incCb = get_incremental_callback_for(ctx);
         for (std::uint32_t i = 0; i < len; ++i) {
             const char *key = JS_AtomToCString(ctx, tab[i].atom);
             if (!key) continue;
@@ -1119,7 +1119,7 @@ static JSValue js_state_update(JSContext *ctx, JSValueConst this_val, int argc, 
     // 逐键判定汇总：仅旧根渲染读过的 key（或 autoRender:true）触发根重建；
     // expr/ref 直写由反应层/绑定表直写 View，不再整树 reconcile。
     if (needRootRender) {
-        if (auto renCb = get_render_callback()) renCb();
+        if (auto renCb = get_render_callback_for(ctx)) renCb();
     }
 
     return JS_UNDEFINED;
@@ -1853,11 +1853,10 @@ static JSValue js_expr(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
 
 // invalidateTree() — 显式整树失效兜底（HMR/整页切换/未包 expr 的复杂变更）
 static JSValue js_invalidateTree(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)ctx;
     (void)this_val;
     (void)argc;
     (void)argv;
-    if (auto renCb = get_render_callback()) renCb();
+    if (auto renCb = get_render_callback_for(ctx)) renCb();
     return JS_UNDEFINED;
 }
 
@@ -2444,8 +2443,8 @@ static JSValue js_frameStats(JSContext *ctx, JSValueConst this_val, int argc, JS
 bool register_kwikui_module(QuickJSContext &qctx) {
     JSContext *ctx = qctx.getPtr();
 
-    // 反应层钩子：根渲染作用域追踪（幂等；每次新 context 重挂）
-    exprInstallHooks();
+    // 反应层钩子：根渲染作用域追踪 + 增量回调（按本 context 挂接，多运行时隔离）
+    exprInstallHooks(ctx);
 
     // LazyList 数据源工厂显式注册（替代被链接器丢弃的静态注册：
     // 无人 import kwik.bridge.js_lazy_list_source → 其对象文件不进静态库链接）

@@ -82,4 +82,6 @@ private:
 
     /** @brief 全部运行时请求关闭 → 退出主循环（多窗口语义） */
     void quitIfAllClosed();
+    /** @brief 移除已请求关闭的运行时（停线程/teardown/摘回调，主循环安全点调用） */
+    void reapClosedRuntimes();
 };

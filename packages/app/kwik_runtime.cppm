@@ -7,14 +7,15 @@
 //   树根 + 层树/动画/事件路由 + 帧状态。Application 持有 N 个运行时
 //   （多窗口 = N 个；单窗口旧构造 = 1 个）。
 //
-// 已知限制（多树下遗留项）：
-//   - Channel 为全局静态且绑定单一 JS ctx —— 多树时跨树共用一条通道，
-//     完整按树拆分属后续项
-//   - （已消除）原"虚拟键盘注入器全局单份/焦点钩子全局单份"——OSK 注入
-//     经树服务槽 kSvcEventRouter 直取本树路由，焦点钩子改 FocusManager
-//     实例成员 + TextInputSession 每树一份（kwik.core.input_session）
-//   - CoreTimer 全局：树级 teardown 不清场（防误杀其它树），防线为组件
-//     析构 clear（已审计补齐）；stopAll 仅进程退出时调用
+// 多树隔离：
+//   - 桥面服务（BindingRegistry/窗口/帧统计/剪贴板/数据源）经 RuntimeScope
+//     按运行时作用域路由，不写进程全局槽（teardown 不误清其他树）
+//   - 反应层 expr 状态/队列/根读按运行时分桶；QuickJSContext 各自持独立
+//     JSRuntime（内存上限/看门狗/模块加载器隔离）
+//   - CoreTimer 按运行时归属（RuntimeScope 写入归属），teardown 只清本树
+//   - JS Channel 按 jsCtx 生命周期 init/shutdown；本树事件/任务均带运行时
+//     作用域与存活性令牌（关闭后待执行任务安全跳过）
+//   - 已知限制：Channel 内部静态状态仍为进程级（HMR/多树按 ctx 绑定）
 // ============================================================================
 export module kwik.app.runtime;
 
@@ -67,16 +68,22 @@ public:
     bool init();
 
     /** @brief 按契约顺序释放绑定 JS/树 的运行时服务（树级 teardown；
-     *         CoreTimer 全局不清场——多树防误杀，见文件头已知限制） */
+     *         清理本树归属的 CoreTimer、摘窗口回调与本上下文回调） */
     void teardown();
 
     /** @brief 一帧的完整处理：动画驱动 → 布局 → 渲染提交（原主循环树内段）。
-     *  @return true=本树仍存活；false=已请求关闭（调用方移除本运行时） */
+     *  @return true=本帧渲染了；false=静止/已请求关闭 */
     bool tick(bool hotReloadEnabled);
 
-    /** @brief 请求关闭本运行时（WM_CLOSE 等；下一 tick 生效） */
+    /** @brief 请求关闭本运行时（WM_CLOSE 等；主循环下一轮移除/停止） */
     void requestClose() { closeRequested_ = true; }
     bool closeRequested() const { return closeRequested_; }
+
+    /** @brief 本树事件路由派发（Application 主循环调用；内部带运行时作用域） */
+    void pollEvents();
+
+    /** @brief 原始窗口事件派发（Application 窗口回调调用；内部带运行时作用域） */
+    void dispatchRawEvent(const RawEvent &rawEvent);
 
     /** @brief 窗口尺寸变化入口（Application 的平台事件回调转发；
      *         内部走 handleResize：swapchain 重建帧 + 全量重排重绘；
@@ -84,6 +91,7 @@ public:
      *         事件，绕过 dispatcher 的 hitTest 路径） */
     void onWindowResize(int width, int height) {
         TextRenderPipeline::Scope textScope(textPipeline_);
+        RuntimeScope runtimeScope(runtimeServices(), this);
         handleResize(width, height);
         // JS 视口感知事件的载荷转设计稿坐标（与 layoutSize 同源）：
         // 各件均为物理像素，DPI>1 时比布局空间大 scale 倍，直喂会造成
@@ -215,6 +223,9 @@ private:
     AnimationEngine animations_;         // 本树动画引擎（S2-2 每树一份；根节点服务槽接线）
     BindingRegistry bindingRegistry_;    // 绑定注册表（本树增量更新）
     TaskQueue *taskQueue_ = nullptr;     // 主线程任务队列（Application 进程级注入）
+    // 运行时存活性令牌：关闭 teardown 置 false，队列表/回调里捕获该令牌，
+    // 关闭后待执行任务在解引用 this 前安全退出（防移除运行时后 UAF）
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 
     // ── 帧状态（原 Application 成员平移）──
     bool treeStructureChanged_ = true;   // 结构变化标志，renderFrame 消费后清空
@@ -241,6 +252,11 @@ private:
     bool hasJsStatsLog_ = false;
 
     // ── 流程（原 Application 私有方法平移）──
+    RuntimeServices runtimeServices() const;
+    /** @brief 生成带本运行时作用域/存活令牌的任务派发器（Channel/Source 共用） */
+    std::function<void(std::function<void()>)> makeTaskDispatch();
+    /** @brief 在当前线程以本运行时作用域执行任务（须存活） */
+    void runScopedNow(std::function<void()> task);
     void markDataWriteNs(std::int64_t ns);
     std::int64_t takeDataStampNs();
     void rebuildTree();

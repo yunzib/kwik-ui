@@ -1,5 +1,23 @@
 # 更新日志
 
+# 0.6.53 — 2026-12-31
+
+### 修复（多窗口运行时隔离与 teardown 生命周期）
+- **运行时服务作用域**：新增线程本地 `RuntimeScope` / `RuntimeServices`，桥面 `BindingRegistry`、窗口、帧统计、剪贴板与数据源查询按当前运行时路由（支持嵌套作用域）；`KwikRuntime` 不再写进程全局单槽，teardown 不误清其他窗口服务。
+- **上下文回调与表达式反应层隔离**：`vm_callbacks` 按 `JSContext` 注册 render/incremental/rootScope 回调，上下文释放前清理防悬垂；expr 反应层按运行时桶隔离依赖队列、版本表与根渲染读取记录，避免多树刷新串队列或根读记录互清。
+- **QuickJSRuntime 独立实例**：`QuickJSContext` 各自创建独立 `QuickJSRuntime`（64MB 内存硬顶、执行看门狗、模块加载器与模块缓存按上下文隔离），释放上下文前摘除上下文回调。
+- **CoreTimer 按归属清理**：`CoreTimer` 支持 owner（`setIntervalFor` / `tickFor` / `nextDelayMsFor` / `clearOwner`）；`RuntimeScope` 同步设置当前归属，组件定时器随所属运行时 tick 与 teardown，`Application` 主循环驱动进程级宿主定时器。
+- **关闭窗口安全回收**：`Application` 在主循环安全点回收已请求关闭的运行时（摘回调、teardown、移除，不再继续 poll/tick）；新增运行时存活令牌，关闭后待执行的 Channel/数据源/任务队列闭包安全跳过；模态循环泵补驱动进程级定时器。
+- **行为锁**：`core_tests` 新增 CoreTimer 归属隔离测试；`js_tests` 新增 RuntimeScope 服务/expr 隔离与多上下文回调/独立 JSRuntime 隔离测试。
+
+### 修复（smoke 清单与 resolveDemo 收敛）
+- `test/tools/smoke.py` 默认集 50 项注释与 `image` 口径统一；新增 `EXT_DEMOS = ["codeeditor", "texteditor"]` 与 `--ext` 显式扩展验证入口（需扩展 ON 构建）。
+- `resolveDemo` 纳入 `example1.js`；删除过期/损坏/临时示例 `app.js`、`header.js`、`list_mini.js`、`tri_probe.js`。
+- `scripts/check_release.py` 新增 smoke 清单 ↔ `resolveDemo` ↔ `test/ui` 顶层示例收敛检查；`docs/双模式构建与集成指南.md` 与 `docs/0. 快速上手.md` 同步扩展验证与示例数说明。
+
+### 验证
+- 主线 cxx26/Vulkan：`ctest` 8/8 通过；带窗口全量 smoke 50/50 通过；`codeeditor`/`texteditor` 扩展 smoke 2/2 通过；`dual` 多窗口带窗 smoke 通过；`check_release.py` 通过；cxx17 快照待统一收尾同步。
+
 # 0.6.52 — 2026-12-31
 
 ### 新增（布局/文本观测与诊断/交付工具）

@@ -10781,6 +10781,62 @@ static void test_text_engine_systematic_suite() {
     }
 }
 
+// CoreTimer 按运行时归属隔离：不同归属各自 tick，clearOwner 只清本树，
+// clear(id) 仍可跨归属取消（组件析构清场路径）。
+static void test_core_timer_owner_isolation() {
+    CoreTimer::stopAll();
+    int a = 0, b = 0, g = 0;
+    int ownerAObj = 0, ownerBObj = 0;
+    const void *ownerA = &ownerAObj;
+    const void *ownerB = &ownerBObj;
+    CoreTimer::Id idA = CoreTimer::setIntervalFor(ownerA, 0, [&] { ++a; });
+    CoreTimer::Id idB = CoreTimer::setIntervalFor(ownerB, 0, [&] { ++b; });
+    CoreTimer::Id idG = CoreTimer::setIntervalFor(nullptr, 0, [&] { ++g; });
+
+    CoreTimer::tickFor(ownerA);
+    CHECK(a == 1 && b == 0 && g == 0);
+    CoreTimer::tickFor(ownerB);
+    CHECK(a == 1 && b == 1 && g == 0);
+    CoreTimer::tickFor(nullptr);
+    CHECK(a == 1 && b == 1 && g == 1);
+
+    // 当前作用域归属：setInterval 默认使用当前归属，swap 保存/恢复旧值
+    const void *prev = CoreTimer::swapOwner(ownerA);
+    CHECK(CoreTimer::currentOwner() == ownerA);
+    int scoped = 0;
+    CoreTimer::setInterval(0, [&] { ++scoped; });
+    CHECK(CoreTimer::swapOwner(prev) == ownerA);
+    CHECK(CoreTimer::currentOwner() == prev);
+    CoreTimer::tickFor(ownerA);
+    CHECK(scoped == 1);
+    const int aAfterTick = a;
+
+    // clearOwner 只清本归属（ownerA），其他归属保持活跃
+    CoreTimer::clearOwner(ownerA);
+    CoreTimer::tickFor(ownerA);
+    CHECK(scoped == 1);
+    CHECK(a == aAfterTick);
+    CoreTimer::tickFor(ownerB);
+    CHECK(b == 2);
+
+    // 跨归属按 Id 取消仍有效（组件析构在任意作用域调用）
+    CoreTimer::clear(idB);
+    CoreTimer::tickFor(ownerB);
+    CHECK(b == 2);
+    CoreTimer::clear(idG);
+    CoreTimer::tickFor(nullptr);
+    CHECK(g == 1);
+
+    // nextDelayMsFor 只观察指定归属
+    CoreTimer::stopAll();
+    CoreTimer::setIntervalFor(ownerA, 5000, [] {});
+    CHECK(CoreTimer::nextDelayMsFor(ownerA) >= 0);
+    CHECK(CoreTimer::nextDelayMsFor(ownerB) == -1);
+    CHECK(CoreTimer::nextDelayMsFor(nullptr) == -1);
+    CoreTimer::stopAll();
+    (void)idA;
+}
+
 int main() {
     test_scheduler_uninit_safe();
     test_state_binding_write_failure_logs();
@@ -10910,6 +10966,7 @@ int main() {
     test_video_texture_plan();                // 批 2：帧 → GPU 采样平面规划（YUV 平面 / 4:2:2 双视图）
     test_video_stream_zero_copy_layer();     // 批 3：内存块 / 跨帧固定扩容 / 块退役续命
     test_video_stream_fps();                 // 批 3：帧率环（注入取时 / 停推归零 / 环滚动）
+    test_core_timer_owner_isolation();       // 定时器按运行时归属隔离/teardown 清理
     kwik::println("[tests] total={} failed={}", g_total, g_failed);
     return g_failed > 0 ? 1 : 0;
 }

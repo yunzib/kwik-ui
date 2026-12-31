@@ -26,6 +26,11 @@ export enum class NativeNotifyResult { None, Handled, Fallback };
 
 export class BindingRegistry {
 public:
+    BindingRegistry() = default;
+    ~BindingRegistry();
+    BindingRegistry(const BindingRegistry&) = delete;
+    BindingRegistry& operator=(const BindingRegistry&) = delete;
+
     /**
      * @brief 注册一个绑定关系
      * @param statePtr StateData* 指针（JS_VALUE_GET_PTR，QuickJS 不 compact GC）
@@ -143,12 +148,46 @@ export NativeNotifyResult notifyNativeStateString(void *statePtr, const char *ke
 export bool lastBindingNotifyDataOnly();
 
 /**
- * @brief 运行期窗口钩 — JS 查询面（getWindowSize/getViewport）与
- *        视口尺寸查询的唯一来源
+ * @brief 运行期服务集合 — 每个 KwikRuntime 一份（多窗口/多树按作用域路由）
  *
- * KwikRuntime::init 时挂本树窗口，teardown 时清。多窗口 last-wins
- * （Channel 全局单例同款已知限制，运行时文件头有注记）。
- * 指针以 void* 传递（避免桥面模块依赖平台层：查询方自行转型解引用）
+ * RuntimeScope 在栈上安装本集合；作用域内所有桥面取用（JS 查询、绑定、
+ * 数据源、剪贴板、帧统计）都解析到当前运行时，不写进程全局单槽。
+ */
+export struct RuntimeServices {
+    BindingRegistry *registry = nullptr;
+    void *window = nullptr;
+    void *frameStats = nullptr;
+    void *clipboard = nullptr;
+    SourceRegistry *sourceRegistry = nullptr;
+};
+
+/**
+ * @brief 运行时服务作用域 — 线程本地安装 RuntimeServices + CoreTimer 归属
+ *
+ * 构造函数保存当前值并压入新值，析构恢复（支持嵌套：事件/任务/嵌套调用
+ * 各自带本运行时作用域）。timerOwner 同步写入 CoreTimer 当前归属，使组件
+ * 在该作用域内创建的定时器随运行时 teardown 清理、按运行时 tick。
+ */
+export class RuntimeScope {
+public:
+    explicit RuntimeScope(const RuntimeServices &services, const void *timerOwner = nullptr);
+    ~RuntimeScope();
+    RuntimeScope(const RuntimeScope &) = delete;
+    RuntimeScope &operator=(const RuntimeScope &) = delete;
+
+private:
+    RuntimeServices prevServices_{};
+    bool hadPrev_ = false;
+    const void *prevTimerOwner_ = nullptr;
+};
+
+/**
+ * @brief 运行期窗口钩 — JS 查询面（getWindowSize/getViewport）与
+ *        视口尺寸查询的来源
+ *
+ * 运行时经 RuntimeScope 提供本树窗口（多窗口按作用域隔离）；旧 setter
+ * 仅供无 RuntimeScope 的 headless/测试单槽兼容。指针以 void* 传递
+ * （避免桥面模块依赖平台层：查询方自行转型解引用）。
  */
 export void setRegisteredWindow(void *window);
 export void *getRegisteredWindow();
@@ -156,8 +195,7 @@ export void *getRegisteredWindow();
 /**
  * @brief 运行期帧统计源钩 — JS 帧统计出口（frameStats）的 C++ 侧来源
  *
- * KwikRuntime::init 时挂本运行时的渲染线程，teardown 时清。指针以
- * void* 传递（避免桥面模块依赖渲染层：查询方自行转型解引用）。
+ * 运行时经 RuntimeScope 提供本树渲染线程；旧 setter 仅供 headless 兼容。
  */
 export void setRegisteredFrameStats(void *source);
 export void *getRegisteredFrameStats();
@@ -165,9 +203,7 @@ export void *getRegisteredFrameStats();
 /**
  * @brief 运行期剪贴板服务钩 — JS 剪贴板出口（setClipboardText）的 C++ 侧来源
  *
- * KwikRuntime::init 时挂本树的 ClipboardService（RuntimeClipboardService
- * 适配窗钩），teardown 时清、重根幂等重挂。指针以 void* 传递（避免桥面
- * 模块依赖元素层：查询方自行转型解引用）。
+ * 运行时经 RuntimeScope 提供本树 ClipboardService；旧 setter 仅供 headless 兼容。
  */
 export void setRegisteredClipboard(void *svc);
 export void *getRegisteredClipboard();
@@ -175,8 +211,7 @@ export void *getRegisteredClipboard();
 /**
  * @brief 运行期数据源注册表钩 — Table/LazyList/Chart/JS 快照的 Native Source 来源
  *
- * KwikRuntime::init 时挂本运行时的 SourceRegistry，teardown/HMR 时摘除
- * （树重建后重新挂同一实例，数据源跨 HMR 保留）。桥面不持有所有权。
+ * 运行时经 RuntimeScope 提供本树 SourceRegistry；旧 setter 仅供 headless 兼容。
  */
 export void setRegisteredSourceRegistry(SourceRegistry *registry);
 export SourceRegistry *getRegisteredSourceRegistry();
@@ -283,10 +318,12 @@ protected:
 private:
     bool dirty_ = false;
     bool queued_ = false;
+    // 槽位所属表达式的运行时状态（按运行时隔离，构造时绑定；shared_ptr 保活）
+    std::shared_ptr<void> exprState_;
 };
 
-/** @brief 安装根渲染作用域回调（register_kwikui_module 调用，幂等） */
-export void exprInstallHooks();
+/** @brief 安装根渲染作用域与增量回调（register_kwikui_module 按 context 调用，幂等） */
+export void exprInstallHooks(JSContext *ctx = nullptr);
 /** @brief 根渲染作用域开关（由 QuickJSContext 经 vm_callbacks 触发） */
 export void exprBeginRootRenderTracking();
 export void exprEndRootRenderTracking();

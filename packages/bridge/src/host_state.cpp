@@ -85,7 +85,7 @@ bool writeScalar(JSContext *ctx, const HostStateEntry &entry, const std::string 
             JS_FreeValue(ctx, current);
             return false;
         }
-        if (auto incCb = get_incremental_callback()) incCb(entry.statePtr, key.c_str(), ctx, current);
+        if (auto incCb = get_incremental_callback_for(ctx)) incCb(entry.statePtr, key.c_str(), ctx, current);
         JS_FreeValue(ctx, current);
     }
 
@@ -100,7 +100,7 @@ bool writeScalar(JSContext *ctx, const HostStateEntry &entry, const std::string 
     else if (sd->autoRenderMode == 0)
         autoNeed = rootRead;
     if (autoNeed) {
-        if (auto renCb = get_render_callback()) renCb();
+        if (auto renCb = get_render_callback_for(ctx)) renCb();
     }
     return true;
 }

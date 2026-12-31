@@ -9,6 +9,8 @@
      == README.md / README.en.md 的 release 徽章版本；README 含 C++26/C++17 双构建徽章。
   2. 双模式指南与实测统计一致：ctest 8/8、smoke 总数（test/tools/smoke.py DEMOS）
      与 cxx17 排除后的数量（scripts/kwik_gate17.py CXX17_SMOKE_DEFERRED）。
+     2b. smoke 清单与 resolveDemo 收敛：DEMOS/EXT_DEMOS 均有映射且目标存在，
+     test/ui 顶层示例 js 全部已映射。
   3. 交付必需文件存在：许可证、交付文档、CI 工作流、双模式指南、快照脚本。
   4. 主题字段覆盖：含 Color 成员的 *Props 结构体须已接入 resolveThemeDefaults
      并逐字段覆盖，或显式登记在存量待迁清单（scripts/check_theme_coverage.py）。
@@ -114,6 +116,49 @@ def check_docs_counts() -> None:
     ok(f"文档统计一致：smoke 总数 {total}（cxx26 {total}/{total}，cxx17 {cxx17}/{cxx17}）")
 
 
+def check_smoke_inventory() -> None:
+    """smoke 清单 ↔ resolveDemo ↔ test/ui 文件收敛检查。"""
+    smoke = load_module("test/tools/smoke.py")
+    block_src = read("test/example.cpp")
+    try:
+        block = block_src[block_src.index("static std::string resolveDemo"):
+                          block_src.index("int main(")]
+    except ValueError:
+        fail("test/example.cpp 缺少 resolveDemo 定义")
+    mapped: dict[str, str] = {}
+    for line in block.splitlines():
+        names = re.findall(r'arg == "([^"]+)"', line)
+        m = re.search(r'return "([^"]+)"', line)
+        if names and m:
+            for name in names:
+                mapped[name] = m.group(1)
+
+    missing_names = [d for d in list(smoke.DEMOS) + list(smoke.EXT_DEMOS) if d not in mapped]
+    if missing_names:
+        fail("smoke 清单示例未在 resolveDemo 映射：" + "、".join(missing_names))
+
+    mapped_paths = set()
+    missing_files = []
+    for name, rel in mapped.items():
+        if not rel.startswith("../../test/"):
+            continue
+        target = ROOT / rel[len("../../"):]
+        if not target.is_file():
+            missing_files.append(f"{name} -> {rel}")
+        else:
+            mapped_paths.add(target.resolve())
+    if missing_files:
+        fail("resolveDemo 映射目标文件不存在：" + "、".join(missing_files))
+
+    top_level = sorted((ROOT / "test/ui").glob("*.js"))
+    unmapped = [p.name for p in top_level if p.resolve() not in mapped_paths]
+    if unmapped:
+        fail("test/ui 顶层示例未在 resolveDemo 映射：" + "、".join(unmapped))
+
+    ok(f"smoke/resolveDemo 收敛：{len(smoke.DEMOS)} 默认 + {len(smoke.EXT_DEMOS)} 扩展，"
+       f"test/ui 顶层 {len(top_level)} 示例全部映射")
+
+
 def check_required_files() -> None:
     required = [
         "LICENSE",
@@ -176,6 +221,7 @@ def check_repo_hygiene() -> None:
 def main() -> int:
     ver = check_versions()
     check_docs_counts()
+    check_smoke_inventory()
     check_required_files()
     check_theme_coverage()
     check_repo_hygiene()
