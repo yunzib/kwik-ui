@@ -49,12 +49,13 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
     pkg_check_modules(LIBDECOR REQUIRED IMPORTED_TARGET libdecor-0)
     set(KWIK_PLATFORM_LIBS PkgConfig::WAYLAND_CLIENT PkgConfig::LIBDECOR)
-    # 分数缩放/视口/光标形状协议客户端代码（vendored 生成产物，构建不需 wayland-scanner）
+    # 分数缩放/视口/光标形状/输入法协议客户端代码（vendored 生成产物，构建不需 wayland-scanner）
     set(KWIK_PLATFORM_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols")
     set(KWIK_PLATFORM_GEN_SOURCES
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/fractional-scale-v1-protocol.c"
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/viewporter-protocol.c"
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/cursor-shape-v1-protocol.c"
+        "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/text-input-unstable-v3-protocol.c"
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/tablet-unstable-v2-protocol.c"
     )
 

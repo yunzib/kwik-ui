@@ -125,6 +125,7 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/fractional-scale-v1-protocol.c"
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/viewporter-protocol.c"
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/cursor-shape-v1-protocol.c"
+        "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/text-input-unstable-v3-protocol.c"
         "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/tablet-unstable-v2-protocol.c")
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     # KMS 直出：libdrm（connector/mode/dumb buffer/页翻转）

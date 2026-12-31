@@ -136,9 +136,9 @@
 - Upstream: https://gitlab.freedesktop.org/wayland/wayland-protocols
 - Version: 1.47（wayland-scanner 1.24.0 生成）
 - License: MIT
-- Files extracted: `fractional-scale-v1` + `viewporter` + `cursor-shape-v1` 的
-  `*-client-protocol.h` / `*-protocol.c` 生成产物 + `tablet-unstable-v2-protocol.c`
-  （cursor-shape 引用的接口符号，未启用平板）；详见
+- Files extracted: `fractional-scale-v1` + `viewporter` + `cursor-shape-v1` +
+  `text-input-unstable-v3` 的 `*-client-protocol.h` / `*-protocol.c` 生成产物 +
+  `tablet-unstable-v2-protocol.c`（cursor-shape 引用的接口符号，未启用平板）；详见
   `third_party/wayland-protocols/README.md`；构建期不再依赖 wayland-protocols/wayland-scanner
 - 用途: 仅 `kwik_platform` Wayland 后端私有编译，不进入公开 SDK 头文件或模块接口
 - Patches: 无

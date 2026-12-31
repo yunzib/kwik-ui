@@ -3,6 +3,7 @@ export module kwik.platform.wayland_window;
 import kwik.platform.window;
 import kwik.event;
 import kwik.core.types;    // DragRegion（自绘标题栏命中区）
+import kwik.core.input_session;    // TextInputTraits（系统 IME 契约）
 import kwik.core.log;
 import std;
 
@@ -27,10 +28,14 @@ struct WaylandImpl;    // 实现单元定义（libdecor / wl_seat / 输入状态
  *   GetSize 仍按 PlatformWindow 契约返回 逻辑像素（物理 ÷ S₀）。
  * 光标：wp_cursor_shape_v1 枚举光标（悬停形状由 SetCursorShape 下发，窗口
  *   边缘缩放优先显示对应 resize 形状）；合成器缺该扩展时回落默认箭头。
+ * 输入法：zwp_text_input_v3；ShowKeyboard 下发 enable/surrounding_text/
+ *   content_type/cursor_rectangle（候选窗跟随光标），commit_string/
+ *   delete_surrounding_text 在 done 时结算并经 ImeTextCallback 回送全文与选区；
+ *   preedit 不内联绘制（由合成器/IME 候选窗显示）；缺扩展时回落应用内键盘。
  * 剪贴板：wl_data_device_manager（核心协议）；selection 持有方经 wl_data_source
  *   服务 send，读取其它客户端 selection 经 wl_data_offer.receive + pipe；
  *   set_selection 需要最近输入事件的 serial（未收到输入前 Set 返回 false）。
- * 已知限制：无 IME、无合成器标题栏（统一自绘）、无自由多边形遮罩。
+ * 已知限制：无合成器标题栏（统一自绘）、无自由多边形遮罩。
  */
 export class PlatformWindowWayland : public PlatformWindow {
 public:
@@ -71,6 +76,11 @@ public:
     void SetResizable(bool resizable) override;
     /** @brief 设置鼠标指针形状（wp_cursor_shape_v1；缺扩展时回落默认箭头） */
     void SetCursorShape(CursorShape shape) override;
+
+    // 系统 IME（zwp_text_input_v3：enable/状态/commit；候选窗由 cursor_rectangle 定位）
+    bool ShowKeyboard(const TextInputTraits &traits) override;
+    void HideKeyboard() override;
+    void SetImeTextCallback(ImeTextCallback callback) override;
     // 声明在接口、定义在 impl（与 win32/drm 同口径；类内内联会与
     // src/window_wayland.cpp 的定义重复，cxx17 快照线直接重定义报错）
     void SetRawEventCallback(RawEventCallback callback) override;
@@ -108,4 +118,5 @@ private:
     bool fullscreen_ = false;    // 全屏：窗口尺寸由合成器下发（嵌入式 kiosk）
     std::vector<DragRegion> dragRegions_;    // 自绘标题栏拖拽区（逻辑窗口坐标）
     RawEventCallback rawCallback_ = nullptr;
+    ImeTextCallback imeCallback_ = nullptr;    // 平台→框架最终文本回送
 };

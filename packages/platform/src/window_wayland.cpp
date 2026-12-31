@@ -26,6 +26,7 @@ module;
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "input_evdev.h"    // evdev→VK/文本键表（DRM 后端共用，见该头注释）
+#include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
 
 module kwik.platform.wayland_window;
@@ -33,6 +34,7 @@ module kwik.platform.wayland_window;
 import kwik.platform.window;
 import kwik.event;
 import kwik.core.types;    // Point（多指触点位置表）
+import kwik.core.input_session;    // TextInputTraits（系统 IME 契约）
 import kwik.core.log;
 import std;
 
@@ -119,10 +121,38 @@ struct WaylandImpl {
     std::unordered_map<wl_data_offer *, std::vector<std::string>> offerMimes;    ///< offer → 声明 mime
     std::uint32_t lastInputSerial = 0;             ///< 最近输入事件 serial（set_selection 触发凭证）
 
+    // ── 系统 IME（zwp_text_input_v3）──
+    zwp_text_input_manager_v3 *textInputManager = nullptr;
+    zwp_text_input_v3 *textInput = nullptr;
+    bool imeSurfaceEntered = false;     ///< text-input.enter 已到达（本 surface 持有文本输入焦点）
+    bool imeDesiredActive = false;      ///< 框架要求启用（ShowKeyboard 且焦点在可编辑控件）
+    bool imeEnabled = false;            ///< 已向合成器提交 enable（尚未 disable/leave）
+    bool imeStateDirty = false;         ///< 有待发送的状态（ShowKeyboard / IME 结算后）
+    std::uint32_t imeCommitsSent = 0;   ///< 已发 commit 计数（done.serial 对齐）
+    std::uint32_t imeDoneSerial = 0;    ///< 最近一次 done.serial
+    std::string imeText;                ///< 镜像最终文本（不含 preedit）
+    std::size_t imeSelectionStart = 0;  ///< 选区锚点（UTF-8 字节）
+    std::size_t imeSelectionEnd = 0;    ///< 选区活动端/光标（UTF-8 字节）
+    TextInputCaretRect imeCaretRect{};  ///< 光标矩形（窗口逻辑坐标，候选窗定位）
+    TextInputType imeInputType = TextInputType::Text;
+    bool imeMultiline = false;
+    bool imeCauseOther = false;         ///< true=下次 cause 为 other，false=input_method
+    // done 前暂存的 IME 事件（协议双缓冲，在 done 时按顺序结算）
+    std::string imePendingCommit;
+    bool imeHasPendingCommit = false;
+    std::uint32_t imePendingDeleteBefore = 0;
+    std::uint32_t imePendingDeleteAfter = 0;
+    bool imeHasPendingDelete = false;
+
     /// 事件交付：RawEvent 时间戳空缺时补毫秒；回调空则静默丢弃
     void send(RawEvent event) {
         // timestamp 由 EventRouter::feedRawEvent 统一补当前毫秒；平台层不重复取钟
         owner->emit(event);
+    }
+
+    /// 系统 IME 最终文本回送（焦点编辑器经 EventTarget::applyImeText 消费）
+    void notifyImeText(const std::string &text, std::size_t start, std::size_t end, bool changed) {
+        if (owner && owner->imeCallback_) owner->imeCallback_(text, start, end, changed);
     }
 
     bool shiftHeld() const { return (modsDepressed & (1u << 0)) != 0; }
@@ -949,6 +979,200 @@ static bool readSelectionMime(WaylandImpl *d, const std::string &mime, std::stri
 }
 
 // ============================================================================
+// zwp_text_input_v3 — 系统 IME（提交 + 候选窗光标矩形；preedit 不内联绘制）
+// ============================================================================
+static void clearPendingImeEvents(WaylandImpl *d) {
+    if (!d) return;
+    d->imePendingCommit.clear();
+    d->imeHasPendingCommit = false;
+    d->imePendingDeleteBefore = d->imePendingDeleteAfter = 0;
+    d->imeHasPendingDelete = false;
+}
+
+/// 字节偏移回退到 UTF-8 码点起点（pos 落在续字节上时向前找首字节）
+static std::size_t utf8FloorBoundary(const std::string &s, std::size_t pos) {
+    pos = std::min(pos, s.size());
+    while (pos > 0 && pos < s.size() && (static_cast<unsigned char>(s[pos]) & 0xC0) == 0x80) --pos;
+    return pos;
+}
+
+/// 字节偏移前进到下一 UTF-8 码点起点（pos 落在续字节上时向后越到下一字符）
+static std::size_t utf8CeilBoundary(const std::string &s, std::size_t pos) {
+    pos = std::min(pos, s.size());
+    while (pos < s.size() && (static_cast<unsigned char>(s[pos]) & 0xC0) == 0x80) ++pos;
+    return pos;
+}
+
+/// 协议限制 surrounding text ≤ 4000 字节：超长时以光标为中心裁剪并保持 UTF-8 边界
+static std::string clampSurroundingText(const std::string &text, std::size_t &cursor, std::size_t &anchor) {
+    constexpr std::size_t kMaxBytes = 4000;
+    cursor = std::min(cursor, text.size());
+    anchor = std::min(anchor, text.size());
+    if (text.size() <= kMaxBytes) return text;
+    std::size_t start = cursor > kMaxBytes / 2 ? cursor - kMaxBytes / 2 : 0;
+    start = utf8FloorBoundary(text, start);
+    std::size_t end = std::min(text.size(), start + kMaxBytes);
+    end = utf8FloorBoundary(text, end);
+    if (end <= start) return {};
+    std::string out = text.substr(start, end - start);
+    cursor = std::clamp(cursor, start, end) - start;
+    anchor = std::clamp(anchor, start, end) - start;
+    return out;
+}
+
+/// 发送当前 IME 状态（enable/disable + 文本/选区/内容类型/光标矩形 + commit）。
+/// done.serial 与已发 commit 数不一致时按协议等待匹配 done 后再发。
+static void flushImeState(WaylandImpl *d) {
+    if (!d || !d->textInput || !d->imeSurfaceEntered) return;
+    if (!d->imeStateDirty) return;    // 无待发状态：done 确认到达后不重复下发
+    if (d->imeDoneSerial != d->imeCommitsSent) return;
+    auto *ti = d->textInput;
+    if (!d->imeDesiredActive) {
+        if (d->imeEnabled) {
+            zwp_text_input_v3_disable(ti);
+            zwp_text_input_v3_commit(ti);
+            ++d->imeCommitsSent;
+            d->imeEnabled = false;
+            if (d->display) wl_display_flush(d->display);
+        }
+        d->imeStateDirty = false;
+        return;
+    }
+    if (!d->imeEnabled) {
+        zwp_text_input_v3_enable(ti);
+        d->imeEnabled = true;
+    }
+    std::size_t cursor = d->imeSelectionEnd;
+    std::size_t anchor = d->imeSelectionStart;
+    const std::string text = clampSurroundingText(d->imeText, cursor, anchor);
+    zwp_text_input_v3_set_surrounding_text(ti, text.c_str(), static_cast<std::int32_t>(cursor),
+                                           static_cast<std::int32_t>(anchor));
+    zwp_text_input_v3_set_text_change_cause(
+        ti, d->imeCauseOther ? ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER
+                             : ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD);
+    std::uint32_t hint = ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE;
+    std::uint32_t purpose = ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL;
+    if (d->imeInputType == TextInputType::Password) {
+        hint = ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT | ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA;
+        purpose = ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD;
+    } else if (d->imeInputType == TextInputType::Number) {
+        purpose = ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NUMBER;
+    }
+    if (d->imeMultiline) hint |= ZWP_TEXT_INPUT_V3_CONTENT_HINT_MULTILINE;
+    zwp_text_input_v3_set_content_type(ti, hint, purpose);
+    // 候选窗定位：窗口逻辑坐标 = surface-local 坐标（分数缩放经 viewport 映射）
+    const int x = static_cast<int>(std::lround(d->imeCaretRect.x));
+    const int y = static_cast<int>(std::lround(d->imeCaretRect.y));
+    const int cw = std::max(0, static_cast<int>(std::lround(d->imeCaretRect.width)));
+    const int ch = std::max(0, static_cast<int>(std::lround(d->imeCaretRect.height)));
+    zwp_text_input_v3_set_cursor_rectangle(ti, x, y, cw, ch);
+    zwp_text_input_v3_commit(ti);
+    ++d->imeCommitsSent;
+    d->imeStateDirty = false;
+    d->imeCauseOther = false;    // cause 已消费；下次默认 input_method
+    if (d->display) wl_display_flush(d->display);
+}
+
+static void textInputEnter(void *data, zwp_text_input_v3 *, wl_surface *surface) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d) return;
+    if (surface && d->surface && surface != d->surface) return;
+    d->imeSurfaceEntered = true;
+    d->imeEnabled = false;    // enter 后服务端状态失效，需重新 enable 并重发状态
+    clearPendingImeEvents(d);
+    if (d->imeDesiredActive) {
+        d->imeStateDirty = true;
+        flushImeState(d);
+    }
+}
+static void textInputLeave(void *data, zwp_text_input_v3 *, wl_surface *surface) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d) return;
+    if (surface && d->surface && surface != d->surface) return;
+    d->imeSurfaceEntered = false;
+    d->imeEnabled = false;    // 服务端进入无焦点态，不再需要 disable
+    clearPendingImeEvents(d);
+    d->imeStateDirty = d->imeDesiredActive;    // 回焦后按最新快照重发 enable/状态
+}
+static void textInputPreeditString(void *, zwp_text_input_v3 *, const char *, std::int32_t, std::int32_t) {
+    // 预编辑串不内联绘制（由合成器/IME 候选窗显示）；提交结果走 commit_string
+}
+static void textInputCommitString(void *data, zwp_text_input_v3 *, const char *text) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d) return;
+    d->imePendingCommit = text ? text : "";
+    d->imeHasPendingCommit = true;
+}
+static void textInputDeleteSurroundingText(void *data, zwp_text_input_v3 *, std::uint32_t before,
+                                           std::uint32_t after) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d) return;
+    d->imePendingDeleteBefore = before;
+    d->imePendingDeleteAfter = after;
+    d->imeHasPendingDelete = true;
+}
+static void textInputDone(void *data, zwp_text_input_v3 *, std::uint32_t serial) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d) return;
+    d->imeDoneSerial = serial;
+
+    bool changed = false;
+    std::string &text = d->imeText;
+    std::size_t anchor = std::min(d->imeSelectionStart, text.size());
+    std::size_t cursor = std::min(d->imeSelectionEnd, text.size());
+    const bool hasEdit = d->imeHasPendingCommit || d->imeHasPendingDelete;
+    // ① 预编辑替换光标：忽略绘制；有提交/删除时先移除已有选区（IME 输入替换选区）
+    if (hasEdit && anchor != cursor) {
+        const std::size_t lo = std::min(anchor, cursor);
+        const std::size_t hi = std::max(anchor, cursor);
+        text.erase(lo, hi - lo);
+        anchor = cursor = lo;
+        changed = true;
+    }
+    // ② 删除光标周围字节（对齐码点边界；before/after 不含选区）
+    if (d->imeHasPendingDelete) {
+        const std::size_t before = std::min<std::size_t>(d->imePendingDeleteBefore, cursor);
+        std::size_t start = utf8FloorBoundary(text, cursor - before);
+        const std::size_t after = std::min<std::size_t>(d->imePendingDeleteAfter, text.size() - cursor);
+        std::size_t end = utf8CeilBoundary(text, cursor + after);
+        if (start < cursor || end > cursor) {
+            text.erase(start, end - start);
+            cursor = anchor = start;
+            changed = true;
+        }
+    }
+    // ③ 插入提交串（光标落在串尾）
+    if (d->imeHasPendingCommit && !d->imePendingCommit.empty()) {
+        cursor = std::min(cursor, text.size());
+        anchor = std::min(anchor, text.size());
+        text.insert(cursor, d->imePendingCommit);
+        cursor += d->imePendingCommit.size();
+        anchor = cursor;
+        changed = true;
+    }
+    d->imeSelectionStart = anchor;
+    d->imeSelectionEnd = cursor;
+    clearPendingImeEvents(d);
+    if (changed) {
+        d->imeCauseOther = false;    // IME 引起变更
+        d->imeStateDirty = true;
+        d->notifyImeText(text, anchor, cursor, true);
+    }
+    // 仅 done.serial 匹配已发 commit 时才继续发状态（协议双缓冲约束）
+    if (serial == d->imeCommitsSent) flushImeState(d);
+}
+static const zwp_text_input_v3_listener kTextInputListener = {
+    textInputEnter, textInputLeave, textInputPreeditString, textInputCommitString,
+    textInputDeleteSurroundingText, textInputDone};
+
+/// 首次同时具备 manager + seat 时创建 text_input（系统 IME 焦点对象）
+static void ensureTextInput(WaylandImpl *d) {
+    if (!d || !d->textInputManager || !d->seat || d->textInput) return;
+    d->textInput = zwp_text_input_manager_v3_get_text_input(d->textInputManager, d->seat);
+    if (d->textInput) zwp_text_input_v3_add_listener(d->textInput, &kTextInputListener, d);
+}
+
+// ============================================================================
 // wl_seat — 设备能力 → pointer/keyboard 对象
 // ============================================================================
 /// 首次同时具备 pointer + cursor_shape_manager 时创建光标形状设备
@@ -960,6 +1184,7 @@ static void ensureCursorShapeDevice(WaylandImpl *d) {
 static void seatCapabilities(void *data, wl_seat *seat, std::uint32_t caps) {
     auto *d = static_cast<WaylandImpl *>(data);
     ensureDataDevice(d);    // seat 能力事件晚于 registry bind；此时 manager 可能已就绪
+    ensureTextInput(d);
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !d->pointer) {
         d->pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(d->pointer, &kPointerListener, d);
@@ -1007,6 +1232,7 @@ static void registryGlobal(void *data, wl_registry *registry, std::uint32_t name
                                                           std::min(version, 5u)));
         wl_seat_add_listener(d->seat, &kSeatListener, d);
         ensureDataDevice(d);
+        ensureTextInput(d);
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0 && !d->dataDeviceManager) {
         // 剪贴板：核心协议，无需 wayland-protocols 生成头；版本 ≤3 覆盖 selection + 自定义 mime
         d->dataDeviceManager = static_cast<wl_data_device_manager *>(wl_registry_bind(
@@ -1026,6 +1252,10 @@ static void registryGlobal(void *data, wl_registry *registry, std::uint32_t name
         d->cursorShapeManager = static_cast<wp_cursor_shape_manager_v1 *>(wl_registry_bind(
             registry, name, &wp_cursor_shape_manager_v1_interface, std::min(version, 1u)));
         ensureCursorShapeDevice(d);
+    } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !d->textInputManager) {
+        d->textInputManager = static_cast<zwp_text_input_manager_v3 *>(wl_registry_bind(
+            registry, name, &zwp_text_input_manager_v3_interface, std::min(version, 1u)));
+        ensureTextInput(d);
     }
 }
 static void registryGlobalRemove(void *, wl_registry *, std::uint32_t) {}
@@ -1206,6 +1436,10 @@ void PlatformWindowWayland::Destroy() {
         d->dataDevice = nullptr;
     }
     d->dataDeviceManager = nullptr;    // manager 无析构请求，随 display 断开释放
+    if (d->textInput) {
+        zwp_text_input_v3_destroy(d->textInput);
+        d->textInput = nullptr;
+    }
     if (d->cursorShapeDevice) {
         wp_cursor_shape_device_v1_destroy(d->cursorShapeDevice);
         d->cursorShapeDevice = nullptr;
@@ -1245,6 +1479,10 @@ void PlatformWindowWayland::Destroy() {
     if (d->cursorShapeManager) {
         wp_cursor_shape_manager_v1_destroy(d->cursorShapeManager);
         d->cursorShapeManager = nullptr;
+    }
+    if (d->textInputManager) {
+        zwp_text_input_manager_v3_destroy(d->textInputManager);
+        d->textInputManager = nullptr;
     }
     if (d->compositor) wl_compositor_destroy(d->compositor);
     if (d->registry) wl_registry_destroy(d->registry);
@@ -1492,6 +1730,49 @@ void PlatformWindowWayland::SetCursorShape(CursorShape shape) {
     if (!d) return;
     d->hoverCursorShape = shape;
     applyCursorShape(d);    // 无 pointer enter serial 时保留形状，待 enter 下发
+}
+
+// ============================================================================
+// 系统 IME（zwp_text_input_v3：候选窗由 set_cursor_rectangle 跟随光标）
+// ============================================================================
+bool PlatformWindowWayland::ShowKeyboard(const TextInputTraits &traits) {
+    auto *d = static_cast<WaylandImpl *>(impl_);
+    if (!d || !d->textInput) return false;
+    // 框架快照是镜像文本权威（键盘直输/选区/外部 setProp 同步覆盖）。
+    // 与上次已发状态一致时去重：IME 提交后运行时回显同一快照不再追加 commit，
+    // 纯光标矩形变化不把 cause 标成 other（避免打断组合）。
+    const std::size_t selStart = std::min(traits.selectionStart, traits.text.size());
+    const std::size_t selEnd = std::min(traits.selectionEnd, traits.text.size());
+    const bool sameMeta = d->imeDesiredActive && d->imeText == traits.text &&
+                          d->imeSelectionStart == selStart && d->imeSelectionEnd == selEnd &&
+                          d->imeInputType == traits.inputType && d->imeMultiline == traits.multiline;
+    const bool sameCaret = d->imeCaretRect == traits.caretRect;
+    if (sameMeta && sameCaret && !d->imeStateDirty) return true;
+    d->imeDesiredActive = true;
+    if (!sameMeta) d->imeCauseOther = true;
+    d->imeText = traits.text;
+    d->imeSelectionStart = selStart;
+    d->imeSelectionEnd = selEnd;
+    d->imeCaretRect = traits.caretRect;
+    d->imeInputType = traits.inputType;
+    d->imeMultiline = traits.multiline;
+    d->imeStateDirty = true;
+    flushImeState(d);
+    return true;
+}
+
+void PlatformWindowWayland::HideKeyboard() {
+    auto *d = static_cast<WaylandImpl *>(impl_);
+    if (!d) return;
+    if (!d->imeDesiredActive && !d->imeStateDirty) return;
+    d->imeDesiredActive = false;
+    d->imeStateDirty = true;
+    clearPendingImeEvents(d);
+    flushImeState(d);
+}
+
+void PlatformWindowWayland::SetImeTextCallback(ImeTextCallback callback) {
+    imeCallback_ = std::move(callback);
 }
 
 void PlatformWindowWayland::MinimizeWindow() {

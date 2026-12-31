@@ -1,5 +1,16 @@
 # 更新日志
 
+# 0.6.57 — 2027-01-01
+
+### 新增（Linux Wayland IME / 候选窗定位）
+- **Wayland 输入法协议接线**：`PlatformWindowWayland` 绑定 `zwp_text_input_manager_v3` 并为 seat 创建 `zwp_text_input_v3`；实现 `ShowKeyboard`/`HideKeyboard`/`SetImeTextCallback`。按 `TextInputTraits` 下发 enable/disable、`set_surrounding_text`（cursor=selectionEnd、anchor=selectionStart；超 4000 字节按光标裁剪并保持 UTF-8 边界）、`set_text_change_cause`、`set_content_type`（password→`hidden_text|sensitive_data` + `password`，number→`number`，multiline→`multiline`）与 `set_cursor_rectangle`（窗口逻辑坐标，候选窗跟随光标）；`done` 按协议顺序结算 `commit_string`/`delete_surrounding_text`，维护镜像文本与选区并经 `ImeTextCallback` 回送焦点编辑器；`enter/leave` 状态失效重发、`done.serial` 与已发 commit 计数对齐、同快照去重；合成器缺该扩展时回落应用内键盘。
+- **Wayland 协议生成代码**：`third_party/wayland-protocols/` 增加 `text-input-unstable-v3` 客户端生成代码并接线 CMake。
+
+### 新增（平台服务薄层：Linux 崩溃钩子 / 字体多候选 / emoji 去平台门）
+- **Linux 崩溃钩子**：`install_crash_reporter` 在 Linux 安装 `sigaction(SA_SIGINFO|SA_ONSTACK|SA_RESETHAND)`（SIGSEGV/SIGABRT/SIGBUS/SIGILL/SIGFPE/SIGTRAP）与 64KB 备用信号栈，以异步信号安全方式写 `crashes/kwik_YYYYMMDD_HHMMSS.log`（信号/`si_code`/`si_addr`/pid/tid/UTC 时间/回溯地址与符号）后恢复默认动作并重发信号，保留系统 core dump；`KWIK_CRASH_TEST=1` 受控自检同 win32。
+- **字体多候选**：`systemDefaultFontCandidates()` 按平台给出候选链，`loadSystemDefaultFont()`/`resolveFontPath()` 依次取首个可用（Linux opentype/truetype/noto-cjk/google-noto-cjk/文泉驿/Droid 路径 + family 兜底；Win msyh/simhei/simsun；macOS PingFang/Hiragino/STHeiti；Android Noto CJK/Droid；OHOS HarmonyOS Sans）。
+- **emoji 回退去平台门**：`registerSystemFallbacks` 移除 `#if _WIN32` 限制，按平台 emoji 候选链查找（Linux NotoColorEmoji 多路径 + family 扫描、Win seguiemj、macOS Apple Color Emoji、Android/OHOS NotoColorEmoji），缺失静默跳过。
+
 # 0.6.56 — 2026-12-31
 
 ### 新增（Linux Wayland 分数缩放与客户端光标）

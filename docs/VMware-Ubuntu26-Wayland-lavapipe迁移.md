@@ -674,7 +674,14 @@ Linux/Wayland 侧首份基线（`vk_smoke_linux` 分阶段 RSS + example 峰值/
 - **客户端光标**：已接 `wp_cursor_shape_v1`（枚举光标，无需光标主题文件）；
   悬停形状由 `SetCursorShape` 下发，窗口 6px 边缘带显示对应 resize 光标；
   合成器缺该扩展时回落默认箭头。
-- **无 IME**：文本输入只按 US 布局产出 ASCII，不做输入法组合。
+- **系统输入法**：已接 `zwp_text_input_v3`（enable/surrounding_text/content_type/
+  cursor_rectangle/commit；`commit_string`/`delete_surrounding_text` 在 `done` 时
+  结算并回送全文与选区）；候选窗经 `set_cursor_rectangle` 跟随光标；preedit
+  不内联绘制（由合成器/IBus 候选窗显示）；缺该扩展时回落应用内 Keyboard。
+- **崩溃日志与字体**：`install_crash_reporter` 在 Linux 捕获致命信号写
+  `crashes/kwik_YYYYMMDD_HHMMSS.log`（UTC，含信号/地址/pid/tid/回溯）后按原信号
+  退出并保留系统 core dump（`KWIK_CRASH_TEST=1` 可自检）；系统默认/emoji 字体按
+  平台多候选查找（Linux 系统 Noto CJK / NotoColorEmoji 优先，缺失回落自带字体）。
 - **剪贴板**：已接 `wl_data_device_manager` 核心协议（文本 + 自定义格式 mime；
   读写经 `wl_data_source`/`wl_data_offer` + pipe）；`set_selection` 需最近输入
   serial，未收到输入前 `Set` 返回 false；未接 drag-and-drop。
