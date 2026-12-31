@@ -1,5 +1,19 @@
 # 更新日志
 
+# 0.6.52 — 2026-12-31
+
+### 新增（布局/文本观测与诊断/交付工具）
+- **布局树 dump 工具**：`View` 新增 `dumpTreeText(rootId?)`（输出 `type#id [x/y/w/h]` 实际 frame + kPropKeys 属性值，包含 header/footer 等 detached 子树），JS `dumpTree(rootId?)` 改为复用同一输出；`KwikRuntime` 新增 `dumpTreeText(rootId?)` 与 `KWIK_DUMP_TREE` 启动/环境变量出口：`1/true/on/yes/all` 输出整树，其他非空值按组件 id 输出子树，`0/false/off/no` 关闭；首屏布局完成及 HMR/树重建布局后各输出一次。
+- **树适配 GC 观测面**：`QuickJSContext::MemoryStats` 扩展 `heapLimit/memoryUsedBytes/propCount/shapeCount` 并新增 `runGC()`；`BindingRegistry::size()`、`HostStateRegistry::count(ctx)`；JS 新增 `gcStats(collect?)` 导出（QuickJS 堆/对象/属性/shape 快照 + `viewNodes/liveTargets/bindings/hostStates` 树适配计数，`collect=true` 先触发一次 GC 再采样）。
+- **布局/文本引擎单测系统化**：`core_tests` 新增 `test_layout_engine_systematic_suite`（Constraints 代数/倒置界归一化/inset；`resolveEffectiveSize` px > % > 约束 + min/max；out-of-flow 定位矩阵/百分比显式尺寸/双边拉伸/x,y 偏移；百分比 padding + absolute 脱离流；Flex grow/gap 与 Grid 百分比轨道；`dumpTreeText` 实际 frame 输出）与 `test_text_engine_systematic_suite`（TextLayout NoWrap Left/Center/Right/End 对齐、baseline 与 UTF-8 clusterEnd；WordWrap 字符级软断行 + 固定 `lineHeight` half-leading；Justify 非末行纯 CJK 字间均分；`maxLines` 截断与尾随 `\n` 恰排满；italic/lineSpacing/空输入边界）。
+- **GCC 工具链升级复测工具**：新增 `scripts/toolchain_retest.py`（PE 模块 inline 局部静态多定义探针 + GNU Release IPO `-flto`/`-Wa,-mbig-obj` COFF 错配探针），`CMakeLists.txt` 新增 `KWIK_ENABLE_GNU_IPO` 手动开关（默认 OFF）；GCC 16.2 实测两项均为 `present`（PE inline 仍需 `--allow-multiple-definition`，harfbuzz `-Wa,-mbig-obj` 与 `-flto` 冲突导致 GNU IPO 暂关）。
+- **FFmpeg LGPL relink 材料包**：新增 `scripts/make_ffmpeg_relink_bundle.py`，按发布构建树生成含 FFmpeg 静态库、`COPYING.LGPLv2.1`、版本/`config.mak`、SDK 静态库、分发/重链接说明 `README.txt` 与 SHA-256 `manifest.json` 的材料包（支持 `--build-dir/--out/--force`）。
+- **文档**：`docs/8. 运行时与生命周期.md` 补 `gcStats` 与 `dumpTree`/`KWIK_DUMP_TREE` 用法；`docs/交付与发布.md` 补工具链升级复测与 FFmpeg relink 材料包流程；`third_party/README.md` 补 relink 材料包说明。
+
+### 验证
+- 主线 cxx26/Vulkan：`ctest` 8/8 通过（`core_tests` 3738、`js_tests` 含 `test_gc_stats_observability`、golden、perf）；`check_release.py` 通过。
+- `KWIK_DUMP_TREE=1` / 子树 id 实测输出正常；`scripts/toolchain_retest.py` 双探针实测完成；`scripts/make_ffmpeg_relink_bundle.py` 实测生成 5 个 FFmpeg 静态库 + 33 个 SDK 静态库材料包；cxx17 快照待统一收尾同步。
+
 # 0.6.51 — 2026-12-30
 
 ### 新增（OpenGL 3.3 Core 渲染后端 / Windows）

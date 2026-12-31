@@ -160,6 +160,11 @@ bool HostStateRegistry::has(JSContext *ctx, const std::string &name) {
     return findState(ctx, name) != nullptr;
 }
 
+std::size_t HostStateRegistry::count(JSContext *ctx) {
+    auto it = g_states.find(ctx);
+    return it == g_states.end() ? 0 : it->second.size();
+}
+
 bool HostStateRegistry::setNumber(JSContext *ctx, const std::string &name, const std::string &key, double value) {
     if (!ctx || !std::isfinite(value)) return false;
     if (auto *found = findState(ctx, name)) {

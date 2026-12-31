@@ -486,10 +486,18 @@ QuickJSContext::MemoryStats QuickJSContext::memoryStats() const {
         JSMemoryUsage usage{};
         JS_ComputeMemoryUsage(runtime->getPtr(), &usage);
         stats.heapBytes = usage.malloc_size;
+        stats.heapLimit = usage.malloc_limit;
+        stats.memoryUsedBytes = usage.memory_used_size;
         stats.mallocCount = usage.malloc_count;
         stats.objectCount = usage.obj_count;
+        stats.propCount = usage.prop_count;
+        stats.shapeCount = usage.shape_count;
     }
     return stats;
+}
+
+void QuickJSContext::runGC() {
+    if (runtime && runtime->getPtr()) JS_RunGC(runtime->getPtr());
 }
 
 void QuickJSContext::registerBytecodeModules(const BytecodeModule *modules, int count) {

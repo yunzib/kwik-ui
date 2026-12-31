@@ -6,12 +6,12 @@ module kwik.element.view;
 import kwik.render.graphics;
 import kwik.core.types;
 import kwik.core.props;    // ViewProps（writeProperty 容错辅助的形参类型）
+import kwik.core.prop_meta;    // PropMeta / kPropCount（dumpTreeText 属性行）
 import kwik.core.constraints;
 import kwik.event;
 import kwik.core.input_session;    // TextInputTraits 完整类型（focusArgsOf 解引用 mode）
 import kwik.core.keys;
 import kwik.core.log;
-import kwik.core.prop_meta;
 import kwik.core.color_parser;
 import kwik.layout.out_of_flow;    // solveOutOfFlow — 共享脱离流定位器
 import kwik.animation.engine;    // ~View 反注册动画（AnimationEngine）
@@ -760,6 +760,57 @@ View *View::findById(const std::string &id) {
         if (found) return found;
     }
     return nullptr;
+}
+
+// ── dumpTreeText：布局/属性树文本（JS dumpTree 与 KWIK_DUMP_TREE 环境出口共用）──
+namespace {
+void appendTypedValue(const TypedProp &v, std::string &out) {
+    if (auto *d = std::get_if<double>(&v)) {
+        out += kwik::format("{:.6g}", *d);
+    } else if (auto *b = std::get_if<bool>(&v)) {
+        out += *b ? "true" : "false";
+    } else if (auto *c = std::get_if<Color>(&v)) {
+        out += kwik::format("#{:02X}{:02X}{:02X}{:02X}", c->r, c->g, c->b, c->a);
+    } else if (auto *s = std::get_if<std::string>(&v)) {
+        out += kwik::format("\"{}\"", *s);
+    } else if (auto *t = std::get_if<Transform>(&v)) {
+        out += kwik::format("tx={},ty={},rot={},scale={}", t->translateX, t->translateY, t->rotate, t->scale);
+    } else if (auto *e = std::get_if<EdgeInsets>(&v)) {
+        out += kwik::format("l={},t={},r={},b={}", e->left, e->top, e->right, e->bottom);
+    }
+}
+
+void appendViewTree(const View &view, int depth, std::string &out) {
+    std::string indent(static_cast<std::size_t>(depth) * 2, ' ');
+    out += kwik::format("{}- {}{} [x={} y={} w={} h={}]\n", indent, to_string(view.type()),
+                        view.props.id.empty() ? "" : kwik::format("#{}", view.props.id), view.frame.x, view.frame.y,
+                        view.frame.width, view.frame.height);
+    for (PropId id = 0; id < kPropCount; ++id) {
+        const auto &m = getPropMeta(id);
+        TypedProp v = view.readProperty(id);
+        if (std::holds_alternative<std::monostate>(v)) continue;
+        std::string val;
+        appendTypedValue(v, val);
+        out += kwik::format("{}  {} = {}\n", indent, m.name, val);
+    }
+    for (const auto &child : view.children) {
+        if (child) appendViewTree(*child, depth + 1, out);
+    }
+    view.forEachDetachedChild([&](View *detached) {
+        if (detached) appendViewTree(*detached, depth + 1, out);
+    });
+}
+}    // namespace
+
+std::string View::dumpTreeText(const std::string &rootId) const {
+    const View *root = this;
+    if (!rootId.empty()) {
+        root = const_cast<View *>(this)->findById(rootId);
+        if (!root) return {};
+    }
+    std::string out;
+    appendViewTree(*root, 0, out);
+    return out;
 }
 
 

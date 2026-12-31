@@ -94,6 +94,10 @@
   2. 用修改后的 FFmpeg 头文件/静态库替换对应路径，重新执行 `cmake --build <tree>`；
   3. CMake 目标依赖自动调整链接命令，无需手写链接顺序；对外分发时在发布说明中保留
      此流程与许可文本。
+- **relink 材料包**：对外分发前运行
+  `python scripts/make_ffmpeg_relink_bundle.py --build-dir build-release --out release/ffmpeg-relink`，
+  自动收集本次构建的 FFmpeg 静态库、LGPL 许可、版本/配置说明、SDK 静态库与重链接
+  步骤 `README.txt`/`manifest.json`，随分发物一起提供。
 - **注意**：如果后续把 FFmpeg 改为动态链接（shared），仍需随分发物提供许可文本与源码
   获取方式，但可免除静态链接的 relink 材料义务；改动 `cmake/FFmpeg.cmake` 时同步更新本节。
 

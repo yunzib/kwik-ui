@@ -7889,6 +7889,67 @@ static void test_dump_tree_observability() {
     teardown_callbacks();
 }
 
+// ── 行为锁: 树适配 GC 观测面（gcStats + dumpTreeText 布局 frame）──
+// gcStats(collect?) 返回 QuickJS 堆/对象/属性/shape + 树适配计数
+// （viewNodes/liveTargets/bindings/hostStates）；collect=true 可安全触发一次 GC。
+static void test_gc_stats_observability() {
+    reset_callbacks();
+    JSContext *c = g_ctx->getPtr();
+    CHECK(eval_module("gc_stats_a.mjs",
+                      "import { Root, View } from 'kwikui';\n"
+                      "globalThis.__gcnode = Root({ id: 'groottest', width: 100, height: 80 }, [\n"
+                      "  View({ id: 'g1' }), View({ id: 'g2', background: '#123456' })\n"
+                      "]);\n"
+                      "export default null;\n"));
+    {
+        JSValue gv = JS_GetGlobalObject(c);
+        JSValue n = JS_GetPropertyStr(c, gv, "__gcnode");
+        JSValueRef nv(c, n);
+        auto root = ElementParser::parseNode(nv);
+        CHECK(root && root->children.size() == 2);
+        g_ctx->setUserPointer(root.get());
+        CHECK(eval_module("gc_stats_b.mjs",
+                          "import { gcStats } from 'kwikui';\n"
+                          "globalThis.__gc0 = gcStats();\n"
+                          "globalThis.__gc1 = gcStats(true);\n"
+                          "export default null;\n"));
+        JSValue g0 = JS_GetPropertyStr(c, gv, "__gc0");
+        CHECK(JS_IsObject(g0));
+        auto num = [&](JSValue obj, const char *key) {
+            JSValue v = JS_GetPropertyStr(c, obj, key);
+            double d = 0.0;
+            JS_ToFloat64(c, &d, v);
+            JS_FreeValue(c, v);
+            return d;
+        };
+        CHECK(num(g0, "heapBytes") >= 0);
+        CHECK(num(g0, "objectCount") > 0);
+        CHECK(num(g0, "mallocCount") > 0);
+        CHECK(num(g0, "propCount") >= 0);
+        CHECK(num(g0, "shapeCount") >= 0);
+        CHECK(num(g0, "viewNodes") == 3.0);
+        CHECK(num(g0, "liveTargets") >= 3.0);
+        CHECK(num(g0, "bindings") >= 0.0);
+        CHECK(num(g0, "hostStates") >= 0.0);
+        JS_FreeValue(c, g0);
+        JSValue g1 = JS_GetPropertyStr(c, gv, "__gc1");
+        CHECK(JS_IsObject(g1) && num(g1, "heapBytes") >= 0);
+        JS_FreeValue(c, g1);
+        // dumpTreeText：实际布局 frame + 子树 id 作用域
+        const std::string all = root->dumpTreeText();
+        CHECK(all.find("#groottest") != std::string::npos);
+        CHECK(all.find("#g2") != std::string::npos);
+        CHECK(all.find("[x=") != std::string::npos);
+        const std::string sub = root->dumpTreeText("g2");
+        CHECK(sub.find("#g2") != std::string::npos);
+        CHECK(sub.find("#groottest") == std::string::npos);
+        CHECK(root->dumpTreeText("no-such-id").empty());
+        g_ctx->setUserPointer(nullptr);
+        JS_FreeValue(c, gv);
+    }
+    teardown_callbacks();
+}
+
 // ── 行为锁: chartFormatValue 严格浮点规格白名单 ──
 // 旧实现只看末字符：`%s%f`/`%n%f` 会被送 snprintf（double 当指针/写指针 UB）。
 // 现严格解析单个浮点转换（可选尾随 %%），非法回退 legacy；负零归一 0。
@@ -8229,6 +8290,7 @@ int main() {
     test_layout_165_parse();             // 165 布局属性解析（min/max/对齐/轨道/百分比边距）
     test_view_position_z_parse();        // View position/top/z 解析与未知属性收口
     test_dump_tree_observability();      // dumpTree 观测出口（F16 地基；须在 storm 前保纯净 VM）
+    test_gc_stats_observability();       // 树适配 GC 观测面（gcStats + 布局 frame dump）
     test_state_update_enumerates_string_keys();
     test_state_nested_proxy_cache_release();
     test_l1_illegal_input_no_crash();

@@ -25,7 +25,7 @@ set(CMAKE_EXPERIMENTAL_MAPPED_PACKAGE_INFO "ababa1b5-7099-495f-a9cd-e22d38f274f2
 set(CMAKE_EXPERIMENTAL_GENERATE_SBOM "ca494ed3-b261-4205-a01f-603c95e4cae0")
 
 # 版本语义自 v0.1.0 启动（定版锚点，回滚/分界用）
-project(KwiKUI VERSION 0.6.51 LANGUAGES C CXX)
+project(KwiKUI VERSION 0.6.52 LANGUAGES C CXX)
 
 # ── 安装前缀（默认 <构建树>/install：哪里构建，就安装哪里）──
 # 必须在 project() 之后用 INITIALIZED_TO_DEFAULT 门控：GNUInstallDirs
@@ -64,12 +64,19 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG -ffunction-sections -fdata-sections"
     CACHE STRING "")
 set(CMAKE_C_FLAGS_RELEASE   "-O3 -DNDEBUG -ffunction-sections -fdata-sections"
     CACHE STRING "")
-# IPO(LTO)：Clang 全档启用；GNU 16 暂关——全局 IPO 使 vendored 三方归档同为
-# LTO 对象，与 COFF 成员混合时 lto1 报 "COFF object format mismatch"
-# （harfbuzz 实测）。挂任务清单跟踪，根因明确后 GNU 再开
+# IPO(LTO)：Clang 全档启用；GNU 16 默认暂关——根因：vendored harfbuzz 在 MinGW
+# 下带 -Wa,-mbig-obj，与全局 -flto 混合时 lto1 报 "COFF object format mismatch"
+# （见 scripts/toolchain_retest.py 的 IPO 探针；GCC 升级后复测，通过后可
+# -DKWIK_ENABLE_GNU_IPO=ON 或改默认开启）
+option(KWIK_ENABLE_GNU_IPO "GNU Release/MinSizeRel 开启 IPO/LTO（升级 GCC 后经 scripts/toolchain_retest.py 复测用）" OFF)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE FALSE)
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL FALSE)
+    if(KWIK_ENABLE_GNU_IPO)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL TRUE)
+    else()
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE FALSE)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL FALSE)
+    endif()
 else()
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL TRUE)

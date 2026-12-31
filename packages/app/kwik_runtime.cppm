@@ -169,6 +169,9 @@ public:
     bool setPropBool(const char *id, const char *prop, bool value);
     bool setPropString(const char *id, const char *prop, const char *value);
 
+    /** @brief 当前布局树 dump 文本（先序 type#id [frame] + 属性；rootId 非空取子树） */
+    std::string dumpTreeText(const std::string &rootId = {}) const;
+
     /** @brief 帧门：本树是否需要渲染一帧（动画/脏/重绘请求） */
     bool needsFrame() const;
 
@@ -241,6 +244,7 @@ private:
     void markDataWriteNs(std::int64_t ns);
     std::int64_t takeDataStampNs();
     void rebuildTree();
+    void dumpTreeIfRequested();
     void renderFrame();
     void relayoutTree(Size sz);
     void handleResize(int width, int height);

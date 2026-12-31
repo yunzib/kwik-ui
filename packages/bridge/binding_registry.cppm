@@ -61,6 +61,9 @@ public:
     /** @brief 最近一次 notify 是否全部命中带 dataOnly 标记的绑定（兼容查询） */
     bool lastNotifyDataOnly() const { return lastNotifyDataOnly_; }
 
+    /** @brief 当前绑定条目数（gcStats 树适配观测面 / 泄漏回归用） */
+    std::size_t size() const { return bindings_.size(); }
+
     /** @brief 指定 (View, prop) 是否已有 State 绑定（setProp 冲突检查用） */
     bool hasBinding(View *view, std::string_view propName) const;
 

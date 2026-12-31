@@ -547,6 +547,15 @@ public:
     EventTarget *hitTest(Point point) override;
 
     // ==================== 脏标记接口 ====================
+    /**
+     * @brief 输出布局与属性树 dump 文本（先序：type#id [frame] + 属性值）
+     *
+     * 每节点输出 `type#id [x/y/w/h]`（frame 实际布局结果）与 kPropKeys 语义表
+     * 可读属性；包含 children 与 header/footer 等 detached 子树。
+     * @param rootId 非空时只输出该 id 子树；未命中返回空串
+     */
+    std::string dumpTreeText(const std::string &rootId = {}) const;
+
     /** @brief 标记本控件为脏 + 向上冒泡 (属性变更／onDraw 内延迟／动画帧统一入口) */
     void markDirty();
 

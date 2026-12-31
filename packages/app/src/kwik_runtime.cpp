@@ -44,6 +44,8 @@ import kwik.core.timer;
 
 import std;
 
+#include "kwik/compat.h"    // kwik::print/println（KWIK_DUMP_TREE 布局 dump）
+
 // ============================================================================
 // 字节码模块表注册（自 application.cpp 迁入——仅 KwikRuntime::init 消费）
 // 由 kwik_js_reg.cpp 静态初始化时调用，注入字节码指针
@@ -485,6 +487,7 @@ bool KwikRuntime::init() {
 
     // ⑦ measure 循环 + layout
     relayoutTree(layoutSize());
+    dumpTreeIfRequested();    // KWIK_DUMP_TREE 布局 dump（首屏布局完成后一次）
 
     // 预创建所有 Image 纹理：首屏图片当帧就绪（资源通道入队线程安全，
     // 渲染线程帧首批量上传，无 UI 线程 GPU 提交）
@@ -743,6 +746,7 @@ void KwikRuntime::rebuildTree() {
     if (tree_) {
         relayoutTree(layoutSize());
         if (tree_) tree_->clearLayoutRequest();    // 防标志残留导致重复 relayout
+        dumpTreeIfRequested();                     // 树重建后补一次布局 dump
     }
 
     layers_.setBase(tree_.get());            // base 跟随 reconcile 后的新树
@@ -768,6 +772,40 @@ void KwikRuntime::rebuildTree() {
     treeStructureChanged_ = ElementParser::lastReconcileStructural();
     // 生命周期: reconcile 新建节点挂载通知（复用节点无 pending 标记，不重触发）
     if (tree_) ElementParser::firePendingMounts(tree_.get());
+}
+
+std::string KwikRuntime::dumpTreeText(const std::string &rootId) const {
+    if (!tree_) return {};
+    return tree_->dumpTreeText(rootId);
+}
+
+// ============================================================================
+// dumpTreeIfRequested — KWIK_DUMP_TREE 启动/环境变量布局 dump 出口
+//
+// 取值：1/true/on/yes/all = 整树；其他非空值 = 子树 id（如 KWIK_DUMP_TREE=root）。
+// 0/false/off/no/empty = 关闭。首屏 init 布局完成后、以及 HMR rebuildTree 布局
+// 后各输出一次（stdout，格式与 JS dumpTree 同源，含 frame 与属性表）。
+// ============================================================================
+void KwikRuntime::dumpTreeIfRequested() {
+    if (!tree_) return;
+    const char *raw = std::getenv("KWIK_DUMP_TREE");
+    if (!raw || !*raw) return;
+    std::string mode(raw);
+    std::string lower;
+    lower.reserve(mode.size());
+    for (char c : mode) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    if (lower == "0" || lower == "false" || lower == "off" || lower == "no" || lower == "none") return;
+    std::string rootId;
+    if (!(lower == "1" || lower == "true" || lower == "on" || lower == "yes" || lower == "all")) {
+        rootId = mode;    // 非布尔值按组件 id 作为子树根
+    }
+    const std::string text = tree_->dumpTreeText(rootId);
+    if (text.empty()) {
+        Log::warn("KWIK_DUMP_TREE: 未找到组件 id='{}'，跳过布局 dump", rootId);
+        return;
+    }
+    kwik::println("── View 树布局 dump（{}）──", rootId.empty() ? "全树" : "id=" + rootId);
+    kwik::print("{}", text);
 }
 
 // ============================================================================
