@@ -119,6 +119,13 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
     pkg_check_modules(LIBDECOR REQUIRED IMPORTED_TARGET libdecor-0)
     target_link_libraries(kwik_platform PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::LIBDECOR)
+    target_include_directories(kwik_platform PRIVATE
+        "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols")
+    target_sources(kwik_platform PRIVATE
+        "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/fractional-scale-v1-protocol.c"
+        "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/viewporter-protocol.c"
+        "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/cursor-shape-v1-protocol.c"
+        "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols/tablet-unstable-v2-protocol.c")
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     # KMS 直出：libdrm（connector/mode/dumb buffer/页翻转）
     find_package(PkgConfig REQUIRED)

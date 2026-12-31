@@ -1,5 +1,12 @@
 # 更新日志
 
+# 0.6.56 — 2026-12-31
+
+### 新增（Linux Wayland 分数缩放与客户端光标）
+- **分数缩放（wp_fractional_scale_v1 + wp_viewporter）**：`PlatformWindowWayland` 绑定两全局并为 `wl_surface` 创建 `wp_fractional_scale_v1`/`wp_viewport`；按 `preferred_scale`（1/120 单位）计算有效缩放 S（缺扩展或未收到事件时回退 `wl_output` 整数 scale）。物理像素按 `round(逻辑 × S)`（半值远离零）计算，分数路径经 `wp_viewport.set_destination(逻辑W, 逻辑H)` 映射回逻辑尺寸且 `wl_surface.set_buffer_scale` 固定 1；指针/触控坐标、`GetSize`（四舍五入还原逻辑尺寸）、`GetDpiScale`（浮点 S）、`GetPhysicalSize` 与 S₀ 同步；`preferred_scale` 运行时变化时重建物理尺寸并派发合并 `WindowResize`（运行时按新缩放更新事件变换与重建 swapchain）。
+- **客户端光标（wp_cursor_shape_v1）**：`PlatformWindowWayland` 实现 `SetCursorShape`——绑定 `wp_cursor_shape_manager_v1` 并为 pointer 创建 `wp_cursor_shape_device_v1`，以最新 `wl_pointer.enter` serial 下发枚举光标（Default/Pointer/Text/Move/ResizeH/ResizeV/NotAllowed）；指针进入/移动至 6px 窗口边缘带时按方向显示 N/S/E/W/NE/NW/SE/SW resize 光标（最大化或不可缩放时回落悬停形状）；失焦后下次进入强制重发，pointer capability 移除与 `Destroy()` 逆序清理；合成器缺该扩展时回落默认箭头。
+- **Wayland 协议生成代码**：新增 `third_party/wayland-protocols/`（`fractional-scale-v1`、`viewporter`、`cursor-shape-v1` 客户端生成代码及 `tablet-unstable-v2` 接口符号依赖），构建期不再依赖 wayland-protocols/wayland-scanner；`packages/platform/CMakeLists.txt` 与 `cmake/KwikCxx17Packages.cmake` Wayland 分支接线源文件与 include。
+
 # 0.6.55 — 2026-12-31
 
 ### 新增（Linux Wayland 剪贴板）

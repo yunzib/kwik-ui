@@ -5,8 +5,12 @@
 // 由应用自绘（SetDragRegions 声明拖拽区，后端翻译成 libdecor_frame_move/
 // resize）。呈现走 Vulkan WSI：GetNativeHandle 交出 wl_surface*。
 // 尺寸契约与 win32 后端一致：物理客户区 = 设计稿 × S（density 模型：
-// S = wl_output scale，物理 ÷ 逻辑），GetSize 返回 物理 ÷ S 的逻辑尺寸；
-// libdecor configure 给的是逻辑尺寸，物理 = 逻辑 × scale。
+// S = 有效缩放（wp_fractional_scale_v1.preferred_scale ÷ 120，缺扩展回退
+// wl_output 整数 scale），物理 ÷ 逻辑），GetSize 返回 物理 ÷ S 的逻辑尺寸；
+// libdecor configure 给的是逻辑尺寸，物理 = round(逻辑 × 有效缩放)，分数路径
+// 经 wp_viewport 映射回逻辑尺寸（buffer_scale 固定 1）。
+// 光标：wp_cursor_shape_v1 枚举光标；悬停形状由 SetCursorShape 下发，窗口
+// 边缘缩放形状优先（合成器缺该扩展时回落默认箭头）。
 module;
 
 #include <errno.h>
@@ -19,7 +23,10 @@ module;
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "cursor-shape-v1-client-protocol.h"
+#include "fractional-scale-v1-client-protocol.h"
 #include "input_evdev.h"    // evdev→VK/文本键表（DRM 后端共用，见该头注释）
+#include "viewporter-client-protocol.h"
 
 module kwik.platform.wayland_window;
 
@@ -48,11 +55,27 @@ struct WaylandImpl {
     libdecor_frame *frame = nullptr;    // 无边框 frame：管理 xdg_surface/toplevel
     bool frameVisible = false;          // 恒 false：标题栏由应用自绘
 
-    int outputW = 0;     // 当前输出模式物理宽（0 = 未收到 mode 事件）
+    int outputW = 0;      // 当前输出模式物理宽（0 = 未收到 mode 事件）
     int outputH = 0;
-    int scale = 1;       // wl_output scale（HiDPI 整数倍）
-    int logicalW = 0;    // libdecor configure 逻辑宽
+    int outputScale = 1;  // wl_output 整数 scale（无分数扩展 / preferred 到达前回退）
+    float fractionalScaleFactor = 1.0f;    // wp_fractional_scale_v1.preferred_scale ÷ 120
+    bool fractionalActive = false;   // 已收到 preferred_scale：启用 wp_viewport 分数路径
+    int logicalW = 0;     // libdecor configure 逻辑宽
     int logicalH = 0;
+
+    // ── 分数缩放（wp_fractional_scale_v1 + wp_viewporter）──
+    wp_fractional_scale_manager_v1 *fractionalScaleManager = nullptr;
+    wp_fractional_scale_v1 *fractionalScale = nullptr;
+    wp_viewporter *viewporter = nullptr;
+    wp_viewport *viewport = nullptr;
+
+    // ── 光标形状（wp_cursor_shape_v1）──
+    wp_cursor_shape_manager_v1 *cursorShapeManager = nullptr;
+    wp_cursor_shape_device_v1 *cursorShapeDevice = nullptr;    ///< 绑定 pointer 的光标设备
+    std::uint32_t pointerEnterSerial = 0;       ///< 最近 wl_pointer.enter serial（set_shape 凭证）
+    CursorShape hoverCursorShape = CursorShape::Default;    ///< 框架悬停链下发的形状
+    std::uint32_t edgeCursorShape = 0;          ///< 窗口边缘缩放形状（0 = 无，优先于悬停形状）
+    std::uint32_t appliedCursorShape = 0;       ///< 已下发 shape（去重；0 = 未下发）
     bool configured = false;
     bool maximized = false;
     bool running = true;
@@ -116,13 +139,52 @@ struct WaylandImpl {
         return bits;
     }
 
-    /// 逻辑尺寸 → 物理客户区（configure 回调与 Create 初始化共用）
+    /// 当前有效缩放：分数路径取 preferred_scale，否则回退 wl_output 整数 scale
+    float effectiveScale() const {
+        if (fractionalActive && fractionalScaleFactor > 0.0f) return fractionalScaleFactor;
+        return static_cast<float>(outputScale > 0 ? outputScale : 1);
+    }
+
+    /// 分数路径下同步 wp_viewport 目标尺寸（逻辑尺寸；buffer 为物理像素）
+    void applyViewportDestination() {
+        if (fractionalActive && viewport && logicalW > 0 && logicalH > 0) {
+            wp_viewport_set_destination(viewport, logicalW, logicalH);
+        }
+    }
+
+    /// 逻辑尺寸 → 物理客户区（configure 回调与 Create 初始化共用；半值远离零取整）
     void applyLogicalSize(int w, int h) {
         if (w <= 0 || h <= 0) return;
         logicalW = w;
         logicalH = h;
-        owner->width_ = w * scale;
-        owner->height_ = h * scale;
+        const float s = effectiveScale();
+        owner->width_ = std::max(1, static_cast<int>(std::lround(w * s)));
+        owner->height_ = std::max(1, static_cast<int>(std::lround(h * s)));
+        applyViewportDestination();
+    }
+
+    /// 缩放变化（preferred_scale / output scale）：同步 buffer_scale、物理尺寸、
+    /// viewport 目标与 S₀；物理像素变化时挂合并 resize 事件供运行时重建 swapchain
+    void applyScaleChange() {
+        const int oldW = owner->width_;
+        const int oldH = owner->height_;
+        if (surface) {
+            // 分数路径协议要求 buffer_scale 保持 1；整数回退用 wl_output scale
+            const int bs = fractionalActive ? 1 : (outputScale > 0 ? outputScale : 1);
+            wl_surface_set_buffer_scale(surface, bs);
+        }
+        if (logicalW > 0 && logicalH > 0) {
+            const float s = effectiveScale();
+            owner->width_ = std::max(1, static_cast<int>(std::lround(logicalW * s)));
+            owner->height_ = std::max(1, static_cast<int>(std::lround(logicalH * s)));
+        }
+        applyViewportDestination();
+        owner->recomputeScale();
+        if (configured && (owner->width_ != oldW || owner->height_ != oldH)) {
+            resizeEventPending = true;
+            resizeEventW = owner->width_;
+            resizeEventH = owner->height_;
+        }
     }
 
     // 监听回调是自由函数（非 WaylandImpl 成员），经下列门面访问 private 状态
@@ -187,6 +249,55 @@ libdecor_resize_edge resizeEdgeAt(const WaylandImpl *d, double x, double y) {
     return LIBDECOR_RESIZE_EDGE_NONE;
 }
 
+/// 窗口边缘缩放 → wp_cursor_shape_v1 形状（0 = 无边缘）
+std::uint32_t edgeToCursorShape(libdecor_resize_edge edge) {
+    switch (edge) {
+    case LIBDECOR_RESIZE_EDGE_TOP: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_N_RESIZE;
+    case LIBDECOR_RESIZE_EDGE_BOTTOM: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_S_RESIZE;
+    case LIBDECOR_RESIZE_EDGE_LEFT: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_W_RESIZE;
+    case LIBDECOR_RESIZE_EDGE_RIGHT: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_E_RESIZE;
+    case LIBDECOR_RESIZE_EDGE_TOP_LEFT: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NW_RESIZE;
+    case LIBDECOR_RESIZE_EDGE_TOP_RIGHT: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NE_RESIZE;
+    case LIBDECOR_RESIZE_EDGE_BOTTOM_LEFT: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_SW_RESIZE;
+    case LIBDECOR_RESIZE_EDGE_BOTTOM_RIGHT: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_SE_RESIZE;
+    default: return 0;
+    }
+}
+
+/// 框架悬停形状 → wp_cursor_shape_v1 形状（Default 映射 default）
+std::uint32_t cursorShapeValue(CursorShape shape) {
+    switch (shape) {
+    case CursorShape::Pointer: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER;
+    case CursorShape::Text: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT;
+    case CursorShape::Move: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE;
+    case CursorShape::ResizeH: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE;
+    case CursorShape::ResizeV: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE;
+    case CursorShape::NotAllowed: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED;
+    default: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+    }
+}
+
+/// 下发当前有效光标形状（边缘缩放 > 框架悬停；需最新 pointer enter serial）
+void applyCursorShape(WaylandImpl *d) {
+    if (!d || !d->cursorShapeDevice || d->pointerEnterSerial == 0) return;
+    const std::uint32_t shape =
+        d->edgeCursorShape != 0 ? d->edgeCursorShape : cursorShapeValue(d->hoverCursorShape);
+    if (shape == d->appliedCursorShape) return;
+    d->appliedCursorShape = shape;
+    wp_cursor_shape_device_v1_set_shape(d->cursorShapeDevice, d->pointerEnterSerial, shape);
+}
+
+/// 按当前指针位置刷新边缘缩放光标（未在边缘时回落框架悬停形状）
+void updateEdgeCursorShape(WaylandImpl *d) {
+    if (!d) return;
+    libdecor_resize_edge edge = LIBDECOR_RESIZE_EDGE_NONE;
+    if (d->frame && d->seat && !d->maximized && d->resizable()) {
+        edge = resizeEdgeAt(d, d->pointerX, d->pointerY);
+    }
+    d->edgeCursorShape = edgeToCursorShape(edge);
+    applyCursorShape(d);
+}
+
 void decorError(libdecor *, libdecor_error error, const char *message) {
     Log::error("libdecor error {}: {}", static_cast<int>(error), message ? message : "");
 }
@@ -216,6 +327,7 @@ void frameConfigure(libdecor_frame *frame, libdecor_configuration *configuration
     libdecor_frame_commit(frame, s, configuration);
     libdecor_state_free(s);
     d->frameVisible = libdecor_frame_is_visible(frame);
+    updateEdgeCursorShape(d);    // 最大化/尺寸变化后边缘命中区与光标同步
 
     d->configured = true;
     if (!first && (d->physicalWidth() != oldW || d->physicalHeight() != oldH)) {
@@ -291,14 +403,29 @@ static void outputDone(void *data, wl_output *) {
 }
 static void outputScale(void *data, wl_output *, std::int32_t factor) {
     auto *d = static_cast<WaylandImpl *>(data);
-    d->scale = factor > 0 ? factor : 1;
-    if (d->surface) { wl_surface_set_buffer_scale(d->surface, d->scale); }
+    if (!d) return;
+    const int next = factor > 0 ? factor : 1;
+    if (next == d->outputScale) return;
+    d->outputScale = next;
+    if (!d->fractionalActive) d->applyScaleChange();    // 分数路径以 preferred_scale 为准
 }
 
 static const wl_output_listener kOutputListener = {outputGeometry, outputMode, outputDone, outputScale};
 
 // ============================================================================
-// wl_pointer — 鼠标移动/按键/滚轮（surface-local 逻辑坐标 × scale = 物理）
+// wp_fractional_scale_v1 — 合成器建议的分数缩放（单位 1/120）
+// ============================================================================
+static void fractionalPreferredScale(void *data, wp_fractional_scale_v1 *, std::uint32_t scale) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d || scale == 0) return;
+    d->fractionalActive = true;
+    d->fractionalScaleFactor = static_cast<float>(scale) / 120.0f;
+    d->applyScaleChange();
+}
+static const wp_fractional_scale_v1_listener kFractionalScaleListener = {fractionalPreferredScale};
+
+// ============================================================================
+// wl_pointer — 鼠标移动/按键/滚轮（surface-local 逻辑坐标 × 有效缩放 = 物理）
 // ============================================================================
 static void pointerEnter(void *data, wl_pointer *, std::uint32_t serial, wl_surface *, wl_fixed_t sx,
                          wl_fixed_t sy) {
@@ -306,15 +433,23 @@ static void pointerEnter(void *data, wl_pointer *, std::uint32_t serial, wl_surf
     d->lastInputSerial = serial;
     d->pointerX = wl_fixed_to_double(sx);
     d->pointerY = wl_fixed_to_double(sy);
+    // 光标：set_shape 的 serial 必须匹配最新 enter；进入时强制重发一次形状
+    d->pointerEnterSerial = serial;
+    d->appliedCursorShape = 0;
+    updateEdgeCursorShape(d);
     RawEvent e;
     e.device = RawEvent::Device::Mouse;
     e.action = RawEvent::Action::Move;
-    e.x = static_cast<float>(d->pointerX * d->scale);
-    e.y = static_cast<float>(d->pointerY * d->scale);
+    e.x = static_cast<float>(d->pointerX * d->effectiveScale());
+    e.y = static_cast<float>(d->pointerY * d->effectiveScale());
     d->send(e);
 }
 static void pointerLeave(void *data, wl_pointer *, std::uint32_t, wl_surface *) {
     auto *d = static_cast<WaylandImpl *>(data);
+    // 离开后失去 set_shape 凭证；下次 enter 重新下发形状
+    d->pointerEnterSerial = 0;
+    d->edgeCursorShape = 0;
+    d->appliedCursorShape = 0;
     // 持键离开 surface（合成器夺走隐式抓取等）：合成 PointerCancel 收尾拖拽态
     if (d->pointerButtonDown) {
         d->pointerButtonDown = false;
@@ -323,8 +458,8 @@ static void pointerLeave(void *data, wl_pointer *, std::uint32_t, wl_surface *) 
         e.action = RawEvent::Action::Cancel;
         e.pointerId = 0;
         e.button = 1;
-        e.x = static_cast<float>(d->pointerX * d->scale);
-        e.y = static_cast<float>(d->pointerY * d->scale);
+        e.x = static_cast<float>(d->pointerX * d->effectiveScale());
+        e.y = static_cast<float>(d->pointerY * d->effectiveScale());
         d->send(e);
     }
     // 离开即清轴聚合尾部，避免陈旧帧在归来后补发
@@ -337,6 +472,7 @@ static void pointerMotion(void *data, wl_pointer *, std::uint32_t, wl_fixed_t sx
     auto *d = static_cast<WaylandImpl *>(data);
     d->pointerX = wl_fixed_to_double(sx);
     d->pointerY = wl_fixed_to_double(sy);
+    updateEdgeCursorShape(d);    // 移入/移出 6px 边缘带时切换缩放光标
     // 标题栏按下后先等移动超过阈值，再交给合成器 move：保留双击最大化判定
     if (d->pendingMove && d->frame && d->seat) {
         const double dx = d->pointerX - d->lastDragPressX;
@@ -350,8 +486,8 @@ static void pointerMotion(void *data, wl_pointer *, std::uint32_t, wl_fixed_t sx
     RawEvent e;
     e.device = RawEvent::Device::Mouse;
     e.action = RawEvent::Action::Move;
-    e.x = static_cast<float>(d->pointerX * d->scale);
-    e.y = static_cast<float>(d->pointerY * d->scale);
+    e.x = static_cast<float>(d->pointerX * d->effectiveScale());
+    e.y = static_cast<float>(d->pointerY * d->effectiveScale());
     d->send(e);
 }
 static void pointerButton(void *data, wl_pointer *, std::uint32_t serial, std::uint32_t, std::uint32_t button,
@@ -415,8 +551,8 @@ static void pointerButton(void *data, wl_pointer *, std::uint32_t serial, std::u
     RawEvent e;
     e.device = RawEvent::Device::Mouse;
     e.action = state == WL_POINTER_BUTTON_STATE_PRESSED ? RawEvent::Action::Down : RawEvent::Action::Up;
-    e.x = static_cast<float>(d->pointerX * d->scale);
-    e.y = static_cast<float>(d->pointerY * d->scale);
+    e.x = static_cast<float>(d->pointerX * d->effectiveScale());
+    e.y = static_cast<float>(d->pointerY * d->effectiveScale());
     e.button = btn;
     d->pointerButtonDown = state == WL_POINTER_BUTTON_STATE_PRESSED;
     d->send(e);
@@ -435,8 +571,8 @@ static void pointerAxis(void *data, wl_pointer *pointer, std::uint32_t, std::uin
         if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) e.scrollY = steps;
         else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) e.scrollX = steps;
         else return;
-        e.x = static_cast<float>(d->pointerX * d->scale);
-        e.y = static_cast<float>(d->pointerY * d->scale);
+        e.x = static_cast<float>(d->pointerX * d->effectiveScale());
+        e.y = static_cast<float>(d->pointerY * d->effectiveScale());
         if (e.scrollX != 0.0f || e.scrollY != 0.0f) d->send(e);
         return;
     }
@@ -458,8 +594,8 @@ static void pointerFrame(void *data, wl_pointer *) {
     e.deltaMode = ScrollDeltaMode::Line;
     e.scrollX = d->axisHasDiscreteX ? d->axisDiscreteX : d->axisContinuousX;
     e.scrollY = d->axisHasDiscreteY ? d->axisDiscreteY : d->axisContinuousY;
-    e.x = static_cast<float>(d->pointerX * d->scale);
-    e.y = static_cast<float>(d->pointerY * d->scale);
+    e.x = static_cast<float>(d->pointerX * d->effectiveScale());
+    e.y = static_cast<float>(d->pointerY * d->effectiveScale());
     d->axisContinuousX = d->axisContinuousY = 0.0f;
     d->axisDiscreteX = d->axisDiscreteY = 0.0f;
     d->axisHasContinuousX = d->axisHasContinuousY = false;
@@ -565,15 +701,15 @@ static const wl_keyboard_listener kKeyboardListener = {keyboardKeymap,  keyboard
                                                        keyboardKey,     keyboardModifiers, keyboardRepeatInfo};
 
 // ============================================================================
-// wl_touch — 多点触控：每触点按 id 独立追踪（physical px = surface-local × scale），
+// wl_touch — 多点触控：每触点按 id 独立追踪（physical px = surface-local × 有效缩放），
 // 同帧逐点 Down/Move/Up；cancel 对全部活跃触点逐个发 Cancel（PointerCancel 收口）。
 // ============================================================================
 static void touchDown(void *data, wl_touch *, std::uint32_t serial, std::uint32_t, wl_surface *, std::int32_t id,
                       wl_fixed_t sx, wl_fixed_t sy) {
     auto *d = static_cast<WaylandImpl *>(data);
     d->lastInputSerial = serial;
-    const Point pt{static_cast<float>(wl_fixed_to_double(sx) * d->scale),
-                   static_cast<float>(wl_fixed_to_double(sy) * d->scale)};
+    const Point pt{static_cast<float>(wl_fixed_to_double(sx) * d->effectiveScale()),
+                   static_cast<float>(wl_fixed_to_double(sy) * d->effectiveScale())};
     d->touches[id] = pt;
     RawEvent e;
     e.device = RawEvent::Device::Touch;
@@ -605,8 +741,8 @@ static void touchMotion(void *data, wl_touch *, std::uint32_t, std::int32_t id, 
     auto *d = static_cast<WaylandImpl *>(data);
     auto it = d->touches.find(id);
     if (it == d->touches.end()) return;
-    const Point pt{static_cast<float>(wl_fixed_to_double(sx) * d->scale),
-                   static_cast<float>(wl_fixed_to_double(sy) * d->scale)};
+    const Point pt{static_cast<float>(wl_fixed_to_double(sx) * d->effectiveScale()),
+                   static_cast<float>(wl_fixed_to_double(sy) * d->effectiveScale())};
     it->second = pt;
     RawEvent e;
     e.device = RawEvent::Device::Touch;
@@ -815,13 +951,27 @@ static bool readSelectionMime(WaylandImpl *d, const std::string &mime, std::stri
 // ============================================================================
 // wl_seat — 设备能力 → pointer/keyboard 对象
 // ============================================================================
+/// 首次同时具备 pointer + cursor_shape_manager 时创建光标形状设备
+static void ensureCursorShapeDevice(WaylandImpl *d) {
+    if (!d || !d->cursorShapeManager || !d->pointer || d->cursorShapeDevice) return;
+    d->cursorShapeDevice = wp_cursor_shape_manager_v1_get_pointer(d->cursorShapeManager, d->pointer);
+}
+
 static void seatCapabilities(void *data, wl_seat *seat, std::uint32_t caps) {
     auto *d = static_cast<WaylandImpl *>(data);
     ensureDataDevice(d);    // seat 能力事件晚于 registry bind；此时 manager 可能已就绪
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !d->pointer) {
         d->pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(d->pointer, &kPointerListener, d);
+        ensureCursorShapeDevice(d);
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && d->pointer) {
+        if (d->cursorShapeDevice) {
+            wp_cursor_shape_device_v1_destroy(d->cursorShapeDevice);
+            d->cursorShapeDevice = nullptr;
+        }
+        d->pointerEnterSerial = 0;
+        d->edgeCursorShape = 0;
+        d->appliedCursorShape = 0;
         wl_pointer_release(d->pointer);
         d->pointer = nullptr;
     }
@@ -866,6 +1016,16 @@ static void registryGlobal(void *data, wl_registry *registry, std::uint32_t name
         d->output = static_cast<wl_output *>(wl_registry_bind(registry, name, &wl_output_interface,
                                                               std::min(version, 3u)));
         wl_output_add_listener(d->output, &kOutputListener, d);
+    } else if (strcmp(iface, wp_fractional_scale_manager_v1_interface.name) == 0 && !d->fractionalScaleManager) {
+        d->fractionalScaleManager = static_cast<wp_fractional_scale_manager_v1 *>(wl_registry_bind(
+            registry, name, &wp_fractional_scale_manager_v1_interface, std::min(version, 1u)));
+    } else if (strcmp(iface, wp_viewporter_interface.name) == 0 && !d->viewporter) {
+        d->viewporter = static_cast<wp_viewporter *>(
+            wl_registry_bind(registry, name, &wp_viewporter_interface, std::min(version, 1u)));
+    } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !d->cursorShapeManager) {
+        d->cursorShapeManager = static_cast<wp_cursor_shape_manager_v1 *>(wl_registry_bind(
+            registry, name, &wp_cursor_shape_manager_v1_interface, std::min(version, 1u)));
+        ensureCursorShapeDevice(d);
     }
 }
 static void registryGlobalRemove(void *, wl_registry *, std::uint32_t) {}
@@ -924,7 +1084,19 @@ bool PlatformWindowWayland::Create(const std::string &title, int width, int heig
         Destroy();
         return false;
     }
-    if (d->scale > 1) wl_surface_set_buffer_scale(d->surface, d->scale);
+    if (d->outputScale > 1) wl_surface_set_buffer_scale(d->surface, d->outputScale);
+    // 分数缩放/视口：合成器同时提供 wp_viewporter + wp_fractional_scale_manager_v1
+    // 时启用；preferred_scale 到达前先走整数 scale 回退
+    if (d->viewporter && d->fractionalScaleManager) {
+        d->viewport = wp_viewporter_get_viewport(d->viewporter, d->surface);
+    }
+    if (d->fractionalScaleManager && d->viewport) {
+        d->fractionalScale =
+            wp_fractional_scale_manager_v1_get_fractional_scale(d->fractionalScaleManager, d->surface);
+        if (d->fractionalScale) {
+            wp_fractional_scale_v1_add_listener(d->fractionalScale, &kFractionalScaleListener, d);
+        }
+    }
 
     // ── libdecor-0 核心：只做 xdg_surface/xdg_toplevel 与窗口交互，
     //    不加载装饰插件（统一无边框，标题栏由应用自绘）──
@@ -961,12 +1133,9 @@ bool PlatformWindowWayland::Create(const std::string &title, int width, int heig
     libdecor_frame_set_visibility(d->frame, false);    // 无边框：标题栏应用自绘
     d->frameVisible = false;
 
-    // 设计稿 × S₀ → 物理；libdecor configure 口径是逻辑，故再 ÷ scale
+    // 设计稿 = 逻辑尺寸（libdecor configure 口径）；物理像素 = round(逻辑 × 有效缩放)
     recomputeScale();
-    d->logicalW = std::max(1, static_cast<int>(designWidth_ * s0_ / static_cast<float>(d->scale)));
-    d->logicalH = std::max(1, static_cast<int>(designHeight_ * s0_ / static_cast<float>(d->scale)));
-    width_ = d->logicalW * d->scale;
-    height_ = d->logicalH * d->scale;
+    d->applyLogicalSize(std::max(1, designWidth_), std::max(1, designHeight_));
     // 全屏尺寸由合成器决定，min/max 约束会挡住更大面板的 configure，跳过
     if (!resizable_ && !fullscreen_) {
         libdecor_frame_unset_capabilities(d->frame, static_cast<libdecor_capabilities>(LIBDECOR_ACTION_RESIZE));
@@ -991,10 +1160,16 @@ bool PlatformWindowWayland::Create(const std::string &title, int width, int heig
         Destroy();
         return false;
     }
-    // configure 未给尺寸时沿用请求值；给了则 applyLogicalSize 已覆盖
-    if (d->logicalW <= 0 || d->logicalH <= 0) d->applyLogicalSize(width, height);
-    Log::info("PlatformWindowWayland: 创建成功 {}x{}（逻辑 {}x{}，scale {}，无边框）", width_, height_, d->logicalW,
-              d->logicalH, d->scale);
+    // configure 未给尺寸时沿用请求值；给了则 applyLogicalSize 已覆盖。
+    // 再应用一次：若 preferred_scale 在 configure 之后才到，确保物理尺寸与
+    // viewport 目标按最终缩放收敛。
+    if (d->logicalW <= 0 || d->logicalH <= 0) {
+        d->logicalW = std::max(1, designWidth_);
+        d->logicalH = std::max(1, designHeight_);
+    }
+    d->applyLogicalSize(d->logicalW, d->logicalH);
+    Log::info("PlatformWindowWayland: 创建成功 {}x{}（逻辑 {}x{}，scale {:.2f}{}，无边框）", width_, height_,
+              d->logicalW, d->logicalH, d->effectiveScale(), d->fractionalActive ? " fractional" : "");
     (void)options.iconPath;    // 首版不接 xdg-toplevel-icon/ico 解码
     return true;
 }
@@ -1031,6 +1206,10 @@ void PlatformWindowWayland::Destroy() {
         d->dataDevice = nullptr;
     }
     d->dataDeviceManager = nullptr;    // manager 无析构请求，随 display 断开释放
+    if (d->cursorShapeDevice) {
+        wp_cursor_shape_device_v1_destroy(d->cursorShapeDevice);
+        d->cursorShapeDevice = nullptr;
+    }
     if (d->keyboard) wl_keyboard_release(d->keyboard);
     if (d->pointer) wl_pointer_release(d->pointer);
     if (d->touch) wl_touch_release(d->touch);
@@ -1045,7 +1224,28 @@ void PlatformWindowWayland::Destroy() {
         libdecor_unref(d->decor);
         d->decor = nullptr;
     }
+    // 分数缩放/视口对象依附 surface，先于 surface 销毁；manager 随后释放
+    if (d->fractionalScale) {
+        wp_fractional_scale_v1_destroy(d->fractionalScale);
+        d->fractionalScale = nullptr;
+    }
+    if (d->viewport) {
+        wp_viewport_destroy(d->viewport);
+        d->viewport = nullptr;
+    }
     if (d->surface) wl_surface_destroy(d->surface);
+    if (d->fractionalScaleManager) {
+        wp_fractional_scale_manager_v1_destroy(d->fractionalScaleManager);
+        d->fractionalScaleManager = nullptr;
+    }
+    if (d->viewporter) {
+        wp_viewporter_destroy(d->viewporter);
+        d->viewporter = nullptr;
+    }
+    if (d->cursorShapeManager) {
+        wp_cursor_shape_manager_v1_destroy(d->cursorShapeManager);
+        d->cursorShapeManager = nullptr;
+    }
     if (d->compositor) wl_compositor_destroy(d->compositor);
     if (d->registry) wl_registry_destroy(d->registry);
     if (d->display) wl_display_disconnect(d->display);
@@ -1072,11 +1272,13 @@ void PlatformWindowWayland::Hide() {
 }
 
 void PlatformWindowWayland::GetSize(int *width, int *height) const {
-    // 契约：逻辑尺寸 = 物理 ÷ S₀（与 win32 GetSize 同口径）
-    const int w = s0_ > 0.0f ? static_cast<int>(width_ / s0_) : width_;
-    const int h = s0_ > 0.0f ? static_cast<int>(height_ / s0_) : height_;
-    if (width) *width = w;
-    if (height) *height = h;
+    // 契约：逻辑尺寸 = 物理 ÷ S₀（与 win32 GetSize 同口径）；分数缩放下
+    // 物理 = round(逻辑 × S₀)，用四舍五入还原逻辑尺寸避免奇数取整丢 1px
+    const float s = s0_ > 0.0f ? s0_ : 1.0f;
+    const int w = static_cast<int>(std::lround(width_ / s));
+    const int h = static_cast<int>(std::lround(height_ / s));
+    if (width) *width = w < 1 ? 1 : w;
+    if (height) *height = h < 1 ? 1 : h;
 }
 
 void PlatformWindowWayland::GetPhysicalSize(int *width, int *height) const {
@@ -1087,7 +1289,7 @@ void PlatformWindowWayland::GetPhysicalSize(int *width, int *height) const {
 
 float PlatformWindowWayland::GetDpiScale() const {
     auto *d = static_cast<const WaylandImpl *>(impl_);
-    return d ? static_cast<float>(d->scale) : 1.0f;
+    return d ? d->effectiveScale() : 1.0f;
 }
 
 void PlatformWindowWayland::GetDesignSize(int *width, int *height) const {
@@ -1271,7 +1473,9 @@ void PlatformWindowWayland::SetShapeMask(const std::uint8_t *maskData, int width
 void PlatformWindowWayland::SetResizable(bool resizable) {
     resizable_ = resizable;
     auto *d = static_cast<WaylandImpl *>(impl_);
-    if (!d || !d->frame) return;
+    if (!d) return;
+    updateEdgeCursorShape(d);    // 不可缩放后边缘缩放光标应失效
+    if (!d->frame) return;
     if (!resizable) {
         libdecor_frame_unset_capabilities(d->frame, static_cast<libdecor_capabilities>(LIBDECOR_ACTION_RESIZE));
         libdecor_frame_set_min_content_size(d->frame, d->logicalW, d->logicalH);
@@ -1281,6 +1485,13 @@ void PlatformWindowWayland::SetResizable(bool resizable) {
         libdecor_frame_set_min_content_size(d->frame, 0, 0);
         libdecor_frame_set_max_content_size(d->frame, 0, 0);
     }
+}
+
+void PlatformWindowWayland::SetCursorShape(CursorShape shape) {
+    auto *d = static_cast<WaylandImpl *>(impl_);
+    if (!d) return;
+    d->hoverCursorShape = shape;
+    applyCursorShape(d);    // 无 pointer enter serial 时保留形状，待 enter 下发
 }
 
 void PlatformWindowWayland::MinimizeWindow() {
@@ -1322,8 +1533,8 @@ void PlatformWindowWayland::recomputeScale() {
         s0_ = 1.0f;
         return;
     }
-    // 统一 density 模型：S₀ = 合成器 wl_output scale（物理 ÷ 逻辑）。
-    // 逻辑尺寸 = 设计稿，物理 = 设计稿 × scale——480×800 屏（scale=1）
-    // 即 1:1 满屏，与 Android dp / 鸿蒙 vp 同口径。
-    s0_ = d->scale > 0 ? static_cast<float>(d->scale) : 1.0f;
+    // 统一 density 模型：S₀ = 有效缩放（分数 preferred_scale ÷ 120，缺扩展回退
+    // wl_output 整数 scale；物理 ÷ 逻辑）。逻辑尺寸 = 设计稿，物理 = round(设计稿 × S₀)
+    // ——480×800 屏（scale=1）即 1:1 满屏，与 Android dp / 鸿蒙 vp 同口径。
+    s0_ = d->effectiveScale();
 }

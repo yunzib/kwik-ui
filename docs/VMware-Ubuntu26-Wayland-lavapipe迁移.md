@@ -671,8 +671,9 @@ Linux/Wayland 侧首份基线（`vk_smoke_linux` 分阶段 RSS + example 峰值/
 
 ## 7. 已知限制（首版 Wayland 接线）
 
-- **无客户端光标**：不创建 `wl_cursor`/光标表面，沿用合成器默认光标；
-  边缘缩放时不切换缩放光标形状。
+- **客户端光标**：已接 `wp_cursor_shape_v1`（枚举光标，无需光标主题文件）；
+  悬停形状由 `SetCursorShape` 下发，窗口 6px 边缘带显示对应 resize 光标；
+  合成器缺该扩展时回落默认箭头。
 - **无 IME**：文本输入只按 US 布局产出 ASCII，不做输入法组合。
 - **剪贴板**：已接 `wl_data_device_manager` 核心协议（文本 + 自定义格式 mime；
   读写经 `wl_data_source`/`wl_data_offer` + pipe）；`set_selection` 需最近输入
@@ -685,8 +686,9 @@ Linux/Wayland 侧首份基线（`vk_smoke_linux` 分阶段 RSS + example 峰值/
   拖拽区。拖拽区坐标是逻辑窗口坐标，窗口尺寸变化后需重新声明（与 win32
   契约一致）。
 - **键盘重复**：未接 `wl_keyboard.repeat_info` 的定时重复，长按由应用层处理。
-- **缩放**：仅用 `wl_output.scale` 整数倍；未接
-  `wp_fractional_scale_v1`，GNOME 分数缩放会由合成器拉伸。
+- **缩放**：已接 `wp_fractional_scale_v1` + `wp_viewporter`（preferred_scale
+  1/120 单位，物理像素按 `round(逻辑 × S)`，buffer_scale 固定 1、viewport
+  destination = 逻辑尺寸）；合成器缺该扩展时回退 `wl_output.scale` 整数倍。
 - **视频解码**：Linux 下 `KWIK_VIDEO_FFMPEG=OFF`，`video_*` 示例走 Null player，
   不验证真实解码链路。
 - **性能**：lavapipe 为 CPU 光栅化，加上验证层开销，帧率不代表真实 GPU；

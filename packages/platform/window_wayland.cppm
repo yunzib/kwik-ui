@@ -21,12 +21,16 @@ struct WaylandImpl;    // 实现单元定义（libdecor / wl_seat / 输入状态
  * 输入：wl_seat 的 wl_pointer/wl_keyboard；evdev 键码映射成与 win32
  *   同口径的虚拟键码（Esc=27、Tab=9、方向键 37..40），文本输入按 US
  *   布局表产出 ASCII 码点（不做 IME/布局切换）。
- * 尺寸：libdecor configure 的逻辑尺寸 × wl_output scale = 物理像素；
+ * 尺寸：libdecor configure 的逻辑尺寸 × 有效缩放 = 物理像素（物理像素按
+ *   wp_fractional_scale_v1.preferred_scale 计算，缺该扩展时回退 wl_output
+ *   整数 scale；分数路径经 wp_viewport 映射目标逻辑尺寸，buffer_scale 固定 1）；
  *   GetSize 仍按 PlatformWindow 契约返回 逻辑像素（物理 ÷ S₀）。
+ * 光标：wp_cursor_shape_v1 枚举光标（悬停形状由 SetCursorShape 下发，窗口
+ *   边缘缩放优先显示对应 resize 形状）；合成器缺该扩展时回落默认箭头。
  * 剪贴板：wl_data_device_manager（核心协议）；selection 持有方经 wl_data_source
  *   服务 send，读取其它客户端 selection 经 wl_data_offer.receive + pipe；
  *   set_selection 需要最近输入事件的 serial（未收到输入前 Set 返回 false）。
- * 已知限制：无客户端光标、无 IME、无合成器标题栏（统一自绘）、无自由多边形遮罩。
+ * 已知限制：无 IME、无合成器标题栏（统一自绘）、无自由多边形遮罩。
  */
 export class PlatformWindowWayland : public PlatformWindow {
 public:
@@ -65,6 +69,8 @@ public:
     void SetShape(const std::vector<std::pair<int, int>> &polygon) override;
     void SetShapeMask(const std::uint8_t *maskData, int width, int height) override;
     void SetResizable(bool resizable) override;
+    /** @brief 设置鼠标指针形状（wp_cursor_shape_v1；缺扩展时回落默认箭头） */
+    void SetCursorShape(CursorShape shape) override;
     // 声明在接口、定义在 impl（与 win32/drm 同口径；类内内联会与
     // src/window_wayland.cpp 的定义重复，cxx17 快照线直接重定义报错）
     void SetRawEventCallback(RawEventCallback callback) override;
