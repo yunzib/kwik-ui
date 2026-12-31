@@ -23,8 +23,10 @@ struct WaylandImpl;    // 实现单元定义（libdecor / wl_seat / 输入状态
  *   布局表产出 ASCII 码点（不做 IME/布局切换）。
  * 尺寸：libdecor configure 的逻辑尺寸 × wl_output scale = 物理像素；
  *   GetSize 仍按 PlatformWindow 契约返回 逻辑像素（物理 ÷ S₀）。
- * 已知限制（首版接线）：无客户端光标、无 IME/剪贴板、无合成器标题栏
- *   （统一自绘）、无自由多边形遮罩。
+ * 剪贴板：wl_data_device_manager（核心协议）；selection 持有方经 wl_data_source
+ *   服务 send，读取其它客户端 selection 经 wl_data_offer.receive + pipe；
+ *   set_selection 需要最近输入事件的 serial（未收到输入前 Set 返回 false）。
+ * 已知限制：无客户端光标、无 IME、无合成器标题栏（统一自绘）、无自由多边形遮罩。
  */
 export class PlatformWindowWayland : public PlatformWindow {
 public:
@@ -74,6 +76,12 @@ public:
     bool IsWindowMaximized() const override;
     void CloseWindow() override;
     bool SetWindowIcon(const std::string &path) override { (void)path; return false; }
+
+    // 剪贴板（wl_data_device_manager：文本 + 自定义格式 mime；需最近输入 serial 才能持有 selection）
+    bool GetClipboardText(std::string &out) override;
+    bool SetClipboardText(const std::string &text) override;
+    bool GetClipboardCustom(const char *fmtName, std::string &out) override;
+    bool SetClipboardCustom(const char *fmtName, const std::string &bytes) override;
 
 private:
     friend struct WaylandImpl;

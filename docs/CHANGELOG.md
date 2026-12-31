@@ -1,5 +1,10 @@
 # 更新日志
 
+# 0.6.55 — 2026-12-31
+
+### 新增（Linux Wayland 剪贴板）
+- **Wayland 剪贴板协议接线**：`PlatformWindowWayland` 绑定 `wl_data_device_manager`（版本 ≤3）并在 seat 就绪后创建 `wl_data_device`；记录 pointer/keyboard/touch 输入事件 serial 作为 `set_selection` 凭证。`SetClipboardText`/`SetClipboardCustom` 经 `wl_data_source` 服务 `send`，`GetClipboardText`/`GetClipboardCustom` 经 `wl_data_offer.receive` + pipe 读取外部 selection；文本按 `text/plain;charset=utf-8` → `text/plain` → `UTF8_STRING` 回退；自定义格式 mime 随 selection 一并 offer；失焦释放 selection offer、被其他客户端接管时释放本进程数据源、`Destroy()` 逆序清理 offer/source/data_device。
+
 # 0.6.54 — 2026-12-31
 
 ### 新增（OpenGL 3.3 Core 渲染后端：Linux Wayland EGL）

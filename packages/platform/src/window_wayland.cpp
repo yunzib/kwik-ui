@@ -9,6 +9,7 @@
 // libdecor configure 给的是逻辑尺寸，物理 = 逻辑 × scale。
 module;
 
+#include <errno.h>
 #include <libdecor-0/libdecor.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
@@ -84,6 +85,16 @@ struct WaylandImpl {
     std::chrono::steady_clock::time_point lastDragPressTime{};
     double lastDragPressX = 0.0;
     double lastDragPressY = 0.0;
+
+    // ── 剪贴板（wl_data_device_manager 核心协议，绑定版本 ≤3）──
+    wl_data_device_manager *dataDeviceManager = nullptr;
+    wl_data_device *dataDevice = nullptr;          ///< 绑定 seat 的数据设备（selection 事件入口）
+    wl_data_source *selectionSource = nullptr;     ///< 本进程持有 selection 时的数据源（serve send）
+    std::string clipboardText;                     ///< 本进程 selection 的 UTF-8 文本
+    std::unordered_map<std::string, std::string> clipboardCustom;    ///< 自定义格式（mime→字节）
+    wl_data_offer *selectionOffer = nullptr;       ///< 其他客户端 selection 的 offer（读路径）
+    std::unordered_map<wl_data_offer *, std::vector<std::string>> offerMimes;    ///< offer → 声明 mime
+    std::uint32_t lastInputSerial = 0;             ///< 最近输入事件 serial（set_selection 触发凭证）
 
     /// 事件交付：RawEvent 时间戳空缺时补毫秒；回调空则静默丢弃
     void send(RawEvent event) {
@@ -289,8 +300,10 @@ static const wl_output_listener kOutputListener = {outputGeometry, outputMode, o
 // ============================================================================
 // wl_pointer — 鼠标移动/按键/滚轮（surface-local 逻辑坐标 × scale = 物理）
 // ============================================================================
-static void pointerEnter(void *data, wl_pointer *, std::uint32_t, wl_surface *, wl_fixed_t sx, wl_fixed_t sy) {
+static void pointerEnter(void *data, wl_pointer *, std::uint32_t serial, wl_surface *, wl_fixed_t sx,
+                         wl_fixed_t sy) {
     auto *d = static_cast<WaylandImpl *>(data);
+    d->lastInputSerial = serial;
     d->pointerX = wl_fixed_to_double(sx);
     d->pointerY = wl_fixed_to_double(sy);
     RawEvent e;
@@ -344,6 +357,7 @@ static void pointerMotion(void *data, wl_pointer *, std::uint32_t, wl_fixed_t sx
 static void pointerButton(void *data, wl_pointer *, std::uint32_t serial, std::uint32_t, std::uint32_t button,
                           std::uint32_t state) {
     auto *d = static_cast<WaylandImpl *>(data);
+    d->lastInputSerial = serial;    // 点击触发复制/粘贴时 set_selection 需携带该 serial
     if (button == BTN_LEFT) {
         if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
             d->titlebarPress = false;    // 新按下覆盖上一次可能残留的吞入状态
@@ -492,8 +506,9 @@ static void keyboardKeymap(void *, wl_keyboard *, std::uint32_t, std::int32_t fd
     // xkb 布局接入点：解析 keymap 后经 kwik_evdev::setTranslator 安装翻译器即可覆盖默认表。
     if (fd >= 0) close(fd);
 }
-static void keyboardEnter(void *data, wl_keyboard *, std::uint32_t, wl_surface *, wl_array *) {
+static void keyboardEnter(void *data, wl_keyboard *, std::uint32_t serial, wl_surface *, wl_array *) {
     auto *d = static_cast<WaylandImpl *>(data);
+    d->lastInputSerial = serial;
     RawEvent e;
     e.device = RawEvent::Device::Window;
     e.action = RawEvent::Action::WindowFocusIn;
@@ -501,14 +516,21 @@ static void keyboardEnter(void *data, wl_keyboard *, std::uint32_t, wl_surface *
 }
 static void keyboardLeave(void *data, wl_keyboard *, std::uint32_t, wl_surface *) {
     auto *d = static_cast<WaylandImpl *>(data);
+    // 失焦后 selection offer 失效（协议：有效至失焦）；回焦时合成器会重发 selection 事件
+    if (d->selectionOffer) {
+        d->offerMimes.erase(d->selectionOffer);
+        wl_data_offer_destroy(d->selectionOffer);
+        d->selectionOffer = nullptr;
+    }
     RawEvent e;
     e.device = RawEvent::Device::Window;
     e.action = RawEvent::Action::WindowFocusOut;
     d->send(e);
 }
-static void keyboardKey(void *data, wl_keyboard *, std::uint32_t, std::uint32_t, std::uint32_t key,
+static void keyboardKey(void *data, wl_keyboard *, std::uint32_t serial, std::uint32_t, std::uint32_t key,
                         std::uint32_t state) {
     auto *d = static_cast<WaylandImpl *>(data);
+    d->lastInputSerial = serial;    // Ctrl+C/V 等按键触发 set_selection 的 serial 凭证
     const bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
     const std::uint32_t mods = d->modBits();
     const auto tr = kwik_evdev::translate(key, mods, d->capsLock);
@@ -546,9 +568,10 @@ static const wl_keyboard_listener kKeyboardListener = {keyboardKeymap,  keyboard
 // wl_touch — 多点触控：每触点按 id 独立追踪（physical px = surface-local × scale），
 // 同帧逐点 Down/Move/Up；cancel 对全部活跃触点逐个发 Cancel（PointerCancel 收口）。
 // ============================================================================
-static void touchDown(void *data, wl_touch *, std::uint32_t, std::uint32_t, wl_surface *, std::int32_t id,
+static void touchDown(void *data, wl_touch *, std::uint32_t serial, std::uint32_t, wl_surface *, std::int32_t id,
                       wl_fixed_t sx, wl_fixed_t sy) {
     auto *d = static_cast<WaylandImpl *>(data);
+    d->lastInputSerial = serial;
     const Point pt{static_cast<float>(wl_fixed_to_double(sx) * d->scale),
                    static_cast<float>(wl_fixed_to_double(sy) * d->scale)};
     d->touches[id] = pt;
@@ -613,10 +636,188 @@ static void touchCancel(void *data, wl_touch *) {
 static const wl_touch_listener kTouchListener = {touchDown, touchUp, touchMotion, touchFrame, touchCancel};
 
 // ============================================================================
+// wl_data_device_manager — 剪贴板（selection 读写；drag-and-drop 不接）
+// ============================================================================
+static const char *kClipboardTextMime = "text/plain;charset=utf-8";
+static const char *kClipboardPlainMime = "text/plain";
+
+/// wl_data_offer 声明的 mime 列表（data_offer 先到，selection/enter 随后引用同一 offer）
+static void dataOfferMime(void *data, wl_data_offer *offer, const char *mime) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d || !offer || !mime) return;
+    auto &list = d->offerMimes[offer];
+    if (std::find(list.begin(), list.end(), mime) == list.end()) list.emplace_back(mime);
+}
+static void dataOfferSourceActions(void *, wl_data_offer *, std::uint32_t) {}
+static void dataOfferAction(void *, wl_data_offer *, std::uint32_t) {}
+static const wl_data_offer_listener kDataOfferListener = {dataOfferMime, dataOfferSourceActions, dataOfferAction};
+
+static void dataDeviceDataOffer(void *data, wl_data_device *, wl_data_offer *id) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d || !id) return;
+    d->offerMimes[id].clear();
+    wl_data_offer_add_listener(id, &kDataOfferListener, d);
+}
+/// 拖放（DnD）不接：enter 到的 offer 立即释放，其余事件 no-op
+static void dataDeviceEnter(void *data, wl_data_device *, std::uint32_t, wl_surface *, wl_fixed_t, wl_fixed_t,
+                            wl_data_offer *id) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (d && id) d->offerMimes.erase(id);
+    if (id) wl_data_offer_destroy(id);
+}
+static void dataDeviceLeave(void *, wl_data_device *) {}
+static void dataDeviceMotion(void *, wl_data_device *, std::uint32_t, wl_fixed_t, wl_fixed_t) {}
+static void dataDeviceDrop(void *, wl_data_device *) {}
+static void dataDeviceSelection(void *data, wl_data_device *, wl_data_offer *id) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (!d) return;
+    // 新 selection 到达：旧 offer 必须销毁（协议要求）；id==NULL 表示 selection 被清空
+    if (d->selectionOffer) {
+        d->offerMimes.erase(d->selectionOffer);
+        wl_data_offer_destroy(d->selectionOffer);
+        d->selectionOffer = nullptr;
+    }
+    if (id) {
+        d->selectionOffer = id;
+        if (d->offerMimes.find(id) == d->offerMimes.end()) d->offerMimes[id] = {};
+    }
+}
+static const wl_data_device_listener kDataDeviceListener = {
+    dataDeviceDataOffer, dataDeviceEnter, dataDeviceLeave, dataDeviceMotion, dataDeviceDrop, dataDeviceSelection};
+
+/// 把本进程 clipboard 内容写入目标给的 pipe（send 回调在事件派发线程内同步执行）
+static void writeAllFd(int fd, const std::string &bytes) {
+    const char *p = bytes.data();
+    std::size_t left = bytes.size();
+    while (left > 0) {
+        const ssize_t n = ::write(fd, p, left);
+        if (n > 0) {
+            p += n;
+            left -= static_cast<std::size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;    // 对端关闭/出错：放弃剩余字节
+        }
+    }
+}
+static void dataSourceTarget(void *, wl_data_source *, const char *) {}
+static void dataSourceSend(void *data, wl_data_source *, const char *mime, std::int32_t fd) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    if (fd < 0) return;
+    if (d && mime) {
+        const std::string type = mime;
+        if (type == kClipboardTextMime || type == kClipboardPlainMime || type == "UTF8_STRING") {
+            writeAllFd(fd, d->clipboardText);
+        } else {
+            const auto it = d->clipboardCustom.find(type);
+            if (it != d->clipboardCustom.end()) writeAllFd(fd, it->second);
+        }
+    }
+    ::close(fd);
+}
+static void dataSourceCancelled(void *data, wl_data_source *source) {
+    auto *d = static_cast<WaylandImpl *>(data);
+    // selection 被其他客户端接管：释放本进程数据源（本地缓存留待下次 SetClipboardText 覆盖）
+    if (d && d->selectionSource == source) {
+        d->selectionSource = nullptr;
+        wl_data_source_destroy(source);
+    }
+}
+static void dataSourceDndVoid(void *, wl_data_source *) {}
+static void dataSourceDndAction(void *, wl_data_source *, std::uint32_t) {}
+static const wl_data_source_listener kDataSourceListener = {
+    dataSourceTarget,
+    dataSourceSend,
+    dataSourceCancelled,
+    dataSourceDndVoid,    // dnd_drop_performed（未接 DnD）
+    dataSourceDndVoid,    // dnd_finished（未接 DnD）
+    dataSourceDndAction,    // action（未接 DnD）
+};
+
+/// 首次同时具备 manager + seat 时创建 data_device（selection 事件接收者）
+static void ensureDataDevice(WaylandImpl *d) {
+    if (!d || !d->dataDeviceManager || !d->seat || d->dataDevice) return;
+    d->dataDevice = wl_data_device_manager_get_data_device(d->dataDeviceManager, d->seat);
+    if (d->dataDevice) wl_data_device_add_listener(d->dataDevice, &kDataDeviceListener, d);
+}
+
+/// 重建 selection 源：offer 文本 + 已累积的自定义格式，再 set_selection（需要最近输入 serial）
+static bool publishSelection(WaylandImpl *d) {
+    if (!d || !d->display || !d->dataDevice || !d->dataDeviceManager) return false;
+    if (d->lastInputSerial == 0) return false;    // Wayland 要求触发输入事件的 serial 凭证
+    wl_data_source *source = wl_data_device_manager_create_data_source(d->dataDeviceManager);
+    if (!source) return false;
+    wl_data_source_add_listener(source, &kDataSourceListener, d);
+    wl_data_source_offer(source, kClipboardTextMime);
+    wl_data_source_offer(source, kClipboardPlainMime);
+    for (const auto &[mime, payload] : d->clipboardCustom) {
+        (void)payload;
+        wl_data_source_offer(source, mime.c_str());
+    }
+    wl_data_source *old = d->selectionSource;
+    d->selectionSource = source;
+    wl_data_device_set_selection(d->dataDevice, source, d->lastInputSerial);
+    // set_selection 请求已排在旧源 destroy 之前：服务端先切换 selection 再销毁旧源
+    if (old) wl_data_source_destroy(old);
+    wl_display_flush(d->display);
+    return true;
+}
+
+/// 读 pipe 直到 EOF（超时返回 false，避免 UI 线程被异常源无限阻塞）
+static bool readPipeAll(int fd, std::string &out, int timeoutMs) {
+    out.clear();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    char buf[4096];
+    for (;;) {
+        const auto leftMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                deadline - std::chrono::steady_clock::now()).count();
+        if (leftMs <= 0) return false;
+        pollfd p{fd, POLLIN, 0};
+        const int pr = ::poll(&p, 1, static_cast<int>(leftMs));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (pr == 0) return false;
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n > 0) {
+            out.append(buf, static_cast<std::size_t>(n));
+            continue;
+        }
+        if (n == 0) return true;    // 写端关闭：数据完整
+        if (errno == EINTR) continue;
+        return false;
+    }
+}
+
+/// 从当前 selection offer 读取指定 mime（必须已在 offer mime 列表中）
+static bool readSelectionMime(WaylandImpl *d, const std::string &mime, std::string &out) {
+    if (!d || !d->display || !d->selectionOffer || mime.empty()) return false;
+    const auto &mimes = d->offerMimes[d->selectionOffer];
+    if (std::find(mimes.begin(), mimes.end(), mime) == mimes.end()) return false;
+    int fds[2] = {-1, -1};
+    if (::pipe(fds) != 0) return false;
+    wl_data_offer_receive(d->selectionOffer, mime.c_str(), fds[1]);
+    // 先把 receive 请求（含 fd）发出再关写端；EAGAIN 时短轮询 flush 重试
+    for (int i = 0; i < 20; ++i) {
+        if (wl_display_flush(d->display) >= 0) break;
+        if (errno != EAGAIN) break;
+        pollfd pfd{wl_display_get_fd(d->display), POLLOUT, 0};
+        if (::poll(&pfd, 1, 50) <= 0) break;
+    }
+    ::close(fds[1]);
+    const bool ok = readPipeAll(fds[0], out, 1500);
+    ::close(fds[0]);
+    return ok;
+}
+
+// ============================================================================
 // wl_seat — 设备能力 → pointer/keyboard 对象
 // ============================================================================
 static void seatCapabilities(void *data, wl_seat *seat, std::uint32_t caps) {
     auto *d = static_cast<WaylandImpl *>(data);
+    ensureDataDevice(d);    // seat 能力事件晚于 registry bind；此时 manager 可能已就绪
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !d->pointer) {
         d->pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(d->pointer, &kPointerListener, d);
@@ -655,6 +856,12 @@ static void registryGlobal(void *data, wl_registry *registry, std::uint32_t name
         d->seat = static_cast<wl_seat *>(wl_registry_bind(registry, name, &wl_seat_interface,
                                                           std::min(version, 5u)));
         wl_seat_add_listener(d->seat, &kSeatListener, d);
+        ensureDataDevice(d);
+    } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0 && !d->dataDeviceManager) {
+        // 剪贴板：核心协议，无需 wayland-protocols 生成头；版本 ≤3 覆盖 selection + 自定义 mime
+        d->dataDeviceManager = static_cast<wl_data_device_manager *>(wl_registry_bind(
+            registry, name, &wl_data_device_manager_interface, std::min(version, 3u)));
+        ensureDataDevice(d);
     } else if (strcmp(iface, wl_output_interface.name) == 0 && !d->output) {
         d->output = static_cast<wl_output *>(wl_registry_bind(registry, name, &wl_output_interface,
                                                               std::min(version, 3u)));
@@ -804,6 +1011,26 @@ void PlatformWindowWayland::Destroy() {
         }
         wl_display_flush(d->display);
     }
+    // 剪贴板对象先于 seat/display 释放（offer/source 依赖 display 连接）
+    for (auto &[offer, mimes] : d->offerMimes) {
+        (void)mimes;
+        if (offer && offer != d->selectionOffer) wl_data_offer_destroy(offer);
+    }
+    d->offerMimes.clear();
+    if (d->selectionOffer) {
+        wl_data_offer_destroy(d->selectionOffer);
+        d->selectionOffer = nullptr;
+    }
+    if (d->selectionSource) {
+        wl_data_source_destroy(d->selectionSource);
+        d->selectionSource = nullptr;
+    }
+    if (d->dataDevice) {
+        if (wl_data_device_get_version(d->dataDevice) >= 2) wl_data_device_release(d->dataDevice);
+        else wl_data_device_destroy(d->dataDevice);
+        d->dataDevice = nullptr;
+    }
+    d->dataDeviceManager = nullptr;    // manager 无析构请求，随 display 断开释放
     if (d->keyboard) wl_keyboard_release(d->keyboard);
     if (d->pointer) wl_pointer_release(d->pointer);
     if (d->touch) wl_touch_release(d->touch);
@@ -889,6 +1116,54 @@ void PlatformWindowWayland::Present() {}    // Vulkan WSI 自行呈现；平台�
 void *PlatformWindowWayland::GetNativeHandle() const {
     auto *d = static_cast<const WaylandImpl *>(impl_);
     return d ? d->surface : nullptr;
+}
+
+// ============================================================================
+// 剪贴板（wl_data_device_manager：文本 + 自定义格式 mime）
+// ============================================================================
+bool PlatformWindowWayland::GetClipboardText(std::string &out) {
+    auto *d = static_cast<WaylandImpl *>(impl_);
+    if (!d) return false;
+    if (d->selectionSource) {    // 本进程持有 selection：直接读本地缓存，避免自回环 pipe
+        out = d->clipboardText;
+        return true;
+    }
+    if (!d->selectionOffer) return false;    // 未聚焦/无外部 selection
+    if (readSelectionMime(d, kClipboardTextMime, out)) return true;
+    if (readSelectionMime(d, kClipboardPlainMime, out)) return true;
+    return readSelectionMime(d, "UTF8_STRING", out);
+}
+
+bool PlatformWindowWayland::SetClipboardText(const std::string &text) {
+    auto *d = static_cast<WaylandImpl *>(impl_);
+    if (!d) return false;
+    d->clipboardText = text;
+    d->clipboardCustom.clear();
+    // 失败（无 data_device / 尚无输入事件 serial）时不持有 selection，Get 不会误报本地数据
+    return publishSelection(d);
+}
+
+bool PlatformWindowWayland::GetClipboardCustom(const char *fmtName, std::string &out) {
+    auto *d = static_cast<WaylandImpl *>(impl_);
+    if (!d || !fmtName || !*fmtName) return false;
+    if (d->selectionSource) {
+        const auto it = d->clipboardCustom.find(fmtName);
+        if (it == d->clipboardCustom.end()) return false;
+        out = it->second;
+        return true;
+    }
+    return readSelectionMime(d, fmtName, out);
+}
+
+bool PlatformWindowWayland::SetClipboardCustom(const char *fmtName, const std::string &bytes) {
+    auto *d = static_cast<WaylandImpl *>(impl_);
+    if (!d || !fmtName || !*fmtName || !d->selectionSource) return false;
+    const bool isNew = d->clipboardCustom.find(fmtName) == d->clipboardCustom.end();
+    d->clipboardCustom[fmtName] = bytes;
+    // 同一数据源追加 mime：协议允许 offer 多次；当前 selection 不失效，无需重新 set_selection
+    if (isNew) wl_data_source_offer(d->selectionSource, fmtName);
+    wl_display_flush(d->display);
+    return true;
 }
 
 void PlatformWindowWayland::PollEvents() {

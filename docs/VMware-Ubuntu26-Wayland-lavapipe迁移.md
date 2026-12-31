@@ -673,8 +673,10 @@ Linux/Wayland 侧首份基线（`vk_smoke_linux` 分阶段 RSS + example 峰值/
 
 - **无客户端光标**：不创建 `wl_cursor`/光标表面，沿用合成器默认光标；
   边缘缩放时不切换缩放光标形状。
-- **无 IME / 剪贴板**：`GetClipboardText` 等走基类默认（返回 false / no-op）；
-  文本输入只按 US 布局产出 ASCII，不做输入法组合。
+- **无 IME**：文本输入只按 US 布局产出 ASCII，不做输入法组合。
+- **剪贴板**：已接 `wl_data_device_manager` 核心协议（文本 + 自定义格式 mime；
+  读写经 `wl_data_source`/`wl_data_offer` + pipe）；`set_selection` 需最近输入
+  serial，未收到输入前 `Set` 返回 false；未接 drag-and-drop。
 - **统一无边框**：`Normal` / `Borderless` / `Transparent` 在 Wayland 上都按
   无边框处理，不显示系统标题栏；标题栏必须由应用自绘（`test/ui/frameless.js`
   是完整示例）。libdecor 只提供 move/resize/min/max 交互，不画像素。
