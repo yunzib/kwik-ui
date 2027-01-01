@@ -1,5 +1,13 @@
 # 更新日志
 
+# 0.6.59 — 2027-01-01
+
+### 新增（fbdev + GLES 3.0）
+- **fbdev 平台后端**：`PlatformWindowFBDev` 实现 `/dev/fb0` 打开/映射与 `PresentPixels` 整帧写入（按 fb RGBA 位偏移转换，XRGB8888 走逐行 memcpy）、evdev 触摸/键盘输入与 `BeginBlockingPoll`；新增 `AsFbdevWindow()` 配对桥，`LockBackBuffer` 保持不支持软件模拟。
+- **GLES 3.0 fbdev 输出路径**：`GLBackend` 新增 `KWIK_RENDER_FBDEV` 分支，复用 GBM/EGL 离屏 window surface 渲染，`eglSwapBuffers` 后经 `gbm_bo_map` 把 front buffer 拷入 `/dev/fb0`（`eglSwapInterval=0`，单缓冲直扫）；`KWIK_RENDER_GLES` 平台后端限制扩展为 `wayland` / `drm` / `fbdev`；`RenderThread` 在 `KWIK_RENDER_FBDEV` 构建下发窗口对象。
+- **构建与示例**：新增 cxx17 预设 `linux-aarch64-fbdev-gles`（`build-aarch64-fbdev-gles/`）与独立示例 `examples/external-linux-arm-fbdev-gles/`（含 `--fb-probe` 彩条自检、`ui.js`/`comprehensive.js` 与 README）；工具链对 `fbdev` 后端不要求 wayland/libdecor/libdrm，SDK 配置模板对 fbdev 不再链接 Wayland 依赖；`test/example` 补齐 DRM/fbdev 窗口分支。
+- **文档**：新增 `docs/linux-arm/Linux ARM fbdev GLES 开发指南.md`，同步更新平台与后端支持矩阵、Linux ARM 总览、`docs/README.md`、渲染后端选择指南与 `SKILL.md`。
+
 # 0.6.58 — 2027-01-01
 
 ### 新增（嵌入式 Linux GLES 3.0 与示例）

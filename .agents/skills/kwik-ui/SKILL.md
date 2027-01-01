@@ -299,8 +299,11 @@ compatibility: opencode
   preset `linux-aarch64-gles`，显式 `BackendType::OpenGLES`）/
   `examples/external-linux-arm-drm`（DRM Vulkan，`--kms-probe` 彩条自检）/
   `examples/external-linux-arm-drm-gles`（DRM/KMS + GBM/EGL GLES 3.0，
-  preset `linux-aarch64-drm-gles`，显式 `BackendType::OpenGLES`）；
-  DRM 示例运行前 `/etc/init.d/S49weston stop` 释放 DRM master。
+  preset `linux-aarch64-drm-gles`，显式 `BackendType::OpenGLES`）/
+  `examples/external-linux-arm-fbdev-gles`（fbdev `/dev/fb0` + GBM/EGL 离屏渲染后
+  整帧拷贝，preset `linux-aarch64-fbdev-gles`，含 `--fb-probe`；需内核开启
+  `CONFIG_FB` + `CONFIG_DRM_FBDEV_EMULATION`）；DRM/fbdev 示例运行前
+  `/etc/init.d/S49weston stop` 释放显示。
 
 ## 验证门禁（提交前必跑）
 

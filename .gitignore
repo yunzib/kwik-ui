@@ -47,10 +47,12 @@ build-aarch64/
 build-aarch64-gles/
 build-aarch64-drm/
 build-aarch64-drm-gles/
+build-aarch64-fbdev-gles/
 examples/external-linux-arm/build*/
 examples/external-linux-arm-drm/build*/
 examples/external-linux-arm-gles/build*/
 examples/external-linux-arm-drm-gles/build*/
+examples/external-linux-arm-fbdev-gles/build*/
 *.hap
 examples/external-harmony/hap/.hvigor/
 examples/external-harmony/hap/build/

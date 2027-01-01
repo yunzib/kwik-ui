@@ -42,9 +42,10 @@ if(KWIK_RENDER_GLES AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
         "KWIK_RENDER_GLES 仅支持 Linux 嵌入式 EGL（当前系统: ${CMAKE_SYSTEM_NAME}）")
 endif()
 if(KWIK_RENDER_GLES AND NOT KWIK_PLATFORM_BACKEND STREQUAL "wayland"
-   AND NOT KWIK_PLATFORM_BACKEND STREQUAL "drm")
+   AND NOT KWIK_PLATFORM_BACKEND STREQUAL "drm"
+   AND NOT KWIK_PLATFORM_BACKEND STREQUAL "fbdev")
     message(FATAL_ERROR
-        "Linux GLES 3.0 profile 仅接通 Wayland EGL / DRM-GBM（当前平台后端: ${KWIK_PLATFORM_BACKEND}）")
+        "Linux GLES 3.0 profile 仅接通 Wayland EGL / DRM-GBM / fbdev-GBM（当前平台后端: ${KWIK_PLATFORM_BACKEND}）")
 endif()
 
 # ── 分层库（源 = 快照 TU；链接表镜像各包 CMakeLists）────────
@@ -222,6 +223,9 @@ if(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     # DRM：Wayland WSI 分支编译掉，Vulkan 走 surfaceless + dma-buf
     target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_DRM=1)
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "fbdev")
+    # fbdev：GLES 经 GBM/EGL 离屏渲染后拷入 /dev/fb0；无 Wayland/X11 依赖
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_FBDEV=1)
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "x11")
     # X11：Vulkan WSI 走 VK_KHR_xlib_surface，OpenGL 走 X11 EGL
     find_package(X11 REQUIRED)

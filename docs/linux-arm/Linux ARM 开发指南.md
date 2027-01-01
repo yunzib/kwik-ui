@@ -7,12 +7,13 @@
 > glibc 2.41 / Mali-G52 / DSI-1 480×800@60）。换设备时替换 sysroot、驱动与屏幕参数即可。
 > 本文只放通用约定与选择矩阵；具体操作按下方四篇分册进入。
 
-## 1. 四组开发指南
+## 1. 开发指南组合
 
 | 显示栈 | Vulkan / PanVK | OpenGL ES 3.0（vendor libmali） |
 |---|---|---|
 | Weston（Wayland 客户端） | [Linux ARM Weston Vulkan 开发指南](Linux%20ARM%20Weston%20Vulkan%20开发指南.md) | [Linux ARM Weston GLES 开发指南](Linux%20ARM%20Weston%20GLES%20开发指南.md) |
 | DRM/KMS 裸屏直出 | [Linux ARM DRM Vulkan 开发指南](Linux%20ARM%20DRM%20Vulkan%20开发指南.md) | [Linux ARM DRM GLES 开发指南](Linux%20ARM%20DRM%20GLES%20开发指南.md) |
+| fbdev 兼容输出（`/dev/fb0`） | 待后续 | [Linux ARM fbdev GLES 开发指南](Linux%20ARM%20fbdev%20GLES%20开发指南.md) |
 
 选择建议：
 
@@ -20,6 +21,8 @@
 - **Weston + GLES 3.0**：Weston 环境、希望直接使用 BSP vendor libmali（kbase 内核），不依赖 Vulkan/loader/slangc，兼容性最好。
 - **DRM + Vulkan**：无合成器全屏直出、已有可用 PanVK 24.3+ ICD；支持 dma-buf 零拷贝页翻转。
 - **DRM + GLES 3.0**：无合成器全屏直出且当前基线没有 Vulkan loader/ICD（本机默认推荐）；使用 libgbm + EGL + `PresentDmabuf`。
+- **fbdev + GLES 3.0**：需要兼容 `/dev/fb0` 输出时使用；内核需开启 `CONFIG_FB` + `CONFIG_DRM_FBDEV_EMULATION`，
+  GPU 经 GBM/EGL 离屏渲染后整帧拷入 framebuffer（约 30fps 量级、单缓冲直扫）；性能场景优先 DRM + GLES。
 
 相关参考：
 
@@ -59,14 +62,14 @@ $OUT/host/aarch64-buildroot-linux-gnu/sysroot    # CMake sysroot
 
 - `KWIK_BUILD_STD=cxx17`（消费 `packages_gen17/` 快照；ARM Linux 预设已固定）
 - `KWIK_CXX17_VERIFY=OFF`、`KWIK_CXX17_TESTS=OFF`（消费侧）
-- `KWIK_PLATFORM_BACKEND=wayland` 或 `drm`（各预设已固定）
+- `KWIK_PLATFORM_BACKEND=wayland`、`drm` 或 `fbdev`（各预设已固定）
 - 首次跑通建议 Debug（JS 走文件系统，方便热重载）；Release 需 host 侧 `compile_js_bundle` 嵌入字节码
 - 三方库按当前构建目录复用：首次编译后后续 configure/build 自动跳过，除非显式传
   `-DKWIK_FORCE_REBUILD_THIRDPARTY=ON`
 
 ### 2.4 部署方式
 
-- 调试：SSH `scp` 到示例目录（如 `/root/kwik/`、`/root/kwik-gles/`、`/root/kwik-drm-gles/`），按各分册设置环境变量启动；
+- 调试：SSH `scp` 到示例目录（如 `/root/kwik/`、`/root/kwik-gles/`、`/root/kwik-drm-gles/`、`/root/kwik-fbdev-gles/`），按各分册设置环境变量启动；
 - 固化：rootfs overlay `buildroot/board/rockchip/rk3566_rk3568/fs-overlay/`
   （`usr/lib`、`usr/share/vulkan/icd.d`、`etc/init.d/S99kwik`），重打镜像生效；
 - 图标/字体：示例资源按可执行文件所在目录解析，部署时把 `ui.js`、`comprehensive.js`、
@@ -83,7 +86,7 @@ $OUT/host/aarch64-buildroot-linux-gnu/sysroot    # CMake sysroot
 | 输入 | 触摸 `/dev/input/event1`（MT-B）；Weston seat 仅 keyboard + touch（无 pointer） |
 | GPU | Mali-G52（Bifrost）；kbase `/dev/mali0` + vendor libmali 用于 GLES；Panfrost `card1/renderD129` 用于 PanVK |
 | Vulkan | 系统 ICD 24.0.9；`/root/kwik/panvk243` 为 24.3.4 staging（dma-buf WSI 所需）；均需 `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1`；新基线固件可能无 `libvulkan.so.1`，此时走 GLES 路线 |
-| DRM | `/dev/dri/card0`（rockchip，renderD128）显示；libdrm / libgbm / libinput / libudev；无 `/dev/fb*` |
+| DRM | `/dev/dri/card0`（rockchip，renderD128）显示；libdrm / libgbm / libinput / libudev；默认固件无 `/dev/fb*`（开启 `CONFIG_FB` + `CONFIG_DRM_FBDEV_EMULATION` 后出现 `rockchipdrmfb` `/dev/fb0`） |
 | 字体 | Source Han Sans CN（系统目录）；示例同目录 `fonts/NotoSansSC-Regular.ttf` 优先 |
 | 构建 | 设备无编译器/pkg-config，全部交叉构建 |
 
@@ -92,8 +95,9 @@ $OUT/host/aarch64-buildroot-linux-gnu/sysroot    # CMake sysroot
 
 ## 3. 验证与已知边界
 
-- 两条显示栈共享 `PlatformWindow` 抽象、`RenderBackend` 抽象与 `CommandQueue`/渲染线程；
-  具体呈现路径不同：Wayland 走合成器 swapchain/wl_egl_window，DRM 走 `PlatformWindowDRM::PresentDmabuf` 页翻转。
+- 各显示栈共享 `PlatformWindow` 抽象、`RenderBackend` 抽象与 `CommandQueue`/渲染线程；
+  具体呈现路径不同：Wayland 走合成器 swapchain/wl_egl_window，DRM 走 `PlatformWindowDRM::PresentDmabuf` 页翻转，
+  fbdev 走 `PlatformWindowFBDev::PresentPixels` 整帧拷入 `/dev/fb0`（单缓冲直扫）。
 - Vulkan 路线依赖 PanVK/ICD staging（RK3566 当前未固化进系统镜像）；
   GLES 路线依赖 BSP vendor libmali/kbase（不依赖 Vulkan loader）。
 - 设备侧输入：DRM 走 evdev（触摸+键盘），Weston 走 `wl_touch`/keyboard；

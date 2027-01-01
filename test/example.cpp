@@ -24,6 +24,10 @@ import kwik.render.backend;    // BackendType（KWIK_RENDER_BACKEND 显式后端
 import kwik.platform.win32_window;    // 平台窗口类型按编译平台选择
 #elif defined(KWIK_PLATFORM_x11)
 import kwik.platform.x11_window;    // Linux X11：Xlib/XIM + Vulkan/OpenGL X11 WSI
+#elif defined(KWIK_PLATFORM_drm)
+import kwik.platform.drm_window;    // Linux DRM/KMS 裸屏
+#elif defined(KWIK_PLATFORM_fbdev)
+import kwik.platform.fbdev_window;    // Linux fbdev 兼容输出
 #elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
 import kwik.platform.wayland_window;    // Linux：原生 Wayland（xdg-shell + Vulkan WSI）
 #endif
@@ -748,6 +752,10 @@ int main(int argc, char *argv[]) {
     auto window = std::make_unique<PlatformWindowWin32>();
 #elif defined(KWIK_PLATFORM_x11)
     auto window = std::make_unique<PlatformWindowX11>();
+#elif defined(KWIK_PLATFORM_drm)
+    auto window = std::make_unique<PlatformWindowDRM>();
+#elif defined(KWIK_PLATFORM_fbdev)
+    auto window = std::make_unique<PlatformWindowFBDev>();
 #elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
     auto window = std::make_unique<PlatformWindowWayland>();
 #else
@@ -837,6 +845,10 @@ int main(int argc, char *argv[]) {
         auto win2 = std::make_unique<PlatformWindowWin32>();
 #elif defined(KWIK_PLATFORM_x11)
         auto win2 = std::make_unique<PlatformWindowX11>();
+#elif defined(KWIK_PLATFORM_drm)
+        auto win2 = std::make_unique<PlatformWindowDRM>();
+#elif defined(KWIK_PLATFORM_fbdev)
+        auto win2 = std::make_unique<PlatformWindowFBDev>();
 #elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
         auto win2 = std::make_unique<PlatformWindowWayland>();
 #else

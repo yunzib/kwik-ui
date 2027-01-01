@@ -32,12 +32,13 @@
 
 ### Linux ARM（RK3566 / Buildroot）
 
-先读总览 [Linux ARM 开发指南（总览）](linux-arm/Linux%20ARM%20开发指南.md)，再按“显示栈 × 渲染后端”四组进入对应开发指南：
+先读总览 [Linux ARM 开发指南（总览）](linux-arm/Linux%20ARM%20开发指南.md)，再按“显示栈 × 渲染后端”进入对应开发指南：
 
 | 显示栈 | Vulkan / PanVK | OpenGL ES 3.0（vendor libmali） |
 |---|---|---|
 | Weston（Wayland 客户端） | [Linux ARM Weston Vulkan 开发指南](linux-arm/Linux%20ARM%20Weston%20Vulkan%20开发指南.md) | [Linux ARM Weston GLES 开发指南](linux-arm/Linux%20ARM%20Weston%20GLES%20开发指南.md) |
 | DRM/KMS 裸屏直出 | [Linux ARM DRM Vulkan 开发指南](linux-arm/Linux%20ARM%20DRM%20Vulkan%20开发指南.md) | [Linux ARM DRM GLES 开发指南](linux-arm/Linux%20ARM%20DRM%20GLES%20开发指南.md) |
+| fbdev 兼容输出（`/dev/fb0`） | —（待后续） | [Linux ARM fbdev GLES 开发指南](linux-arm/Linux%20ARM%20fbdev%20GLES%20开发指南.md) |
 
 参考资料：
 - [Panfrost + PanVK](linux-arm/Linux%20ARM%20Panfrost-PanVK.md)（Mali GPU 物理 Vulkan 驱动/ICD staging）

@@ -99,12 +99,14 @@ endif()
 # ── Linux 显示栈：按 SDK 构建后端带依赖 ──
 # Wayland 后端：wayland-client + libdecor-0（libdecor 依赖 wayland-client，放其后）
 # DRM 后端：只有 libdrm（KMS/dumb buffer/页翻转），无 Wayland 依赖
+# fbdev 后端：无额外链接库（libgbm/libEGL 由 GLES 后端运行时 dlopen）
 if(UNIX AND NOT APPLE)
-  find_package(PkgConfig REQUIRED)
   if("@KWIK_PLATFORM_BACKEND@" STREQUAL "drm")
+    find_package(PkgConfig REQUIRED)
     pkg_check_modules(KWIK_DRM REQUIRED IMPORTED_TARGET libdrm)
     target_link_libraries(kwik-ui::kwik INTERFACE PkgConfig::KWIK_DRM)
-  else()
+  elseif("@KWIK_PLATFORM_BACKEND@" STREQUAL "wayland" OR "@KWIK_PLATFORM_BACKEND@" STREQUAL "")
+    find_package(PkgConfig REQUIRED)
     pkg_check_modules(KWIK_WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
     pkg_check_modules(KWIK_DECOR REQUIRED IMPORTED_TARGET libdecor-0)
     target_link_libraries(kwik-ui::kwik INTERFACE

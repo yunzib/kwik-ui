@@ -69,7 +69,13 @@ if(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     if(NOT EXISTS "${_kwik_sysroot}/usr/lib/pkgconfig/libdrm.pc")
         message(FATAL_ERROR "sysroot 缺 libdrm（DRM 后端需要 KMS/dumb buffer/页翻转）")
     endif()
-else()
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "fbdev")
+    # fbdev 后端不直接链接额外库（libgbm/libEGL 由 GLES 后端运行时 dlopen）；
+    # 仅确认系统 framebuffer 头存在（sysroot 内核头）
+    if(NOT EXISTS "${_kwik_sysroot}/usr/include/linux/fb.h")
+        message(FATAL_ERROR "sysroot 缺 linux/fb.h（fbdev 后端需要 framebuffer 接口）")
+    endif()
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
     if(NOT EXISTS "${_kwik_sysroot}/usr/lib/pkgconfig/wayland-client.pc")
         message(FATAL_ERROR "sysroot 缺 wayland-client：${_kwik_sysroot}")
     endif()
@@ -77,6 +83,7 @@ else()
         message(FATAL_ERROR "sysroot 缺 libdecor-0（Buildroot 第 1 部分未完成）")
     endif()
 endif()
+# KWIK_PLATFORM_BACKEND 为空（独立示例只消费已安装 SDK）时不做框架依赖检查
 # ── 2. 系统名固定为 Linux（重要）────────────────────────────
 # Buildroot 生成的 toolchainfile 默认 CMAKE_SYSTEM_NAME=Buildroot；工程按
 # Linux 平台分支（packages/platform/CMakeLists.txt 的 auto 探测），且

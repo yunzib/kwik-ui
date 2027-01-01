@@ -16,6 +16,10 @@
 #include "kwik/platform/window_win32.h"
 #elif defined(KWIK_PLATFORM_x11)
 #include "kwik/platform/window_x11.h"
+#elif defined(KWIK_PLATFORM_drm)
+#include "kwik/platform/window_drm.h"
+#elif defined(KWIK_PLATFORM_fbdev)
+#include "kwik/platform/window_fbdev.h"
 #elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
 #include "kwik/platform/window_wayland.h"
 #endif
@@ -740,6 +744,10 @@ int main(int argc, char *argv[]) {
     auto window = std::make_unique<PlatformWindowWin32>();
 #elif defined(KWIK_PLATFORM_x11)
     auto window = std::make_unique<PlatformWindowX11>();
+#elif defined(KWIK_PLATFORM_drm)
+    auto window = std::make_unique<PlatformWindowDRM>();
+#elif defined(KWIK_PLATFORM_fbdev)
+    auto window = std::make_unique<PlatformWindowFBDev>();
 #elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
     auto window = std::make_unique<PlatformWindowWayland>();
 #else
@@ -829,6 +837,10 @@ int main(int argc, char *argv[]) {
         auto win2 = std::make_unique<PlatformWindowWin32>();
 #elif defined(KWIK_PLATFORM_x11)
         auto win2 = std::make_unique<PlatformWindowX11>();
+#elif defined(KWIK_PLATFORM_drm)
+        auto win2 = std::make_unique<PlatformWindowDRM>();
+#elif defined(KWIK_PLATFORM_fbdev)
+        auto win2 = std::make_unique<PlatformWindowFBDev>();
 #elif defined(KWIK_PLATFORM_wayland) || defined(__linux__)
         auto win2 = std::make_unique<PlatformWindowWayland>();
 #else

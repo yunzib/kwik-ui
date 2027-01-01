@@ -25,6 +25,7 @@ public:
     ~PlatformWindowDRM() override;
 
     // 窗口生命周期
+    using PlatformWindow::Create;    // 保留带 WindowOptions 的基类重载（全屏后端忽略选项）
     bool Create(const std::string &title, int width, int height) override;
     void Destroy() override;
     void Show() override;

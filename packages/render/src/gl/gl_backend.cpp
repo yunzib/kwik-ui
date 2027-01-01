@@ -1,6 +1,6 @@
 // ============================================================================
-// GL 渲染后端实现：Win32 WGL / Linux Wayland EGL / Linux X11 EGL / Linux DRM-GBM + 共享 GL 状态机 / 预生成 GLSL 330 / ESSL 300
-// profile：Desktop GL 3.3 Core（Windows / Linux Wayland/X11 EGL）与 GLES 3.0（Linux Wayland EGL / DRM-GBM）
+// GL 渲染后端实现：Win32 WGL / Linux Wayland EGL / Linux X11 EGL / Linux DRM-GBM / Linux fbdev-GBM + 共享 GL 状态机 / 预生成 GLSL 330 / ESSL 300
+// profile：Desktop GL 3.3 Core（Windows / Linux Wayland/X11 EGL）与 GLES 3.0（Linux Wayland EGL / DRM-GBM / fbdev-GBM）
 // ============================================================================
 module;
 // GCC16 模块边界守卫：C 标准头直取 mingw-w64 纯 C 版本（include_next），
@@ -19,11 +19,17 @@ module;
 // DRM-GBM GLES 共用 dlopen loader；不链 -lEGL/-lgbm。GLES profile 用
 // GLES3/gl3.h + ESSL 300，桌面 profile 用 GL/glcorearb.h + GLSL 330
 // （CMake 保证两个 GL profile 互斥）。
-#if defined(__linux__) && (defined(KWIK_RENDER_WAYLAND) || defined(KWIK_RENDER_X11) || defined(KWIK_RENDER_DRM))
+#if defined(__linux__) && (defined(KWIK_RENDER_WAYLAND) || defined(KWIK_RENDER_X11) || defined(KWIK_RENDER_DRM) || defined(KWIK_RENDER_FBDEV))
 #define KWIK_GL_LINUX_EGL 1
 #endif
 #if defined(__linux__) && defined(KWIK_RENDER_DRM)
 #define KWIK_GL_LINUX_DRM_GBM 1
+#endif
+#if defined(__linux__) && defined(KWIK_RENDER_FBDEV)
+#define KWIK_GL_LINUX_FBDEV 1
+#endif
+#if defined(KWIK_GL_LINUX_DRM_GBM) || defined(KWIK_GL_LINUX_FBDEV)
+#define KWIK_GL_LINUX_GBM 1
 #endif
 #if defined(_WIN32)
 #include <windows.h>
@@ -50,11 +56,12 @@ module;
 #undef False
 #undef Success
 #undef CursorShape    // X11/X.h 光标尺寸宏与 kwik::CursorShape 同名
-#elif defined(KWIK_GL_LINUX_DRM_GBM)
-#include <unistd.h>    // close（gbm_bo_get_fd 导出的 dma-buf fd 由本侧持有）
+#elif defined(KWIK_GL_LINUX_GBM)
+#include <fcntl.h>     // open（fbdev-GBM 的 GPU 设备节点）
+#include <unistd.h>    // close（gbm_bo_get_fd 导出的 dma-buf fd / fbdev GPU fd 由本侧持有）
 #endif
 #else
-#error "OpenGL/GLES backend: Linux 仅接通 Wayland EGL（GL/GLES）/ X11 EGL（GL）/ DRM-GBM GLES"
+#error "OpenGL/GLES backend: Linux 仅接通 Wayland EGL（GL/GLES）/ X11 EGL（GL）/ DRM-GBM GLES / fbdev-GBM GLES"
 #endif
 #include "gl_shaders.h"
 #include <string.h>
@@ -79,6 +86,10 @@ import kwik.platform.x11_window;    // X11NativeHandle（Display* + Window）
 #if defined(KWIK_GL_LINUX_DRM_GBM)
 import kwik.platform.window;        // PlatformWindow（RenderThread 在 DRM 构建把 &window_ 传入）
 import kwik.platform.drm_window;    // PlatformWindowDRM / AsDrmWindow / GetDeviceFd / PresentDmabuf
+#endif
+#if defined(KWIK_GL_LINUX_FBDEV)
+import kwik.platform.window;        // PlatformWindow（RenderThread 在 FBDEV 构建把 &window_ 传入）
+import kwik.platform.fbdev_window;  // PlatformWindowFBDev / AsFbdevWindow / PresentPixels
 #endif
 
 #if defined(KWIK_RENDER_GLES)
@@ -190,9 +201,10 @@ bool loadWlEglWindowApi(WlEglWindowApi &api) {
 }
 #endif
 
-#if defined(KWIK_GL_LINUX_DRM_GBM)
-// DRM-GBM：运行时 dlopen libgbm（不链 -lgbm；BSP vendor libmali 的 libgbm
-// 封装与 Mesa libgbm 都导出同名入口），结构体仅前向声明，保持最小 API 面。
+#if defined(KWIK_GL_LINUX_GBM)
+// Linux GBM（DRM-GBM / fbdev-GBM）：运行时 dlopen libgbm（不链 -lgbm；BSP
+// vendor libmali 的 libgbm 封装与 Mesa libgbm 都导出同名入口），结构体仅前向
+// 声明，保持最小 API 面。
 struct gbm_device;
 struct gbm_surface;
 struct gbm_bo;
@@ -208,6 +220,10 @@ struct GbmApi {
     std::uint32_t (*boGetStride)(gbm_bo *) = nullptr;
     std::uint32_t (*boGetOffset)(gbm_bo *, int) = nullptr;
     std::uint64_t (*boGetModifier)(gbm_bo *) = nullptr;
+    // fbdev-GBM：把 swap 后的 front BO 映射到 CPU 后拷入 /dev/fb0（Mesa/vendor libgbm 均导出）
+    void *(*boMap)(gbm_bo *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+                   std::uint32_t *, void **) = nullptr;
+    void (*boUnmap)(gbm_bo *, void *) = nullptr;
 };
 
 bool loadGbmApi(GbmApi &api) {
@@ -219,12 +235,17 @@ bool loadGbmApi(GbmApi &api) {
         fn = reinterpret_cast<Fn>(dlsym(lib, name));
         return fn != nullptr;
     };
-    return load(api.createDevice, "gbm_create_device") && load(api.destroyDevice, "gbm_device_destroy") &&
-           load(api.surfaceCreate, "gbm_surface_create") && load(api.surfaceDestroy, "gbm_surface_destroy") &&
-           load(api.surfaceLockFrontBuffer, "gbm_surface_lock_front_buffer") &&
-           load(api.surfaceReleaseBuffer, "gbm_surface_release_buffer") && load(api.boGetFd, "gbm_bo_get_fd") &&
-           load(api.boGetStride, "gbm_bo_get_stride") && load(api.boGetOffset, "gbm_bo_get_offset") &&
-           load(api.boGetModifier, "gbm_bo_get_modifier");
+    if (!(load(api.createDevice, "gbm_create_device") && load(api.destroyDevice, "gbm_device_destroy") &&
+          load(api.surfaceCreate, "gbm_surface_create") && load(api.surfaceDestroy, "gbm_surface_destroy") &&
+          load(api.surfaceLockFrontBuffer, "gbm_surface_lock_front_buffer") &&
+          load(api.surfaceReleaseBuffer, "gbm_surface_release_buffer") && load(api.boGetFd, "gbm_bo_get_fd") &&
+          load(api.boGetStride, "gbm_bo_get_stride") && load(api.boGetOffset, "gbm_bo_get_offset") &&
+          load(api.boGetModifier, "gbm_bo_get_modifier")))
+        return false;
+    // fbdev 呈现所需，允许缺失（DRM-GBM 路径不使用）；由 fbdev 分支独立校验
+    load(api.boMap, "gbm_bo_map");
+    load(api.boUnmap, "gbm_bo_unmap");
+    return true;
 }
 
 // GBM 常量按 fourcc/flag 原值定义，避免 render 依赖 sysroot 的 gbm.h
@@ -232,6 +253,7 @@ constexpr std::uint32_t kGbmFormatArgb8888 = 0x34325241u;    // 'AR24'（KMS 侧
 constexpr std::uint32_t kGbmBoUseScanout = 1u << 0;
 constexpr std::uint32_t kGbmBoUseRendering = 1u << 2;
 constexpr std::uint32_t kGbmBoUseLinear = 1u << 4;    // libmali hook 对不支持 flag 会自动去掉重试
+constexpr std::uint32_t kGbmBoTransferRead = 1u << 0;    // GBM_BO_TRANSFER_READ
 constexpr std::uint64_t kDrmFormatModInvalid = (1ULL << 56) - 1;
 #endif
 
@@ -346,14 +368,23 @@ struct GLBackend::Impl {
 #if defined(KWIK_RENDER_X11)
     unsigned long x11Window_ = 0;           // X11 Window XID（resize 时重建 EGLSurface 以匹配新窗口尺寸）
 #endif
-#if defined(KWIK_GL_LINUX_DRM_GBM)
-    // ── Linux DRM-GBM GLES context ────────────────────────────────
+#if defined(KWIK_GL_LINUX_GBM)
+    // ── Linux GBM GLES context（DRM-GBM / fbdev-GBM 共用渲染路径）────────
     GbmApi gbm_;                          // libgbm 入口表（dlopen，渲染线程持有）
+#if defined(KWIK_GL_LINUX_DRM_GBM)
     gbm_device *gbmDevice_ = nullptr;     // 由 PlatformWindowDRM 的设备 fd 创建
     gbm_surface *gbmSurface_ = nullptr;   // EGL window surface 的 GBM 后端缓冲
     PlatformWindowDRM *drmWindow_ = nullptr;    // KMS 扫描输出端（平台持有 mode/翻页）
     bool drmPresentLogged_ = false;       // 首帧打印 bo 参数（fd/stride/offset/modifier）
     bool drmPresentErrorLogged_ = false;  // 翻页失败限频日志
+#else
+    gbm_device *gbmDevice_ = nullptr;     // fbdev：本侧打开 GPU 设备节点后创建
+    gbm_surface *gbmSurface_ = nullptr;   // EGL window surface 的 GBM 后端缓冲
+    PlatformWindowFBDev *fbWindow_ = nullptr;    // /dev/fb0 输出端（平台持有映射）
+    int fbdevDrmFd_ = -1;                 // fbdev-GBM 仅用于创建 GBM/EGL 离屏上下文
+    bool fbPresentLogged_ = false;        // 首帧打印 GBM bo 映射参数
+    bool fbPresentErrorLogged_ = false;   // 拷贝失败限频日志
+#endif
 #endif
 #endif
 
@@ -616,7 +647,7 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
     return true;
 #elif defined(KWIK_GL_LINUX_EGL)
     // 原生句柄/显示连接选择：Wayland = wl_surface*；X11 = X11NativeHandle*；
-    // DRM-GBM = PlatformWindow*（RenderThread 在 KWIK_RENDER_DRM 构建下发 &window_）
+    // DRM-GBM / fbdev-GBM = PlatformWindow*（RenderThread 在对应构建下发 &window_）
 #if defined(KWIK_RENDER_WAYLAND)
     wlSurface_ = static_cast<wl_surface *>(nativeHandle);
     if (!wlSurface_) {
@@ -660,6 +691,38 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
         return false;
     }
     void *nativeDisplay = static_cast<void *>(gbmDevice_);
+#elif defined(KWIK_GL_LINUX_FBDEV)
+    // fbdev-GBM：输出端是 PlatformWindowFBDev 的 /dev/fb0 映射；GPU 渲染仍走
+    // EGL/GBM 离屏 surface（本侧打开 /dev/dri/card* 创建 gbm_device，不接管 KMS）
+    auto *platformWindow = static_cast<PlatformWindow *>(nativeHandle);
+    fbWindow_ = platformWindow ? AsFbdevWindow(platformWindow) : nullptr;
+    if (!fbWindow_) {
+        Log::error("[GL] initialize: nativeHandle 不是 PlatformWindowFBDev（RenderThread 未下发窗口）");
+        return false;
+    }
+    if (!loadGbmApi(gbm_)) {
+        Log::error("[GL] 加载 libgbm 失败（缺少 libgbm.so.1 或必要 GBM 入口）");
+        return false;
+    }
+    if (!gbm_.boMap || !gbm_.boUnmap) {
+        Log::error("[GL] libgbm 缺少 gbm_bo_map/unmap（fbdev 呈现所需）");
+        return false;
+    }
+    for (int i = 0; i < 10 && fbdevDrmFd_ < 0; ++i) {
+        const std::string path = "/dev/dri/card" + std::to_string(i);
+        fbdevDrmFd_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    }
+    if (fbdevDrmFd_ < 0) fbdevDrmFd_ = ::open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+    if (fbdevDrmFd_ < 0) {
+        Log::error("[GL] fbdev: 打不开 /dev/dri/card* 或 /dev/dri/renderD128: {}", std::strerror(errno));
+        return false;
+    }
+    gbmDevice_ = gbm_.createDevice(fbdevDrmFd_);
+    if (!gbmDevice_) {
+        Log::error("[GL] fbdev: gbm_create_device 失败 (fd={})", fbdevDrmFd_);
+        return false;
+    }
+    void *nativeDisplay = static_cast<void *>(gbmDevice_);
 #endif
     if (!loadEglApi(egl_)) {
         Log::error("[GL] 加载 libEGL 失败（缺少 libEGL.so.1 或必要 EGL 入口）");
@@ -673,7 +736,7 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
     const EGLenum eglPlatform = EGL_PLATFORM_WAYLAND_KHR;
 #elif defined(KWIK_RENDER_X11)
     const EGLenum eglPlatform = EGL_PLATFORM_X11_KHR;
-#elif defined(KWIK_GL_LINUX_DRM_GBM)
+#elif defined(KWIK_GL_LINUX_DRM_GBM) || defined(KWIK_GL_LINUX_FBDEV)
     const EGLenum eglPlatform = EGL_PLATFORM_GBM_KHR;
 #endif
     // 平台显示优先：EGL 1.5 核心 → EGL_EXT_platform_base；部分 BSP 驱动（如
@@ -774,8 +837,8 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
     eglSurface_ = egl_.createWindowSurface(
         eglDisplay_, eglConfig_,
         reinterpret_cast<EGLNativeWindowType>(static_cast<std::uintptr_t>(x11->window)), nullptr);
-#elif defined(KWIK_GL_LINUX_DRM_GBM)
-    // DRM-GBM：GBM surface（ARGB8888，与 EGL alpha=8 配置对齐）作为
+#elif defined(KWIK_GL_LINUX_DRM_GBM) || defined(KWIK_GL_LINUX_FBDEV)
+    // DRM-GBM / fbdev-GBM：GBM surface（ARGB8888，与 EGL alpha=8 配置对齐）作为
     // EGL window surface 后端；Mali 不支持 LINEAR flag 时由 libmali hook 自动重试
     gbmSurface_ = gbm_.surfaceCreate(gbmDevice_, static_cast<std::uint32_t>(targetW_),
                                      static_cast<std::uint32_t>(targetH_), kGbmFormatArgb8888,
@@ -828,7 +891,10 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
         Log::error("[GL] eglMakeCurrent 失败 (eglError=0x{:x})", static_cast<unsigned>(egl_.getError()));
         return false;
     }
-#if !defined(KWIK_GL_LINUX_DRM_GBM)
+#if defined(KWIK_GL_LINUX_FBDEV)
+    // fbdev 输出是 CPU 拷贝（单缓冲直扫、无页翻转同步），不再叠加 EGL 垂直同步等待
+    if (egl_.swapInterval) egl_.swapInterval(eglDisplay_, 0);
+#elif !defined(KWIK_GL_LINUX_DRM_GBM)
     // 与 Vulkan FIFO 一致：开启垂直同步（驱动不支持时忽略）；DRM-GBM 的节奏由
     // PresentDmabuf 同步等待 KMS 页翻转保证，不依赖 eglSwapInterval
     if (egl_.swapInterval) egl_.swapInterval(eglDisplay_, 1);
@@ -874,7 +940,7 @@ void GLBackend::Impl::destroyContext() {
         if (eglWindow_ && wlEgl_.destroy) wlEgl_.destroy(eglWindow_);
         eglWindow_ = nullptr;
 #endif
-#if defined(KWIK_GL_LINUX_DRM_GBM)
+#if defined(KWIK_GL_LINUX_GBM)
         // GBM surface 在 EGL surface 之后销毁（EGL surface 先释放对 GBM 缓冲的引用）
         if (gbmSurface_ && gbm_.surfaceDestroy) gbm_.surfaceDestroy(gbmSurface_);
         gbmSurface_ = nullptr;
@@ -886,14 +952,24 @@ void GLBackend::Impl::destroyContext() {
 #if defined(KWIK_RENDER_WAYLAND)
     wlSurface_ = nullptr;
 #endif
-#if defined(KWIK_GL_LINUX_DRM_GBM)
+#if defined(KWIK_GL_LINUX_GBM)
     // GBM device 在 EGL display 终止/线程释放之后销毁
     if (gbmDevice_ && gbm_.destroyDevice) gbm_.destroyDevice(gbmDevice_);
     gbmDevice_ = nullptr;
     gbmSurface_ = nullptr;
+#if defined(KWIK_GL_LINUX_DRM_GBM)
     drmWindow_ = nullptr;
     drmPresentLogged_ = false;
     drmPresentErrorLogged_ = false;
+#else
+    if (fbdevDrmFd_ >= 0) {
+        ::close(fbdevDrmFd_);
+        fbdevDrmFd_ = -1;
+    }
+    fbWindow_ = nullptr;
+    fbPresentLogged_ = false;
+    fbPresentErrorLogged_ = false;
+#endif
 #endif
     eglConfig_ = nullptr;
     eglSwapErrorLogged_ = false;
@@ -2069,6 +2145,51 @@ bool GLBackend::present() {
         return false;
     }
     impl_->drmPresentErrorLogged_ = false;
+#elif defined(KWIK_GL_LINUX_FBDEV)
+    // fbdev-GBM：锁定 EGL swap 后的 front buffer，映射 CPU 后整帧拷入
+    // PlatformWindowFBDev 持有的 /dev/fb0 mmap；单缓冲直扫，无页翻转等待
+    if (!impl_->gbm_.surfaceLockFrontBuffer || !impl_->gbm_.surfaceReleaseBuffer || !impl_->gbm_.boMap ||
+        !impl_->gbm_.boUnmap || !impl_->gbmSurface_ || !impl_->fbWindow_)
+        return false;
+    auto *bo = impl_->gbm_.surfaceLockFrontBuffer(impl_->gbmSurface_);
+    if (!bo) {
+        if (!impl_->fbPresentErrorLogged_) {
+            impl_->fbPresentErrorLogged_ = true;
+            Log::error("[GL] FBDev: gbm_surface_lock_front_buffer 返回空");
+        }
+        return false;
+    }
+    std::uint32_t mapStride = 0;
+    void *mapData = nullptr;
+    void *mapped = impl_->gbm_.boMap(bo, 0, 0, static_cast<std::uint32_t>(impl_->targetW_),
+                                     static_cast<std::uint32_t>(impl_->targetH_), kGbmBoTransferRead, &mapStride,
+                                     &mapData);
+    if (!mapped) {
+        impl_->gbm_.surfaceReleaseBuffer(impl_->gbmSurface_, bo);
+        if (!impl_->fbPresentErrorLogged_) {
+            impl_->fbPresentErrorLogged_ = true;
+            Log::error("[GL] FBDev: gbm_bo_map 返回空（{}x{}）", impl_->targetW_, impl_->targetH_);
+        }
+        return false;
+    }
+    if (!impl_->fbPresentLogged_) {
+        impl_->fbPresentLogged_ = true;
+        const std::uint32_t boStride = impl_->gbm_.boGetStride ? impl_->gbm_.boGetStride(bo) : 0;
+        Log::info("[GL] FBDev present: bo stride={} map_stride={} {}x{} -> /dev/fb0", boStride, mapStride,
+                  impl_->targetW_, impl_->targetH_);
+    }
+    const bool ok = impl_->fbWindow_->PresentPixels(static_cast<const std::uint8_t *>(mapped), impl_->targetW_,
+                                                    impl_->targetH_, static_cast<int>(mapStride));
+    impl_->gbm_.boUnmap(bo, mapData);
+    impl_->gbm_.surfaceReleaseBuffer(impl_->gbmSurface_, bo);
+    if (!ok) {
+        if (!impl_->fbPresentErrorLogged_) {
+            impl_->fbPresentErrorLogged_ = true;
+            Log::error("[GL] FBDev: PresentPixels 失败（尺寸与 /dev/fb0 不一致或写失败）");
+        }
+        return false;
+    }
+    impl_->fbPresentErrorLogged_ = false;
 #endif
 #endif
     return true;

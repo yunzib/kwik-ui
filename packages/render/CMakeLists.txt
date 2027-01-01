@@ -96,12 +96,13 @@ if(KWIK_RENDER_OPENGL OR KWIK_RENDER_GLES)
             "KWIK_RENDER_GLES 仅支持 Linux 嵌入式 EGL（当前系统: ${CMAKE_SYSTEM_NAME}）")
     endif()
     # Linux profile 接线范围：桌面 GL = Wayland EGL / X11 EGL；嵌入式 GLES =
-    # Wayland EGL / DRM-GBM（EGLFS 待后续），避免配出“能编但跑不了”的组合。
+    # Wayland EGL / DRM-GBM / fbdev-GBM（EGLFS 待后续），避免配出“能编但跑不了”的组合。
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
         if(KWIK_RENDER_GLES AND NOT KWIK_PLATFORM_BACKEND STREQUAL "wayland"
-           AND NOT KWIK_PLATFORM_BACKEND STREQUAL "drm")
+           AND NOT KWIK_PLATFORM_BACKEND STREQUAL "drm"
+           AND NOT KWIK_PLATFORM_BACKEND STREQUAL "fbdev")
             message(FATAL_ERROR
-                "Linux GLES 3.0 profile 仅接通 Wayland EGL / DRM-GBM（当前平台后端: ${KWIK_PLATFORM_BACKEND}）")
+                "Linux GLES 3.0 profile 仅接通 Wayland EGL / DRM-GBM / fbdev-GBM（当前平台后端: ${KWIK_PLATFORM_BACKEND}）")
         endif()
         if(KWIK_RENDER_OPENGL AND NOT KWIK_PLATFORM_BACKEND STREQUAL "wayland"
            AND NOT KWIK_PLATFORM_BACKEND STREQUAL "x11")
@@ -196,6 +197,9 @@ elseif(KWIK_PLATFORM_BACKEND STREQUAL "x11")
     # 显式 include <vulkan/vulkan_xlib.h>，其余 WSI 源不接触 Xlib 头。
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_DRM=1)
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "fbdev")
+    # fbdev 输出：GLES 后端经 GBM/EGL 离屏渲染后拷入 /dev/fb0（运行时 dlopen libgbm/libEGL）
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_FBDEV=1)
 endif()
 
 # ── Slang 着色器编译（Vulkan 路径；GL/GLES 后续使用预生成 GLSL/ESSL 头）──

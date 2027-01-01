@@ -43,9 +43,10 @@ import std;
 RenderThread::RenderThread(PlatformWindow &window, const RenderThreadConfig &config) :
     window_(window), config_(config) {
     // 获取原生窗口句柄（必须在主线程调用）
-#if defined(KWIK_RENDER_DRM)
-    // DRM surfaceless：窗口本身就是扫描输出端（KMS），把窗口对象下发给
-    // VulkanContext（AsDrmWindow 取 fd/PresentDmabuf），没有 wl_surface/HWND
+#if defined(KWIK_RENDER_DRM) || defined(KWIK_RENDER_FBDEV)
+    // DRM / fbdev：窗口本身就是扫描输出端（KMS 翻页 / fbdev 拷贝），把窗口对象
+    // 下发给渲染后端（AsDrmWindow 取 fd/PresentDmabuf；AsFbdevWindow 取 PresentPixels），
+    // 没有 wl_surface/HWND
     nativeHandle_ = static_cast<void *>(&window_);
 #else
     nativeHandle_ = window_.GetNativeHandle();
