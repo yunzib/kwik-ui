@@ -41,8 +41,6 @@
 
 #include "kwik/std_umbrella.h"
 
-#include "kwik/compat.h"    // kwik::fs（GCC7 experimental ↔ std::filesystem）
-
 class KwikRuntime {
 public:
     /** @brief 运行配置（与 Application::RunConfig 的树相关字段同构，每运行时一份） */
@@ -244,7 +242,9 @@ private:
     bool teardownDone_ = false;         // teardown 幂等防护
     WindowInsets insets_{};              // 平台 insets（安全区 + 键盘高度；布局视口收缩用）
     std::chrono::steady_clock::time_point lastFileCheck_;    // HMR 上次轮询时间戳
-    std::unordered_map<std::string, kwik::fs::file_time_type> fileWatchCache_;    // HMR 文件时间戳缓存
+    // HMR 文件时间戳缓存（存 file_time_type 的 tick 计数，避免接口单元在模块
+    // purview 引入 compat.h 与消费者 TU 的同名内联函数冲突；实现侧再经 kwik::fs 转换）
+    std::unordered_map<std::string, std::int64_t> fileWatchCache_;
     std::atomic<std::int64_t> dataStampNs_{0};    // 最近宿主数据写入时刻（ns；取走即清）
     std::chrono::steady_clock::time_point lastGcSample_{};    // GC 堆统计上次采样时刻
     // dev 模式 JS 对象计数日志（5s 节流）上次输出时刻与快照基线

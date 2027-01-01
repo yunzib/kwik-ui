@@ -1,10 +1,16 @@
-# Buildroot + DRM（ARM Linux）
+# KwiK UI Linux ARM DRM Vulkan 开发指南
 
-> 场景：不运行 Weston，应用直接接管 `/dev/dri/card0`，KMS 直出 + Vulkan
-> surfaceless dma-buf 零拷贝。参考设备 RK3566 泰山派（DSI-1 480×800@60），
-> Buildroot 2024.02 / kernel 6.1.141 / Mesa PanVK 24.3.4。
-> 设备与 SDK 基线见[总览](Linux%20ARM%20移植指南.md) §1；Weston 路线见
-> [Buildroot + Weston](Linux%20ARM%20Buildroot-Weston.md)。
+> 文档导航：[docs/README.md](../README.md) · [平台与后端支持矩阵](../平台与后端支持矩阵.md) · [Linux ARM 开发指南](Linux%20ARM%20开发指南.md)
+>
+> 适用组合：**DRM/KMS 裸屏直出 + Vulkan（surfaceless + dma-buf 零拷贝）**
+> 参考设备：RK3566 泰山派（Buildroot 2024.02 / kernel 6.1.141 / Mesa PanVK 24.3.4 / DSI-1 480×800@60）
+> 其他组合：[Weston Vulkan](Linux%20ARM%20Weston%20Vulkan%20开发指南.md) ·
+> [Weston GLES 3.0](Linux%20ARM%20Weston%20GLES%20开发指南.md) · [DRM GLES 3.0](Linux%20ARM%20DRM%20GLES%20开发指南.md)
+>
+> 设备与 SDK 基线见 [Linux ARM 开发指南](Linux%20ARM%20开发指南.md) §2；PanVK 前置见
+> [Linux ARM Panfrost-PanVK](Linux%20ARM%20Panfrost-PanVK.md)。当前测试基线固件可能没有
+> `libvulkan.so.1`；若设备无法提供 Vulkan loader/PanVK ICD，请改用
+> [Linux ARM DRM GLES 3.0 开发指南](Linux%20ARM%20DRM%20GLES%20开发指南.md)（vendor libmali + libgbm，不依赖 Vulkan）。
 
 ## 1. 完成状态
 
@@ -15,8 +21,8 @@
 | Vulkan dma-buf 零拷贝 | 已完成 | 3× `B8G8R8A8_UNORM` + `DRM_FORMAT_MOD_LINEAR` 外部内存，导出 fd/stride/offset |
 | 触摸输入 | 已完成 | evdev 单主触点，`EVIOCGABS` 量程映射到面板像素 |
 | 键盘输入 | 代码就绪 | 与 Wayland 共用 `packages/platform/src/input_evdev.h` 键表；设备无 USB 键盘，未实测 |
-| 新示例 | 已完成 | `examples/external-linux-arm-drm/`（不改 Wayland 示例） |
-| 构建 | 已完成 | preset `linux-aarch64-drm`，独立 `build-aarch64-drm/` 与安装前缀 |
+| 示例 | 已完成 | `examples/external-linux-arm-drm/`（Vulkan；GLES 路线见独立指南） |
+| 构建 | 已完成 | preset `linux-aarch64-drm`，独立构建树与安装前缀 |
 
 ## 2. 架构与职责
 
@@ -123,6 +129,7 @@ cmake --build build-aarch64-drm -j"$(nproc)"
   `VK_ICD_FILENAMES=/root/kwik/panvk243/icd.json ./kwik-demo-linux-arm-drm`。
 - 显示链路自检：`kwik-demo-linux-arm-drm --kms-probe`（不启 Vulkan，彩条 6 秒）。
 
+
 ## 6. 实测基线（2026-12-13）
 
 | 指标 | 数值 | 条件 |
@@ -154,3 +161,10 @@ cmake --build build-aarch64-drm -j"$(nproc)"
 - 单主触点（多点手势后续）；无系统 IME，文本输入依赖软键盘注入。
 - 仅支持 `DRM_FORMAT_MOD_LINEAR`；能力不足时初始化直接报错。
 - 帧率与长时间稳定性（10 分钟连续翻页/泄漏）尚未做专项测试。
+
+
+## 相关指南
+
+- 不依赖 Vulkan：见 [DRM GLES 3.0 开发指南](Linux%20ARM%20DRM%20GLES%20开发指南.md)（vendor libmali + libgbm/EGL）。
+- 有 Weston 桌面：见 [Weston Vulkan 开发指南](Linux%20ARM%20Weston%20Vulkan%20开发指南.md) / [Weston GLES 3.0 开发指南](Linux%20ARM%20Weston%20GLES%20开发指南.md)。
+- 返回总览：[Linux ARM 开发指南](Linux%20ARM%20开发指南.md)

@@ -1,6 +1,8 @@
 # KwiK UI HarmonyOS 开发指南
 
-> 面向应用开发者的 HarmonyOS 集成手册。框架在鸿蒙上走 **cxx17 快照线**
+> 文档导航：[docs/README.md](README.md) · [平台与后端支持矩阵](平台与后端支持矩阵.md)
+
+> 面向应用开发者的 HarmonyOS 集成指南。框架在鸿蒙上走 **cxx17 快照线**
 > （`packages_gen17/`，经典头/TU，零模块零转译零 Python），形态 = **ArkTS
 > 薄壳 + native 自绘**：
 >

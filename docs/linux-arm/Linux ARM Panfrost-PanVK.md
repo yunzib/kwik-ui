@@ -502,11 +502,13 @@ swapchain 全部成功、demo 首帧可见。固件尚未包含 24.3.4，待重�
 
 ## 第 2 部分：Weston 与 DRM 验证（已完成）
 
-- Weston 首帧与触摸：见 [Buildroot + Weston](Linux%20ARM%20Buildroot-Weston.md)
+- Weston 首帧与触摸：见 [Linux ARM Weston Vulkan 开发指南](Linux%20ARM%20Weston%20Vulkan%20开发指南.md)
   第 2/3 部分（24.3.4 staging ICD + `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1`）。
 - DRM/KMS 裸屏（surfaceless + dma-buf 零拷贝 + evdev）：见
-  [Buildroot + DRM](Linux%20ARM%20Buildroot-DRM.md)；2026-12-13 在同一设备
+  [Linux ARM DRM Vulkan 开发指南](Linux%20ARM%20DRM%20Vulkan%20开发指南.md)；2026-12-13 在同一设备
   验证通过（3× linear modifier 外部图像、页翻转、触摸点击）。
+- GLES 路线不依赖 PanVK，见 [Weston GLES 开发指南](Linux%20ARM%20Weston%20GLES%20开发指南.md) /
+  [DRM GLES 开发指南](Linux%20ARM%20DRM%20GLES%20开发指南.md)。
 - 注意：固件系统 ICD 仍是 24.0.9，Wayland swapchain 与 DRM 零拷贝都需
   `VK_ICD_FILENAMES=/root/kwik/panvk243/icd.json` 指向 24.3.4 staging；
   待重编镜像固化后可去掉该变量。

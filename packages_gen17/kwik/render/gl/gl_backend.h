@@ -18,9 +18,9 @@
 /**
  * @brief OpenGL / OpenGL ES 渲染后端
  *
- * 目标 profile 由构造参数选择：
+ * 目标 profile 由构建期选项确定（两个 GL profile 互斥）：
  *  - BackendType::OpenGL   → Desktop GL 3.3 Core（Win32 WGL / Linux Wayland EGL / Linux X11 EGL）
- *  - BackendType::OpenGLES → GLES 3.0（Linux 嵌入式 EGL）
+ *  - BackendType::OpenGLES → GLES 3.0（Linux 嵌入式 Wayland EGL / DRM-GBM）
  *
  * 实现采用 GL 状态机 + 预生成 GLSL 330 / ESSL 300 着色器，复用现有 DisplayList
  * 命令语义与文本/图像资源通道；不支持的扩展能力（backdrop/G3D/流纹理）按降级处理。

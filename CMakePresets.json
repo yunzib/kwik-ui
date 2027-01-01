@@ -89,6 +89,40 @@
       }
     },
     {
+      "name": "linux-aarch64-gles",
+      "displayName": "ARM Linux aarch64（RK3566 Buildroot sysroot，Wayland + GLES 3.0）——Debug 档",
+      "description": "cxx17 快照线嵌入式 GLES 3.0：Wayland EGL + vendor libmali/Mesa GLES（KWIK_RENDER_VULKAN=OFF + KWIK_RENDER_GLES=ON）。独立构建树 build-aarch64-gles/。",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-aarch64-gles",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "TRUE",
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchain-linux-aarch64.cmake",
+        "KWIK_BUILD_STD": "cxx17",
+        "KWIK_CXX17_VERIFY": "OFF",
+        "KWIK_PLATFORM_BACKEND": "wayland",
+        "KWIK_RENDER_VULKAN": "OFF",
+        "KWIK_RENDER_GLES": "ON",
+        "KWIK_ENABLE_VIDEO": "OFF"
+      }
+    },
+    {
+      "name": "linux-aarch64-drm-gles",
+      "displayName": "ARM Linux aarch64（RK3566 Buildroot sysroot，DRM-GBM + GLES 3.0）——Debug 档",
+      "description": "cxx17 快照线嵌入式 GLES 3.0：DRM/KMS 直出 + GBM/EGL + vendor libmali/Mesa GLES（KWIK_RENDER_VULKAN=OFF + KWIK_RENDER_GLES=ON）。独立构建树 build-aarch64-drm-gles/。",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-aarch64-drm-gles",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "TRUE",
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchain-linux-aarch64.cmake",
+        "KWIK_BUILD_STD": "cxx17",
+        "KWIK_CXX17_VERIFY": "OFF",
+        "KWIK_PLATFORM_BACKEND": "drm",
+        "KWIK_RENDER_VULKAN": "OFF",
+        "KWIK_RENDER_GLES": "ON",
+        "KWIK_ENABLE_VIDEO": "OFF"
+      }
+    },
+    {
       "name": "clang",
       "displayName": "Clang 23（llvm-mingw）——cxx17 快照线（经典 TU）",
       "description": "Clang 支持 cxx17 兼容线（packages_gen17 快照）；cxx26 模块线待 Clang 反射（P2996）支持后恢复。用于交叉验证快照线在 libc++/Clang 下的可移植性。",
@@ -126,6 +160,14 @@
     {
       "name": "linux-aarch64-drm",
       "configurePreset": "linux-aarch64-drm"
+    },
+    {
+      "name": "linux-aarch64-gles",
+      "configurePreset": "linux-aarch64-gles"
+    },
+    {
+      "name": "linux-aarch64-drm-gles",
+      "configurePreset": "linux-aarch64-drm-gles"
     },
     {
       "name": "clang",

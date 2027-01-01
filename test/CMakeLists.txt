@@ -136,7 +136,7 @@ if(KWIK_BUILD_TESTS)
     # 合成器，CI 用 weston headless + lavapipe）；用 ctest -L golden 单独跑。
     # 依赖 example 目标：仅 TESTS=ON/EXAMPLES=OFF 时自动跳过。
     option(KWIK_GOLDEN_TESTS "Register golden image regression (needs Vulkan/GL + window system)" ON)
-    if(KWIK_GOLDEN_TESTS AND (KWIK_RENDER_VULKAN OR KWIK_RENDER_OPENGL) AND TARGET example)
+    if(KWIK_GOLDEN_TESTS AND (KWIK_RENDER_VULKAN OR KWIK_RENDER_OPENGL OR KWIK_RENDER_GLES) AND TARGET example)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
             if(KWIK_RENDER_VULKAN)
@@ -154,6 +154,16 @@ if(KWIK_BUILD_TESTS)
                                  ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tools/golden.py
                                  --exe $<TARGET_FILE:example> --backend gl)
                 set_tests_properties(golden_images_gl PROPERTIES
+                    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+                    LABELS golden
+                    TIMEOUT 1800)
+            endif()
+            if(KWIK_RENDER_GLES)
+                add_test(NAME golden_images_gles
+                         COMMAND ${CMAKE_COMMAND} -E env KWIK_RENDER_BACKEND=gles
+                                 ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tools/golden.py
+                                 --exe $<TARGET_FILE:example> --backend gles)
+                set_tests_properties(golden_images_gles PROPERTIES
                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
                     LABELS golden
                     TIMEOUT 1800)

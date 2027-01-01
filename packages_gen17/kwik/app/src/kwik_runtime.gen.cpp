@@ -1095,14 +1095,15 @@ void KwikRuntime::pollHotReload() {
         std::error_code ec;
         auto mtime = kwik::fs::last_write_time(path, ec);
         if (ec) continue;
+        const auto mtimeKey = static_cast<std::int64_t>(mtime.time_since_epoch().count());
 
         auto it = fileWatchCache_.find(path);
-        if (it != fileWatchCache_.end() && it->second != mtime) {
-            it->second = mtime;
+        if (it != fileWatchCache_.end() && it->second != mtimeKey) {
+            it->second = mtimeKey;
             onHotReloadTriggered(path);
             return;    // 一次只处理一个变更
         }
-        fileWatchCache_[path] = mtime;
+        fileWatchCache_[path] = mtimeKey;
     }
 }
 
@@ -1192,7 +1193,8 @@ void KwikRuntime::onHotReloadTriggered(const std::string &path) {
     fileWatchCache_.clear();
     for (const auto &p : jsCtx_.loadedModuleFiles()) {
         std::error_code ec;
-        fileWatchCache_[p] = kwik::fs::last_write_time(p, ec);
+        auto mtime = kwik::fs::last_write_time(p, ec);
+        fileWatchCache_[p] = static_cast<std::int64_t>(mtime.time_since_epoch().count());
     }
 
     // 强制全屏重绘

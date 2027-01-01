@@ -31,7 +31,7 @@ set(CMAKE_EXPERIMENTAL_MAPPED_PACKAGE_INFO "ababa1b5-7099-495f-a9cd-e22d38f274f2
 set(CMAKE_EXPERIMENTAL_GENERATE_SBOM "ca494ed3-b261-4205-a01f-603c95e4cae0")
 
 # 版本语义自 v0.1.0 启动（定版锚点，回滚/分界用）
-project(KwiKUI VERSION 0.6.57 LANGUAGES C CXX)
+project(KwiKUI VERSION 0.6.58 LANGUAGES C CXX)
 
 # ── 安装前缀（默认 <构建树>/install：哪里构建，就安装哪里）──
 # 必须在 project() 之后用 INITIALIZED_TO_DEFAULT 门控：GNUInstallDirs
@@ -198,9 +198,6 @@ if(KWIK_BUILD_STD STREQUAL "cxx17")
     return()
 endif()
 
-# ── 构建工具（始终构建）──
-add_subdirectory(tools)
-
 # ==================== 三方依赖（统一入口）====================
 # 快照内嵌：全部三方源码随主仓分发，克隆即编译（提取规则见 third_party/README.md）
 include(cmake/Dependencies.cmake)
@@ -219,6 +216,12 @@ include(cmake/probes.cmake)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     add_compile_options(-freflection)
 endif()
+
+# ── 构建工具（始终构建）──
+# 放在 -freflection 之后：tools 若先于旗标挂载，会生成缺少该旗标的
+# std 模块目标（__cmake_cxx_std_26 落在首个 C++26 目标所在目录），
+# 导致 std::meta 缺失；同时需在三方依赖之后才能链接 qjs。
+add_subdirectory(tools)
 
 
 ################################## 项目配置 ######################################
@@ -315,6 +318,8 @@ install(FILES
     "$<TARGET_FILE:qjs-libc>"
     DESTINATION lib
 )
+# 跳过三方库编译时，补齐原本由上游 install 规则安装的静态库与生成头
+kwik_install_thirdparty_artifacts()
 # ==================== CMake Config ====================
 include(CMakePackageConfigHelpers)
 configure_package_config_file(

@@ -1,13 +1,17 @@
-# Buildroot + Weston（ARM Linux）
+# KwiK UI Linux ARM Weston Vulkan 开发指南
 
-> 场景：Buildroot 系统已运行 Weston（合成器），KwiK 以普通 Wayland 客户端出窗口。
-> 当前参考设备：RK3566 泰山派（Buildroot 2024.02 / Weston 14 / 480×800 / 仅触摸），
-> 完整基线见[总览](Linux%20ARM%20移植指南.md) §1；换设备只替换 sysroot 路径、依赖版本与屏幕参数。
+> 文档导航：[docs/README.md](../README.md) · [平台与后端支持矩阵](../平台与后端支持矩阵.md) · [Linux ARM 开发指南](Linux%20ARM%20开发指南.md)
 >
-> 推进方式：**第 1 部分 环境与依赖（本文）→ 第 2 部分 交叉构建 → 第 3 部分 首帧与触摸 → 第 4 部分 屏幕适配**。
-> 每部分执行完再进入下一部分。
+> 适用组合：**Buildroot Weston（Wayland 客户端）+ Vulkan / PanVK**
+> 参考设备：RK3566 泰山派（Buildroot 2024.02 / kernel 6.1.141 / Weston 14.0.2 / DSI-1 480×800@60）
+> 其他组合：[Weston GLES 3.0](Linux%20ARM%20Weston%20GLES%20开发指南.md) ·
+> [DRM Vulkan](Linux%20ARM%20DRM%20Vulkan%20开发指南.md) · [DRM GLES 3.0](Linux%20ARM%20DRM%20GLES%20开发指南.md)
+>
+> 完整设备与 SDK 基线见 [Linux ARM 开发指南](Linux%20ARM%20开发指南.md) §2；换设备只替换 sysroot 路径、依赖版本与屏幕参数。
+> PanVK 内核/Mesa/ICD staging 细节见 [Panfrost + PanVK](Linux%20ARM%20Panfrost-PanVK.md)，Rockchip SDK 命令见
+> [Rockchip SDK 构建命令](Rockchip%20SDK%20构建命令.md)。
 
-## 第 1 部分：环境与依赖
+## 1. 适用场景与前置条件
 
 ### 1.1 确认 SDK 输出与设备一致
 
@@ -213,9 +217,9 @@ sed -i 's/^max-width=400/max-width=0.9/; s/^text-scale=1.5/text-scale=1.0/; \
 `02-desktop.ini` 把 `panel-position` 改为 `none`（或应用侧走 xdg_toplevel
 fullscreen），把 480×800 全部让给应用。
 
-## 第 2 部分：交叉构建、部署与实测效果
+## 2. 构建 SDK、部署与实测效果
 
-> 最短路径摘要；SDK 构建细节见[移植指南](Linux%20ARM%20移植指南.md) §2，
+> 最短路径摘要；SDK 构建细节见[Linux ARM 开发指南](Linux%20ARM%20开发指南.md) §2，
 > Mesa/PanVK 升级细节见 [Panfrost + PanVK](Linux%20ARM%20Panfrost-PanVK.md) §1.8–1.9。
 
 ### 2.1 构建与部署（摘要）
@@ -281,7 +285,8 @@ XDG_RUNTIME_DIR=/var/run XDG_PICTURES_DIR=/root/kwik/pics weston-screenshooter
 
 > 该补丁仅用于调试/文档取图，产品镜像不要带。
 
-## 第 3 部分：首帧与触摸
+
+## 3. 首帧与触摸
 
 > 第 2 部分已把二进制、`ui.js` 与 `fonts/` 部署到 `/root/kwik/`；本部分在
 > 设备上验证窗口、渲染与输入。命令在设备串口/SSH 执行。
@@ -342,7 +347,7 @@ seat 带 keyboard 时，后端用 evdev 键码表翻译为框架键事件（US �
 | `Output capture error: unauthorized` | stock screenshooter 只授权 Super+S 客户端 | 用 2.4 的开发补丁重编 `libexec_weston.so`（仅调试镜像） |
 | 有窗口但无内容 | JS/字体路径不对 | 看 `[demo] js/fonts` 日志；资源与 exe 同目录部署 |
 
-## 第 4 部分：屏幕适配
+## 4. 屏幕适配
 
 ### 4.1 密度模型
 
@@ -382,3 +387,9 @@ seat 带 keyboard 时，后端用 evdev 键码表翻译为框架键事件（US �
 放进 rootfs overlay（`.../fs-overlay/`），并用 `/etc/init.d/S99kwik` 在
 Weston 之后启动，详见总览 §2.4。
 
+
+## 相关指南
+
+- 本机无 Vulkan loader/ICD 或不想部署 PanVK 时：走 [Weston GLES 3.0 开发指南](Linux%20ARM%20Weston%20GLES%20开发指南.md)（vendor libmali，不依赖 Vulkan）。
+- 无合成器全屏直出：见 [DRM Vulkan 开发指南](Linux%20ARM%20DRM%20Vulkan%20开发指南.md) / [DRM GLES 开发指南](Linux%20ARM%20DRM%20GLES%20开发指南.md)。
+- 返回总览：[Linux ARM 开发指南](Linux%20ARM%20开发指南.md)

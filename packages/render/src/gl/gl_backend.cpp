@@ -1,5 +1,6 @@
 // ============================================================================
-// GL 渲染后端实现：Win32 WGL / Linux Wayland EGL / Linux X11 EGL + 共享 GL 状态机 / 预生成 GLSL 330 / ESSL 300
+// GL 渲染后端实现：Win32 WGL / Linux Wayland EGL / Linux X11 EGL / Linux DRM-GBM + 共享 GL 状态机 / 预生成 GLSL 330 / ESSL 300
+// profile：Desktop GL 3.3 Core（Windows / Linux Wayland/X11 EGL）与 GLES 3.0（Linux Wayland EGL / DRM-GBM）
 // ============================================================================
 module;
 // GCC16 模块边界守卫：C 标准头直取 mingw-w64 纯 C 版本（include_next），
@@ -14,9 +15,15 @@ module;
 #define _MMINTRIN_H_INCLUDED
 #define _PMMINTRIN_H_INCLUDED
 #define _CPUID_H_INCLUDED
-// Linux 桌面 GL：Wayland EGL / X11 EGL（共用 EGL dlopen loader；不链 -lEGL）
-#if defined(__linux__) && (defined(KWIK_RENDER_WAYLAND) || defined(KWIK_RENDER_X11))
+// Linux EGL：Wayland EGL（桌面 GL / 嵌入式 GLES）、X11 EGL（桌面 GL）与
+// DRM-GBM GLES 共用 dlopen loader；不链 -lEGL/-lgbm。GLES profile 用
+// GLES3/gl3.h + ESSL 300，桌面 profile 用 GL/glcorearb.h + GLSL 330
+// （CMake 保证两个 GL profile 互斥）。
+#if defined(__linux__) && (defined(KWIK_RENDER_WAYLAND) || defined(KWIK_RENDER_X11) || defined(KWIK_RENDER_DRM))
 #define KWIK_GL_LINUX_EGL 1
+#endif
+#if defined(__linux__) && defined(KWIK_RENDER_DRM)
+#define KWIK_GL_LINUX_DRM_GBM 1
 #endif
 #if defined(_WIN32)
 #include <windows.h>
@@ -25,11 +32,15 @@ module;
 #elif defined(KWIK_GL_LINUX_EGL)
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GL/glcorearb.h>
 #include <dlfcn.h>
+#if defined(KWIK_RENDER_GLES)
+#include <GLES3/gl3.h>
+#else
+#include <GL/glcorearb.h>
+#endif
 #if defined(KWIK_RENDER_WAYLAND)
 #include <wayland-client.h>
-#else
+#elif defined(KWIK_RENDER_X11)
 // X11：仅取 Display*/Window 类型与 X11NativeHandle 对接（不做直接 Xlib 调用）
 #include <X11/Xlib.h>
 #undef None
@@ -39,9 +50,11 @@ module;
 #undef False
 #undef Success
 #undef CursorShape    // X11/X.h 光标尺寸宏与 kwik::CursorShape 同名
+#elif defined(KWIK_GL_LINUX_DRM_GBM)
+#include <unistd.h>    // close（gbm_bo_get_fd 导出的 dma-buf fd 由本侧持有）
 #endif
 #else
-#error "OpenGL/GLES backend: Linux 仅接通 Wayland EGL / X11 EGL（DRM/GBM、GLES 3.0 嵌入 profile 待板端阶段接入）"
+#error "OpenGL/GLES backend: Linux 仅接通 Wayland EGL（GL/GLES）/ X11 EGL（GL）/ DRM-GBM GLES"
 #endif
 #include "gl_shaders.h"
 #include <string.h>
@@ -62,6 +75,17 @@ import std;
 
 #if defined(KWIK_RENDER_X11)
 import kwik.platform.x11_window;    // X11NativeHandle（Display* + Window）
+#endif
+#if defined(KWIK_GL_LINUX_DRM_GBM)
+import kwik.platform.window;        // PlatformWindow（RenderThread 在 DRM 构建把 &window_ 传入）
+import kwik.platform.drm_window;    // PlatformWindowDRM / AsDrmWindow / GetDeviceFd / PresentDmabuf
+#endif
+
+#if defined(KWIK_RENDER_GLES)
+// GLES 3.0 没有桌面版 glDrawBuffer，FBO 颜色附件选择走 glDrawBuffers
+#define KWIK_GL_DRAW_BUFFER_FUNC(X) X(glDrawBuffers, PFNGLDRAWBUFFERSPROC)
+#else
+#define KWIK_GL_DRAW_BUFFER_FUNC(X) X(glDrawBuffer, PFNGLDRAWBUFFERPROC)
 #endif
 
 #define KWIK_GL_FUNCS(X) \
@@ -127,7 +151,7 @@ import kwik.platform.x11_window;    // X11NativeHandle（Display* + Window）
     X(glCheckFramebufferStatus, PFNGLCHECKFRAMEBUFFERSTATUSPROC) \
     X(glDeleteFramebuffers, PFNGLDELETEFRAMEBUFFERSPROC) \
     X(glBlitFramebuffer, PFNGLBLITFRAMEBUFFERPROC) \
-    X(glDrawBuffer, PFNGLDRAWBUFFERPROC) \
+    KWIK_GL_DRAW_BUFFER_FUNC(X) \
     X(glReadBuffer, PFNGLREADBUFFERPROC) \
     X(glDrawArrays, PFNGLDRAWARRAYSPROC)
 
@@ -166,6 +190,51 @@ bool loadWlEglWindowApi(WlEglWindowApi &api) {
 }
 #endif
 
+#if defined(KWIK_GL_LINUX_DRM_GBM)
+// DRM-GBM：运行时 dlopen libgbm（不链 -lgbm；BSP vendor libmali 的 libgbm
+// 封装与 Mesa libgbm 都导出同名入口），结构体仅前向声明，保持最小 API 面。
+struct gbm_device;
+struct gbm_surface;
+struct gbm_bo;
+struct GbmApi {
+    gbm_device *(*createDevice)(int) = nullptr;
+    void (*destroyDevice)(gbm_device *) = nullptr;
+    gbm_surface *(*surfaceCreate)(gbm_device *, std::uint32_t, std::uint32_t, std::uint32_t,
+                                  std::uint32_t) = nullptr;
+    void (*surfaceDestroy)(gbm_surface *) = nullptr;
+    gbm_bo *(*surfaceLockFrontBuffer)(gbm_surface *) = nullptr;
+    void (*surfaceReleaseBuffer)(gbm_surface *, gbm_bo *) = nullptr;
+    int (*boGetFd)(gbm_bo *) = nullptr;
+    std::uint32_t (*boGetStride)(gbm_bo *) = nullptr;
+    std::uint32_t (*boGetOffset)(gbm_bo *, int) = nullptr;
+    std::uint64_t (*boGetModifier)(gbm_bo *) = nullptr;
+};
+
+bool loadGbmApi(GbmApi &api) {
+    void *lib = dlopen("libgbm.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) lib = dlopen("libgbm.so", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return false;
+    auto load = [&](auto &fn, const char *name) -> bool {
+        using Fn = std::remove_reference_t<decltype(fn)>;
+        fn = reinterpret_cast<Fn>(dlsym(lib, name));
+        return fn != nullptr;
+    };
+    return load(api.createDevice, "gbm_create_device") && load(api.destroyDevice, "gbm_device_destroy") &&
+           load(api.surfaceCreate, "gbm_surface_create") && load(api.surfaceDestroy, "gbm_surface_destroy") &&
+           load(api.surfaceLockFrontBuffer, "gbm_surface_lock_front_buffer") &&
+           load(api.surfaceReleaseBuffer, "gbm_surface_release_buffer") && load(api.boGetFd, "gbm_bo_get_fd") &&
+           load(api.boGetStride, "gbm_bo_get_stride") && load(api.boGetOffset, "gbm_bo_get_offset") &&
+           load(api.boGetModifier, "gbm_bo_get_modifier");
+}
+
+// GBM 常量按 fourcc/flag 原值定义，避免 render 依赖 sysroot 的 gbm.h
+constexpr std::uint32_t kGbmFormatArgb8888 = 0x34325241u;    // 'AR24'（KMS 侧按 XRGB8888 扫描，字节序一致）
+constexpr std::uint32_t kGbmBoUseScanout = 1u << 0;
+constexpr std::uint32_t kGbmBoUseRendering = 1u << 2;
+constexpr std::uint32_t kGbmBoUseLinear = 1u << 4;    // libmali hook 对不支持 flag 会自动去掉重试
+constexpr std::uint64_t kDrmFormatModInvalid = (1ULL << 56) - 1;
+#endif
+
 // EGL 入口表：系统/BSP 的 libEGL 运行时加载（不把 EGL 实现打进来，也不链 -lEGL）
 struct EglApi {
     decltype(&eglGetProcAddress) getProcAddress = nullptr;
@@ -183,6 +252,7 @@ struct EglApi {
     decltype(&eglReleaseThread) releaseThread = nullptr;
     decltype(&eglQueryString) queryString = nullptr;
     decltype(&eglGetError) getError = nullptr;
+    decltype(&eglGetDisplay) getDisplay = nullptr;    // EGL 1.4 原生显示兼容兜底
     decltype(&eglGetPlatformDisplay) getPlatformDisplay = nullptr;    // EGL 1.5 核心
     PFNEGLGETPLATFORMDISPLAYEXTPROC getPlatformDisplayEXT = nullptr;    // EGL_EXT_platform_base
 };
@@ -211,21 +281,34 @@ bool loadEglApi(EglApi &api) {
         return false;
     load(api.swapInterval, "eglSwapInterval");    // 可选：驱动不支持时忽略
     load(api.releaseThread, "eglReleaseThread");
+    load(api.getDisplay, "eglGetDisplay");    // EGL 1.4 兜底（部分 BSP libmali 走此路径）
     load(api.getPlatformDisplay, "eglGetPlatformDisplay");    // EGL 1.5 可选
-    api.getPlatformDisplayEXT =
-        reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(api.getProcAddress("eglGetPlatformDisplayEXT"));
-    return api.getPlatformDisplay || api.getPlatformDisplayEXT;
+    PFNEGLGETPLATFORMDISPLAYEXTPROC getPlatformDisplayEXT = nullptr;
+    if (load(getPlatformDisplayEXT, "eglGetPlatformDisplayEXT")) {
+        api.getPlatformDisplayEXT = getPlatformDisplayEXT;
+    }
+    // 平台显示（EGL 1.5 / EXT）或 EGL 1.4 eglGetDisplay 任一可用即可，实际选择在 createContext 内回退
+    return api.getPlatformDisplay || api.getPlatformDisplayEXT || api.getDisplay;
 }
 
-// GL 函数入口：eglGetProcAddress 为主，GL 1.1 级导出缺失时回退 libGL/libGLESv2 dlsym
+// GL 函数入口：eglGetProcAddress 为主，核心导出缺失时回退对应运行时库 dlsym
+// （GLES profile 只回退 libGLESv2，桌面 profile 回退 libGL/libGLESv2）
 template <typename T> T loadGLProc(const EglApi &api, const char *name) {
-    void *p = reinterpret_cast<void *>(api.getProcAddress(name));
+    void *p = api.getProcAddress ? reinterpret_cast<void *>(api.getProcAddress(name)) : nullptr;
     if (!p) {
+#if defined(KWIK_RENDER_GLES)
+        static void *glLib = [] {
+            void *lib = dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_LOCAL);
+            if (!lib) lib = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
+            return lib;
+        }();
+#else
         static void *glLib = [] {
             void *lib = dlopen("libGL.so.1", RTLD_NOW | RTLD_LOCAL);
             if (!lib) lib = dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_LOCAL);
             return lib;
         }();
+#endif
         if (glLib) p = dlsym(glLib, name);
     }
     return reinterpret_cast<T>(p);
@@ -262,6 +345,15 @@ struct GLBackend::Impl {
     bool eglSwapErrorLogged_ = false;       // present 失败只记一次日志，避免逐帧刷屏
 #if defined(KWIK_RENDER_X11)
     unsigned long x11Window_ = 0;           // X11 Window XID（resize 时重建 EGLSurface 以匹配新窗口尺寸）
+#endif
+#if defined(KWIK_GL_LINUX_DRM_GBM)
+    // ── Linux DRM-GBM GLES context ────────────────────────────────
+    GbmApi gbm_;                          // libgbm 入口表（dlopen，渲染线程持有）
+    gbm_device *gbmDevice_ = nullptr;     // 由 PlatformWindowDRM 的设备 fd 创建
+    gbm_surface *gbmSurface_ = nullptr;   // EGL window surface 的 GBM 后端缓冲
+    PlatformWindowDRM *drmWindow_ = nullptr;    // KMS 扫描输出端（平台持有 mode/翻页）
+    bool drmPresentLogged_ = false;       // 首帧打印 bo 参数（fd/stride/offset/modifier）
+    bool drmPresentErrorLogged_ = false;  // 翻页失败限频日志
 #endif
 #endif
 
@@ -381,6 +473,7 @@ struct GLBackend::Impl {
     bool loadGL();
     bool createResources();
     void destroyResources();
+    void bindDrawBuffer0();    // profile 适配：GL glDrawBuffer / GLES glDrawBuffers
     bool createColorTarget();
     void destroyColorTarget();
     bool ensureBackdropTargets(int tw, int th);
@@ -522,7 +615,8 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
     (void)height;
     return true;
 #elif defined(KWIK_GL_LINUX_EGL)
-    // 原生句柄/显示连接选择：Wayland = wl_surface*；X11 = X11NativeHandle*
+    // 原生句柄/显示连接选择：Wayland = wl_surface*；X11 = X11NativeHandle*；
+    // DRM-GBM = PlatformWindow*（RenderThread 在 KWIK_RENDER_DRM 构建下发 &window_）
 #if defined(KWIK_RENDER_WAYLAND)
     wlSurface_ = static_cast<wl_surface *>(nativeHandle);
     if (!wlSurface_) {
@@ -535,13 +629,37 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
         Log::error("[GL] wl_surface 无法反查 wl_display");
         return false;
     }
-#else
+    void *nativeDisplay = static_cast<void *>(display);
+#elif defined(KWIK_RENDER_X11)
     auto *x11 = static_cast<X11NativeHandle *>(nativeHandle);
     if (!x11 || !x11->display || !x11->window) {
         Log::error("[GL] initialize: X11NativeHandle 为空");
         return false;
     }
     x11Window_ = x11->window;
+    void *nativeDisplay = static_cast<void *>(x11->display);
+#elif defined(KWIK_GL_LINUX_DRM_GBM)
+    auto *platformWindow = static_cast<PlatformWindow *>(nativeHandle);
+    drmWindow_ = platformWindow ? AsDrmWindow(platformWindow) : nullptr;
+    if (!drmWindow_) {
+        Log::error("[GL] initialize: nativeHandle 不是 PlatformWindowDRM（RenderThread 未下发窗口）");
+        return false;
+    }
+    const int drmFd = drmWindow_->GetDeviceFd();
+    if (drmFd < 0) {
+        Log::error("[GL] initialize: DRM 窗口未持有设备 fd（Create 失败？）");
+        return false;
+    }
+    if (!loadGbmApi(gbm_)) {
+        Log::error("[GL] 加载 libgbm 失败（缺少 libgbm.so.1 或必要 GBM 入口）");
+        return false;
+    }
+    gbmDevice_ = gbm_.createDevice(drmFd);
+    if (!gbmDevice_) {
+        Log::error("[GL] gbm_create_device 失败 (fd={})", drmFd);
+        return false;
+    }
+    void *nativeDisplay = static_cast<void *>(gbmDevice_);
 #endif
     if (!loadEglApi(egl_)) {
         Log::error("[GL] 加载 libEGL 失败（缺少 libEGL.so.1 或必要 EGL 入口）");
@@ -552,20 +670,26 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
         Log::error("[GL] 加载 libwayland-egl 失败（缺少 wl_egl_window_* 入口）");
         return false;
     }
-    if (egl_.getPlatformDisplay) {
-        eglDisplay_ = egl_.getPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, display, nullptr);
-    } else if (egl_.getPlatformDisplayEXT) {
-        eglDisplay_ = egl_.getPlatformDisplayEXT(EGL_PLATFORM_WAYLAND_KHR, display, nullptr);
-    }
-#else
-    if (egl_.getPlatformDisplay) {
-        eglDisplay_ = egl_.getPlatformDisplay(EGL_PLATFORM_X11_KHR, x11->display, nullptr);
-    } else if (egl_.getPlatformDisplayEXT) {
-        eglDisplay_ = egl_.getPlatformDisplayEXT(EGL_PLATFORM_X11_KHR, x11->display, nullptr);
-    }
+    const EGLenum eglPlatform = EGL_PLATFORM_WAYLAND_KHR;
+#elif defined(KWIK_RENDER_X11)
+    const EGLenum eglPlatform = EGL_PLATFORM_X11_KHR;
+#elif defined(KWIK_GL_LINUX_DRM_GBM)
+    const EGLenum eglPlatform = EGL_PLATFORM_GBM_KHR;
 #endif
+    // 平台显示优先：EGL 1.5 核心 → EGL_EXT_platform_base；部分 BSP 驱动（如
+    // RK3566 vendor libmali）或 EGL 1.4 环境回退 eglGetDisplay(native_display)
+    if (egl_.getPlatformDisplay) {
+        eglDisplay_ = egl_.getPlatformDisplay(eglPlatform, nativeDisplay, nullptr);
+    }
+    if (eglDisplay_ == EGL_NO_DISPLAY && egl_.getPlatformDisplayEXT) {
+        eglDisplay_ = egl_.getPlatformDisplayEXT(eglPlatform, nativeDisplay, nullptr);
+    }
+    if (eglDisplay_ == EGL_NO_DISPLAY && egl_.getDisplay) {
+        Log::warn("[GL] eglGetPlatformDisplay 失败，回退 eglGetDisplay 原生显示路径");
+        eglDisplay_ = egl_.getDisplay(static_cast<EGLNativeDisplayType>(nativeDisplay));
+    }
     if (eglDisplay_ == EGL_NO_DISPLAY) {
-        Log::error("[GL] eglGetPlatformDisplay(Wayland/X11) 失败 (eglError=0x{:x})",
+        Log::error("[GL] EGL 显示初始化失败（平台显示与 eglGetDisplay 均失败, eglError=0x{:x})",
                    egl_.getError ? static_cast<unsigned>(egl_.getError()) : 0u);
         return false;
     }
@@ -575,26 +699,63 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
         eglDisplay_ = EGL_NO_DISPLAY;
         return false;
     }
-    // 3.3 Core 上下文需要 EGL 1.5 或 EGL_KHR_create_context
+    const char *eglVendor = egl_.queryString(eglDisplay_, EGL_VENDOR);
+    const char *eglVersion = egl_.queryString(eglDisplay_, EGL_VERSION);
+    Log::info("[GL] EGL {}.{} vendor={} version={}", eglMajor, eglMinor, eglVendor ? eglVendor : "?",
+              eglVersion ? eglVersion : "?");
     const char *eglExts = egl_.queryString(eglDisplay_, EGL_EXTENSIONS);
     const bool hasCreateContext = (eglMajor > 1 || (eglMajor == 1 && eglMinor >= 5)) ||
                                   (eglExts && strstr(eglExts, "EGL_KHR_create_context") != nullptr);
+#if defined(KWIK_RENDER_GLES)
+    // GLES 3.0：EGL 1.4 或未声明 EGL_KHR_create_context 的驱动仍可用
+    // EGL_CONTEXT_CLIENT_VERSION=3 创建 ES3 上下文（vendor libmali 兼容路径）
+    if (!hasCreateContext) {
+        Log::warn("[GL] EGL {}.{} 缺少 EGL_KHR_create_context，使用 GLES 3.0 兼容上下文属性", eglMajor,
+                  eglMinor);
+    }
+    const EGLenum clientApi = EGL_OPENGL_ES_API;
+#else
     if (!hasCreateContext) {
         Log::error("[GL] EGL {}.{} 缺少 EGL_KHR_create_context，无法创建 OpenGL 3.3 Core 上下文", eglMajor,
                    eglMinor);
         return false;
     }
-    if (!egl_.bindAPI(EGL_OPENGL_API)) {
-        Log::error("[GL] eglBindAPI(EGL_OPENGL_API) 失败 (eglError=0x{:x})", static_cast<unsigned>(egl_.getError()));
+    const EGLenum clientApi = EGL_OPENGL_API;
+#endif
+    if (!egl_.bindAPI(clientApi)) {
+#if defined(KWIK_RENDER_GLES)
+        Log::error("[GL] eglBindAPI(EGL_OPENGL_ES_API) 失败 (eglError=0x{:x})",
+#else
+        Log::error("[GL] eglBindAPI(EGL_OPENGL_API) 失败 (eglError=0x{:x})",
+#endif
+                   static_cast<unsigned>(egl_.getError()));
         return false;
     }
-    const EGLint configAttribs[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_RED_SIZE,   8,
-        EGL_GREEN_SIZE,   8,              EGL_BLUE_SIZE,     8,              EGL_ALPHA_SIZE, 8,
-        EGL_DEPTH_SIZE,   0,              EGL_STENCIL_SIZE,  0,              EGL_NONE,
-    };
+    // 配置：RGBA8888 + 0 depth/stencil + window surface；GLES 优先 ES3 位，
+    // 若驱动配置表只声明 ES2 位（部分 BSP libmali）则告警重试兼容配置
     EGLint numConfigs = 0;
-    if (!egl_.chooseConfig(eglDisplay_, configAttribs, &eglConfig_, 1, &numConfigs) || numConfigs < 1) {
+    auto chooseConfigWith = [&](EGLint renderableType) -> bool {
+        const EGLint configAttribs[] = {
+            EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, renderableType, EGL_RED_SIZE,   8,
+            EGL_GREEN_SIZE,   8,              EGL_BLUE_SIZE,     8,              EGL_ALPHA_SIZE, 8,
+            EGL_DEPTH_SIZE,   0,              EGL_STENCIL_SIZE,  0,              EGL_NONE,
+        };
+        EGLint count = 0;
+        const EGLBoolean ok = egl_.chooseConfig(eglDisplay_, configAttribs, &eglConfig_, 1, &count);
+        numConfigs = count;
+        return ok && count >= 1;
+    };
+#if defined(KWIK_RENDER_GLES)
+    bool configOk = chooseConfigWith(EGL_OPENGL_ES3_BIT);
+    if (!configOk) {
+        if (egl_.getError) (void)egl_.getError();
+        Log::warn("[GL] 无 EGL_OPENGL_ES3_BIT 窗口配置，尝试 EGL_OPENGL_ES2_BIT 兼容配置（仍创建 GLES 3.0 上下文）");
+        configOk = chooseConfigWith(EGL_OPENGL_ES2_BIT);
+    }
+#else
+    const bool configOk = chooseConfigWith(EGL_OPENGL_BIT);
+#endif
+    if (!configOk) {
         Log::error("[GL] eglChooseConfig 失败（无 RGBA8888 窗口配置，eglError=0x{:x})",
                    static_cast<unsigned>(egl_.getError()));
         return false;
@@ -608,16 +769,49 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
     }
     eglSurface_ =
         egl_.createWindowSurface(eglDisplay_, eglConfig_, reinterpret_cast<EGLNativeWindowType>(eglWindow_), nullptr);
-#else
+#elif defined(KWIK_RENDER_X11)
     // X11：EGLNativeWindowType 承载 Window XID（Mesa X11 平台按 XID 识别）
     eglSurface_ = egl_.createWindowSurface(
         eglDisplay_, eglConfig_,
         reinterpret_cast<EGLNativeWindowType>(static_cast<std::uintptr_t>(x11->window)), nullptr);
+#elif defined(KWIK_GL_LINUX_DRM_GBM)
+    // DRM-GBM：GBM surface（ARGB8888，与 EGL alpha=8 配置对齐）作为
+    // EGL window surface 后端；Mali 不支持 LINEAR flag 时由 libmali hook 自动重试
+    gbmSurface_ = gbm_.surfaceCreate(gbmDevice_, static_cast<std::uint32_t>(targetW_),
+                                     static_cast<std::uint32_t>(targetH_), kGbmFormatArgb8888,
+                                     kGbmBoUseScanout | kGbmBoUseRendering | kGbmBoUseLinear);
+    if (!gbmSurface_) {
+        Log::error("[GL] gbm_surface_create 失败 ({}x{})", targetW_, targetH_);
+        return false;
+    }
+    eglSurface_ = egl_.createWindowSurface(eglDisplay_, eglConfig_,
+                                           reinterpret_cast<EGLNativeWindowType>(gbmSurface_), nullptr);
 #endif
     if (eglSurface_ == EGL_NO_SURFACE) {
         Log::error("[GL] eglCreateWindowSurface 失败 (eglError=0x{:x})", static_cast<unsigned>(egl_.getError()));
         return false;
     }
+#if defined(KWIK_RENDER_GLES)
+    // GLES 3.0：EGL 1.5/KHR_create_context 首选 major/minor；驱动拒绝时回退
+    // EGL_CONTEXT_CLIENT_VERSION=3（EGL 1.4 / vendor libmali 兼容路径）
+    const EGLint glesContextAttribs[] = {
+        EGL_CONTEXT_MAJOR_VERSION, 3,
+        EGL_CONTEXT_MINOR_VERSION, 0,
+        EGL_NONE,
+    };
+    eglContext_ = egl_.createContext(eglDisplay_, eglConfig_, EGL_NO_CONTEXT, glesContextAttribs);
+    if (eglContext_ == EGL_NO_CONTEXT) {
+        if (egl_.getError) (void)egl_.getError();
+        Log::warn("[GL] eglCreateContext(EGL_CONTEXT_MAJOR_VERSION=3) 失败，回退 EGL_CONTEXT_CLIENT_VERSION=3");
+        const EGLint compatContextAttribs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+        eglContext_ = egl_.createContext(eglDisplay_, eglConfig_, EGL_NO_CONTEXT, compatContextAttribs);
+    }
+    if (eglContext_ == EGL_NO_CONTEXT) {
+        Log::error("[GL] eglCreateContext(GLES 3.0) 失败 (eglError=0x{:x})",
+                   static_cast<unsigned>(egl_.getError()));
+        return false;
+    }
+#else
     const EGLint contextAttribs[] = {
         EGL_CONTEXT_MAJOR_VERSION, 3,
         EGL_CONTEXT_MINOR_VERSION, 3,
@@ -629,12 +823,16 @@ bool GLBackend::Impl::createContext(void *nativeHandle, int width, int height) {
         Log::error("[GL] eglCreateContext(3.3 Core) 失败 (eglError=0x{:x})", static_cast<unsigned>(egl_.getError()));
         return false;
     }
+#endif
     if (!egl_.makeCurrent(eglDisplay_, eglSurface_, eglSurface_, eglContext_)) {
         Log::error("[GL] eglMakeCurrent 失败 (eglError=0x{:x})", static_cast<unsigned>(egl_.getError()));
         return false;
     }
-    // 与 Vulkan FIFO 一致：开启垂直同步（驱动不支持时忽略）
+#if !defined(KWIK_GL_LINUX_DRM_GBM)
+    // 与 Vulkan FIFO 一致：开启垂直同步（驱动不支持时忽略）；DRM-GBM 的节奏由
+    // PresentDmabuf 同步等待 KMS 页翻转保证，不依赖 eglSwapInterval
     if (egl_.swapInterval) egl_.swapInterval(eglDisplay_, 1);
+#endif
     (void)width;
     (void)height;
     return true;
@@ -676,12 +874,26 @@ void GLBackend::Impl::destroyContext() {
         if (eglWindow_ && wlEgl_.destroy) wlEgl_.destroy(eglWindow_);
         eglWindow_ = nullptr;
 #endif
+#if defined(KWIK_GL_LINUX_DRM_GBM)
+        // GBM surface 在 EGL surface 之后销毁（EGL surface 先释放对 GBM 缓冲的引用）
+        if (gbmSurface_ && gbm_.surfaceDestroy) gbm_.surfaceDestroy(gbmSurface_);
+        gbmSurface_ = nullptr;
+#endif
         if (egl_.terminate) egl_.terminate(eglDisplay_);
         eglDisplay_ = EGL_NO_DISPLAY;
     }
     if (egl_.releaseThread) egl_.releaseThread();    // 清本线程 EGL 绑定状态
 #if defined(KWIK_RENDER_WAYLAND)
     wlSurface_ = nullptr;
+#endif
+#if defined(KWIK_GL_LINUX_DRM_GBM)
+    // GBM device 在 EGL display 终止/线程释放之后销毁
+    if (gbmDevice_ && gbm_.destroyDevice) gbm_.destroyDevice(gbmDevice_);
+    gbmDevice_ = nullptr;
+    gbmSurface_ = nullptr;
+    drmWindow_ = nullptr;
+    drmPresentLogged_ = false;
+    drmPresentErrorLogged_ = false;
 #endif
     eglConfig_ = nullptr;
     eglSwapErrorLogged_ = false;
@@ -773,19 +985,45 @@ bool GLBackend::Impl::createResources() {
     gl.glBufferData(GL_UNIFORM_BUFFER, sizeof(zeroClip), zeroClip, GL_DYNAMIC_DRAW);
     gl.glBindBufferBase(GL_UNIFORM_BUFFER, 0, clipUbo_);
 
-    // Programs
-    rectProg_ = buildProgram(kwik::gl_shader::kRect_vert_330, kwik::gl_shader::kRect_frag_330, "rect");
+    // Programs：按当前 profile 选取预生成着色器（Desktop GLSL 330 / GLES ESSL 300）
+#if defined(KWIK_RENDER_GLES)
+    constexpr const char *rectVS = kwik::gl_shader::kRect_vert_es300;
+    constexpr const char *rectFS = kwik::gl_shader::kRect_frag_es300;
+    constexpr const char *glyphVS = kwik::gl_shader::kGlyph_vert_es300;
+    constexpr const char *glyphFS = kwik::gl_shader::kGlyph_frag_es300;
+    constexpr const char *imageVS = kwik::gl_shader::kImage_vert_es300;
+    constexpr const char *imageFS = kwik::gl_shader::kImage_frag_es300;
+    constexpr const char *triVS = kwik::gl_shader::kTriangle_vert_es300;
+    constexpr const char *triFS = kwik::gl_shader::kTriangle_frag_es300;
+    constexpr const char *backdropVS = kwik::gl_shader::kBackdrop_vert_es300;
+    constexpr const char *backdropFS = kwik::gl_shader::kBackdrop_frag_es300;
+    constexpr const char *backdropQuadVS = kwik::gl_shader::kBackdrop_quad_vert_es300;
+    constexpr const char *backdropQuadFS = kwik::gl_shader::kBackdrop_quad_frag_es300;
+#else
+    constexpr const char *rectVS = kwik::gl_shader::kRect_vert_330;
+    constexpr const char *rectFS = kwik::gl_shader::kRect_frag_330;
+    constexpr const char *glyphVS = kwik::gl_shader::kGlyph_vert_330;
+    constexpr const char *glyphFS = kwik::gl_shader::kGlyph_frag_330;
+    constexpr const char *imageVS = kwik::gl_shader::kImage_vert_330;
+    constexpr const char *imageFS = kwik::gl_shader::kImage_frag_330;
+    constexpr const char *triVS = kwik::gl_shader::kTriangle_vert_330;
+    constexpr const char *triFS = kwik::gl_shader::kTriangle_frag_330;
+    constexpr const char *backdropVS = kwik::gl_shader::kBackdrop_vert_330;
+    constexpr const char *backdropFS = kwik::gl_shader::kBackdrop_frag_330;
+    constexpr const char *backdropQuadVS = kwik::gl_shader::kBackdrop_quad_vert_330;
+    constexpr const char *backdropQuadFS = kwik::gl_shader::kBackdrop_quad_frag_330;
+#endif
+    rectProg_ = buildProgram(rectVS, rectFS, "rect");
     if (!rectProg_) return false;
-    glyphProg_ = buildProgram(kwik::gl_shader::kGlyph_vert_330, kwik::gl_shader::kGlyph_frag_330, "glyph");
+    glyphProg_ = buildProgram(glyphVS, glyphFS, "glyph");
     if (!glyphProg_) return false;
-    imageProg_ = buildProgram(kwik::gl_shader::kImage_vert_330, kwik::gl_shader::kImage_frag_330, "image");
+    imageProg_ = buildProgram(imageVS, imageFS, "image");
     if (!imageProg_) return false;
-    triProg_ = buildProgram(kwik::gl_shader::kTriangle_vert_330, kwik::gl_shader::kTriangle_frag_330, "triangle");
+    triProg_ = buildProgram(triVS, triFS, "triangle");
     if (!triProg_) return false;
-    backdropProg_ = buildProgram(kwik::gl_shader::kBackdrop_vert_330, kwik::gl_shader::kBackdrop_frag_330, "backdrop");
+    backdropProg_ = buildProgram(backdropVS, backdropFS, "backdrop");
     if (!backdropProg_) return false;
-    backdropQuadProg_ =
-        buildProgram(kwik::gl_shader::kBackdrop_quad_vert_330, kwik::gl_shader::kBackdrop_quad_frag_330, "backdrop_quad");
+    backdropQuadProg_ = buildProgram(backdropQuadVS, backdropQuadFS, "backdrop_quad");
     if (!backdropQuadProg_) return false;
 
     // Locations: rect
@@ -935,7 +1173,10 @@ bool GLBackend::Impl::createResources() {
     // Fixed state
     gl.glDisable(GL_DEPTH_TEST);
     gl.glDisable(GL_CULL_FACE);
+#if !defined(KWIK_RENDER_GLES)
+    // Desktop GL 关 sRGB 帧缓冲转换；GLES 3.0 无该核心开关（默认不转换）
     gl.glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
     gl.glEnable(GL_BLEND);
     gl.glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     gl.glBlendEquation(GL_FUNC_ADD);
@@ -990,6 +1231,16 @@ void GLBackend::Impl::destroyColorTarget() {
     }
 }
 
+void GLBackend::Impl::bindDrawBuffer0() {
+#if defined(KWIK_RENDER_GLES)
+    // GLES 3.0 无 glDrawBuffer：glDrawBuffers 只接受 GL_COLOR_ATTACHMENT* 等枚举
+    const GLenum attachment = GL_COLOR_ATTACHMENT0;
+    gl.glDrawBuffers(1, &attachment);
+#else
+    gl.glDrawBuffer(GL_COLOR_ATTACHMENT0);
+#endif
+}
+
 bool GLBackend::Impl::createColorTarget() {
     destroyColorTarget();
     if (targetW_ <= 0 || targetH_ <= 0) return false;
@@ -1003,7 +1254,7 @@ bool GLBackend::Impl::createColorTarget() {
     gl.glGenFramebuffers(1, &fbo_);
     gl.glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
     gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTex_, 0);
-    gl.glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    bindDrawBuffer0();
     GLenum status = gl.glCheckFramebufferStatus(GL_FRAMEBUFFER);
     gl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
@@ -1051,7 +1302,7 @@ bool GLBackend::Impl::ensureBackdropTargets(int tw, int th) {
         gl.glGenFramebuffers(1, &fbo);
         gl.glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-        gl.glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        bindDrawBuffer0();
         const GLenum status = gl.glCheckFramebufferStatus(GL_FRAMEBUFFER);
         gl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
@@ -1112,10 +1363,40 @@ bool GLBackend::Impl::init(BackendType type, void *nativeHandle, bool enable3D, 
     GLint major = 0, minor = 0;
     gl.glGetIntegerv(GL_MAJOR_VERSION, &major);
     gl.glGetIntegerv(GL_MINOR_VERSION, &minor);
+#if defined(KWIK_RENDER_GLES)
+    if (major == 0 && version) {
+        // 个别 GLES 驱动查询 GL_MAJOR_VERSION 返回 0：从 "OpenGL ES x.y ..." 文本兜底解析
+        const char *es = strstr(version, "OpenGL ES ");
+        if (es) {
+            const char *p = es + strlen("OpenGL ES ");
+            int vMajor = 0, vMinor = 0;
+            while (*p >= '0' && *p <= '9') {
+                vMajor = vMajor * 10 + (*p - '0');
+                ++p;
+            }
+            if (*p == '.') {
+                ++p;
+                while (*p >= '0' && *p <= '9') {
+                    vMinor = vMinor * 10 + (*p - '0');
+                    ++p;
+                }
+            }
+            if (vMajor > 0) {
+                major = vMajor;
+                minor = vMinor;
+            }
+        }
+    }
+    if (major < 3) {
+        Log::error("[GL] OpenGL ES 3.0 需要 GLES >= 3.0，当前 {}.{}", major, minor);
+        return false;
+    }
+#else
     if (major < 3 || (major == 3 && minor < 3)) {
         Log::error("[GL] OpenGL 3.3 Core 需要 GL >= 3.3，当前 {}.{}", major, minor);
         return false;
     }
+#endif
     if (!createResources()) return false;
     if (!createColorTarget()) return false;
     scissor_ = Rect{0, 0, static_cast<float>(targetW_), static_cast<float>(targetH_)};
@@ -1600,7 +1881,7 @@ void GLBackend::Impl::backdropBlur(const BackdropBlurCmd &cmd) {
     gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_);
     gl.glReadBuffer(GL_COLOR_ATTACHMENT0);
     gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, capFbo_);
-    gl.glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    bindDrawBuffer0();
     gl.glBlitFramebuffer(sx0, targetH_ - sy1, sx1, targetH_ - sy0, dx0, th - dy1, dx1, th - dy0, GL_COLOR_BUFFER_BIT,
                          GL_LINEAR);
     gl.glDisable(GL_BLEND);
@@ -1662,8 +1943,15 @@ void GLBackend::Impl::backdropBlur(const BackdropBlurCmd &cmd) {
 // ============================================================================
 // GLBackend public methods
 // ============================================================================
-GLBackend::GLBackend(BackendType type) :
-    type_(type == BackendType::OpenGLES ? BackendType::OpenGLES : BackendType::OpenGL) {}
+GLBackend::GLBackend(BackendType type) {
+#if defined(KWIK_RENDER_GLES)
+    // GLES 构建固定为嵌入式 GLES profile（CMake 保证与桌面 OpenGL profile 互斥）
+    (void)type;
+    type_ = BackendType::OpenGLES;
+#else
+    type_ = type == BackendType::OpenGLES ? BackendType::OpenGLES : BackendType::OpenGL;
+#endif
+}
 
 GLBackend::~GLBackend() {
     shutdown();
@@ -1743,6 +2031,45 @@ bool GLBackend::present() {
         return false;
     }
     impl_->eglSwapErrorLogged_ = false;
+#if defined(KWIK_GL_LINUX_DRM_GBM)
+    // DRM-GBM：锁定 EGL swap 后的 front buffer，导出 dma-buf 交 KMS 页翻转；
+    // PresentDmabuf 同步等翻页完成后才释放 GBM 缓冲，保证扫描输出期间不被复用
+    if (!impl_->gbm_.surfaceLockFrontBuffer || !impl_->gbm_.surfaceReleaseBuffer || !impl_->gbm_.boGetFd ||
+        !impl_->gbm_.boGetStride || !impl_->gbm_.boGetOffset || !impl_->gbmSurface_ || !impl_->drmWindow_)
+        return false;
+    auto *bo = impl_->gbm_.surfaceLockFrontBuffer(impl_->gbmSurface_);
+    if (!bo) {
+        if (!impl_->drmPresentErrorLogged_) {
+            impl_->drmPresentErrorLogged_ = true;
+            Log::error("[GL] DRM-GBM: gbm_surface_lock_front_buffer 返回空");
+        }
+        return false;
+    }
+    const int fd = impl_->gbm_.boGetFd(bo);
+    const std::uint32_t stride = impl_->gbm_.boGetStride(bo);
+    const std::uint32_t offset = impl_->gbm_.boGetOffset(bo, 0);
+    std::uint64_t modifier = impl_->gbm_.boGetModifier ? impl_->gbm_.boGetModifier(bo) : 0;
+    if (modifier == kDrmFormatModInvalid) modifier = 0;    // 线性兜底（不能把 INVALID 传给 AddFB2WithModifiers）
+    bool ok = false;
+    if (fd >= 0) {
+        if (!impl_->drmPresentLogged_) {
+            impl_->drmPresentLogged_ = true;
+            Log::info("[GL] DRM-GBM present: bo fd={} stride={} offset={} modifier={:#x}", fd, stride, offset,
+                      modifier);
+        }
+        ok = impl_->drmWindow_->PresentDmabuf(fd, stride, offset, modifier);
+        ::close(fd);    // PresentDmabuf 已同步导入为 GEM handle，本侧 fd 可关闭
+    }
+    impl_->gbm_.surfaceReleaseBuffer(impl_->gbmSurface_, bo);
+    if (!ok) {
+        if (!impl_->drmPresentErrorLogged_) {
+            impl_->drmPresentErrorLogged_ = true;
+            Log::error("[GL] DRM-GBM: PresentDmabuf 失败（帧丢弃）");
+        }
+        return false;
+    }
+    impl_->drmPresentErrorLogged_ = false;
+#endif
 #endif
     return true;
 }

@@ -86,13 +86,22 @@ endif()
 
 # ── 条件添加 GL / GLES 共享后端（共享 GL 状态机 + 预生成 GLSL/ESSL 头）──
 if(KWIK_RENDER_OPENGL OR KWIK_RENDER_GLES)
-    # Linux 桌面 profile 接通 Wayland EGL + X11 EGL（Desktop GL 3.3 Core）；嵌入式
-    # GLES 3.0（Wayland/DRM-GBM/EGLFS）与 DRM/GBM 呈现待板端阶段接入，避免配出
-    # “能编但跑不了”的后端组合（平台后端已在 packages/platform 解析完毕）。
+    # 每个构建只启用一个 GL profile：桌面 GL 3.3 Core 与嵌入式 GLES 3.0 互斥
+    if(KWIK_RENDER_OPENGL AND KWIK_RENDER_GLES)
+        message(FATAL_ERROR
+            "KWIK_RENDER_OPENGL 与 KWIK_RENDER_GLES 互斥：每个构建只启用一个 GL profile")
+    endif()
+    if(KWIK_RENDER_GLES AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID))
+        message(FATAL_ERROR
+            "KWIK_RENDER_GLES 仅支持 Linux 嵌入式 EGL（当前系统: ${CMAKE_SYSTEM_NAME}）")
+    endif()
+    # Linux profile 接线范围：桌面 GL = Wayland EGL / X11 EGL；嵌入式 GLES =
+    # Wayland EGL / DRM-GBM（EGLFS 待后续），避免配出“能编但跑不了”的组合。
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
-        if(KWIK_RENDER_GLES)
+        if(KWIK_RENDER_GLES AND NOT KWIK_PLATFORM_BACKEND STREQUAL "wayland"
+           AND NOT KWIK_PLATFORM_BACKEND STREQUAL "drm")
             message(FATAL_ERROR
-                "KWIK_RENDER_GLES 嵌入式 GLES 3.0 profile 尚未接入（待板端阶段）；Linux 桌面请用 KWIK_RENDER_OPENGL=ON")
+                "Linux GLES 3.0 profile 仅接通 Wayland EGL / DRM-GBM（当前平台后端: ${KWIK_PLATFORM_BACKEND}）")
         endif()
         if(KWIK_RENDER_OPENGL AND NOT KWIK_PLATFORM_BACKEND STREQUAL "wayland"
            AND NOT KWIK_PLATFORM_BACKEND STREQUAL "x11")
@@ -161,7 +170,7 @@ if(WIN32 AND KWIK_RENDER_OPENGL)
     target_link_libraries(kwik_render PRIVATE opengl32 gdi32 user32)
 endif()
 
-# Linux GL 后端运行时 dlopen libEGL/libGL（Ubuntu 18 glibc 2.27 需显式 -ldl）
+# Linux GL/GLES 后端运行时 dlopen libEGL/libGL/libGLESv2（Ubuntu 18 glibc 2.27 需显式 -ldl）
 if(UNIX AND NOT APPLE)
     target_link_libraries(kwik_render PRIVATE ${CMAKE_DL_LIBS})
 endif()

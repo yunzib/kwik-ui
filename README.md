@@ -4,7 +4,7 @@
 </div>
 
 <p align="center">
-<img alt="" src="https://img.shields.io/badge/release-v0.6.57-brightgreen" style="display: inline-block;" />
+<img alt="" src="https://img.shields.io/badge/release-v0.6.58-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/c%2B%2B-26%20%7C%2017-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/js engine-quickjs ng-brightgreen" style="display: inline-block;" />
 </p>
@@ -12,10 +12,12 @@
 # 1. 项目描述
 - 基于 C++26 Modules、QuickJS 与 Vulkan 的声明式跨平台 UI 框架。Vulkan GPU 硬件加速渲染，QuickJS 驱动 JS 声明组件树，实现高性能、低延迟的原生 UI 体验。低开销 C++ 内核 + 灵活 JS 逻辑，适用于嵌入式 Linux 及跨平台应用开发。
 - **同仓双构建**：一份源两种交付——cxx26 主线（GCC16 模块 + P2996 反射）；cxx17 兼容线（`packages_gen17/` 入仓快照，经典头/TU，零模块零转译零 Python，面向 C++17 工具链 / Android NDK）。详见 [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md)。
+- **文档导航**：完整目录（使用者 / 平台开发指南 / 集成 / 开发发布）见 [docs/README.md](docs/README.md)；平台与后端组合唯一总表见 [docs/平台与后端支持矩阵.md](docs/平台与后端支持矩阵.md)，Windows 开发见 [docs/Windows 开发指南.md](docs/Windows%20开发指南.md)。
 - **Android 支持**：`KwikActivity` 薄壳（NativeActivity 子类：窗口 surface 交还框架绘制 + 全屏 SurfaceView 交给 native 渲染）与 `KwikImeBridge`（系统 IME/insets/返回）随 `classes.dex` 打包，业务仍全在 C++/JS；系统 Vulkan 渲染，cxx17 快照线交叉构建（arm64-v8a），JS 字节码嵌入单个 `libkwik-android.so`。模板 [examples/external-android](examples/external-android/)，完整手册 [docs/Android开发指南.md](docs/Android开发指南.md)。
 - **HarmonyOS 支持**：ArkTS 薄壳（`XComponent` surface，约 40 行）+ native napi 模块 `libentry.so` 自绘，Vulkan 经 `VK_OHOS_surface` / `vkCreateSurfaceOHOS` 上屏，cxx17 快照线交叉构建（arm64-v8a），JS 字节码嵌入 so；HAP 由 hvigor CLI 打包、`hap-sign-tool` 签名（无需 DevEco Studio）。模板 [examples/external-harmony](examples/external-harmony/)，完整手册 [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md)。
-- **Linux X11 支持**：原生 Xlib 窗口后端（`KWIK_PLATFORM_BACKEND=x11`）——XIM 中文输入、CLIPBOARD 剪贴板、EWMH 窗口控制与无边框拖拽区；渲染接通 Vulkan `VK_KHR_xlib_surface` 与 Desktop OpenGL 3.3 Core（X11 EGL）。完整环境/编译/运行说明见 [docs/X11用户手册.md](docs/X11用户手册.md)。
-- **Linux ARM 支持**：Buildroot 根文件系统上两条显示栈——Weston 合成器（Wayland 客户端）与 DRM/KMS 裸屏直出（Vulkan surfaceless + dma-buf 零拷贝页翻转 + evdev 触摸/键盘）；cxx17 快照线 aarch64 交叉构建，SDK 一次编译、示例独立消费。示例 [examples/external-linux-arm](examples/external-linux-arm/)（Weston）与 [examples/external-linux-arm-drm](examples/external-linux-arm-drm/)（DRM 裸屏），手册 [docs/linux-arm/Linux ARM 移植指南.md](docs/linux-arm/Linux%20ARM%20移植指南.md)。
+- **Linux Wayland 支持**：原生 Wayland 窗口后端（`KWIK_PLATFORM_BACKEND=wayland`）——自建 Wayland 窗口 + libdecor-0，支持 Vulkan 与 Desktop OpenGL 3.3 Core 两套渲染后端（含 IME/剪贴板/分数缩放/客户端光标）。完整环境/编译/运行说明见 [docs/Linux Wayland 开发指南.md](docs/Linux%20Wayland%20开发指南.md)。
+- **Linux X11 支持**：原生 Xlib 窗口后端（`KWIK_PLATFORM_BACKEND=x11`）——XIM 中文输入、CLIPBOARD 剪贴板、EWMH 窗口控制与无边框拖拽区；渲染接通 Vulkan `VK_KHR_xlib_surface` 与 Desktop OpenGL 3.3 Core（X11 EGL）。完整环境/编译/运行说明见 [docs/X11开发指南.md](docs/X11开发指南.md)。
+- **Linux ARM 支持**：Buildroot 根文件系统上 Weston 合成器（Wayland 客户端：Vulkan/PanVK 与嵌入式 OpenGL ES 3.0 两套示例）与 DRM/KMS 裸屏直出（Vulkan surfaceless 与 GLES/GBM 两套示例，dma-buf 零拷贝页翻转 + evdev 触摸/键盘）；cxx17 快照线 aarch64 交叉构建，SDK 一次编译、示例独立消费。示例 [examples/external-linux-arm](examples/external-linux-arm/)（Weston Vulkan）、[examples/external-linux-arm-gles](examples/external-linux-arm-gles/)（Weston GLES 3.0）、[examples/external-linux-arm-drm](examples/external-linux-arm-drm/)（DRM Vulkan）与 [examples/external-linux-arm-drm-gles](examples/external-linux-arm-drm-gles/)（DRM GLES 3.0），手册 [docs/linux-arm/Linux ARM 开发指南.md](docs/linux-arm/Linux%20ARM%20开发指南.md)。
 - 支持Debug和Release模式， 通过enableHotReload 配置启用
     - Debug： 支持ui文件热重载，实时预览
     - Release: ui文件直接编译为字节码嵌入可执行程序，单可执行程序发布，无运行时文件解析, 性能和原生C++持平。
@@ -303,19 +305,28 @@ C:\software\Huawei\command-line-tools\bin\hvigorw.bat --mode module -p module=en
 [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md)。
 
 **路径 E · Linux ARM**（Buildroot/WSL 交叉构建，样板
-`examples\external-linux-arm`（Weston）与 `examples\external-linux-arm-drm`（DRM 裸屏））：
+`examples\external-linux-arm`（Weston Vulkan）、
+`examples\external-linux-arm-gles`（Weston GLES 3.0）、
+`examples\external-linux-arm-drm`（DRM 裸屏 Vulkan）与
+`examples\external-linux-arm-drm-gles`（DRM 裸屏 GLES 3.0））：
 
 ```bash
-cmake --preset linux-aarch64             # Wayland/Weston 档
+cmake --preset linux-aarch64             # Wayland/Weston Vulkan 档
 cmake --build build-aarch64 -j"$(nproc)" && cmake --install build-aarch64
 
-cmake --preset linux-aarch64-drm         # DRM 裸屏档（独立构建树/安装前缀）
+cmake --preset linux-aarch64-gles        # Wayland/Weston OpenGL ES 3.0（不依赖 Vulkan）
+cmake --build build-aarch64-gles -j"$(nproc)" && cmake --install build-aarch64-gles
+
+cmake --preset linux-aarch64-drm         # DRM 裸屏 Vulkan 档（独立构建树/安装前缀）
 cmake --build build-aarch64-drm -j"$(nproc)" && cmake --install build-aarch64-drm
+
+cmake --preset linux-aarch64-drm-gles    # DRM 裸屏 OpenGL ES 3.0（不依赖 Vulkan）
+cmake --build build-aarch64-drm-gles -j"$(nproc)" && cmake --install build-aarch64-drm-gles
 ```
 
 SDK 默认取 `$HOME/rk3566/SDK`（`KWIK_AARCH64_SDK` 覆盖）；停 Weston、部署、
 屏幕与输入适配见
-[docs/linux-arm/Linux ARM 移植指南.md](docs/linux-arm/Linux%20ARM%20移植指南.md)。
+[docs/linux-arm/Linux ARM 开发指南.md](docs/linux-arm/Linux%20ARM%20开发指南.md)。
 
 ## 4.5 测试
 

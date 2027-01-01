@@ -32,6 +32,20 @@ endif()
 # ── 渲染后端选项（与主线 packages/render/CMakeLists.txt 同默认）──────────
 option(KWIK_RENDER_VULKAN "Enable Vulkan rendering backend" ON)
 option(KWIK_RENDER_OPENGL "Enable desktop OpenGL 3.3 Core backend" OFF)
+option(KWIK_RENDER_GLES "Enable OpenGL ES 3.0 backend (embedded Linux)" OFF)
+if(KWIK_RENDER_OPENGL AND KWIK_RENDER_GLES)
+    message(FATAL_ERROR
+        "KWIK_RENDER_OPENGL 与 KWIK_RENDER_GLES 互斥：每个构建只启用一个 GL profile")
+endif()
+if(KWIK_RENDER_GLES AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID))
+    message(FATAL_ERROR
+        "KWIK_RENDER_GLES 仅支持 Linux 嵌入式 EGL（当前系统: ${CMAKE_SYSTEM_NAME}）")
+endif()
+if(KWIK_RENDER_GLES AND NOT KWIK_PLATFORM_BACKEND STREQUAL "wayland"
+   AND NOT KWIK_PLATFORM_BACKEND STREQUAL "drm")
+    message(FATAL_ERROR
+        "Linux GLES 3.0 profile 仅接通 Wayland EGL / DRM-GBM（当前平台后端: ${KWIK_PLATFORM_BACKEND}）")
+endif()
 
 # ── 分层库（源 = 快照 TU；链接表镜像各包 CMakeLists）────────
 file(GLOB_RECURSE G17_UTILS_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/utils/*.gen.cpp")
@@ -46,7 +60,7 @@ if(KWIK_RENDER_VULKAN)
     file(GLOB_RECURSE G17_VULKAN_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/render/src/vulkan/*.gen.cpp")
     list(APPEND G17_RENDER_SOURCES ${G17_VULKAN_SOURCES})
 endif()
-if(KWIK_RENDER_OPENGL)
+if(KWIK_RENDER_OPENGL OR KWIK_RENDER_GLES)
     file(GLOB G17_GL_SOURCES CONFIGURE_DEPENDS "${KWIK_GEN17}/kwik/render/src/gl/*.gen.cpp")
     list(APPEND G17_RENDER_SOURCES ${G17_GL_SOURCES})
 endif()
@@ -189,11 +203,23 @@ if(KWIK_RENDER_VULKAN)
 endif()
 if(KWIK_RENDER_OPENGL)
     target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_OPENGL)
+endif()
+if(KWIK_RENDER_GLES)
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_GLES)
+endif()
+if(KWIK_RENDER_OPENGL OR KWIK_RENDER_GLES)
     target_include_directories(kwik_render PRIVATE
         "${PROJECT_SOURCE_DIR}/third_party/khronos"
         "${PROJECT_SOURCE_DIR}/packages/render/gl/generated")
 endif()
-if(KWIK_PLATFORM_BACKEND STREQUAL "drm")
+if(KWIK_PLATFORM_BACKEND STREQUAL "wayland")
+    # Wayland：与 cxx26 render 同口径，GL/GLES EGL 实现直接 include wayland-client.h
+    # （wl_proxy_get_display），需要 wayland-client include/link 与 KWIK_RENDER_WAYLAND 宏
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(WAYLAND_CLIENT_RENDER REQUIRED IMPORTED_TARGET wayland-client)
+    target_link_libraries(kwik_render PRIVATE PkgConfig::WAYLAND_CLIENT_RENDER)
+    target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_WAYLAND=1)
+elseif(KWIK_PLATFORM_BACKEND STREQUAL "drm")
     # DRM：Wayland WSI 分支编译掉，Vulkan 走 surfaceless + dma-buf
     target_compile_definitions(kwik_render PRIVATE KWIK_RENDER_DRM=1)
 elseif(KWIK_PLATFORM_BACKEND STREQUAL "x11")
@@ -279,8 +305,17 @@ if(PROJECT_IS_TOP_LEVEL)
         kwik_utils kwik_core TernMath kwik_event kwik_platform
         kwik_render kwik_engine kwik_element kwik_bridge kwik_app
         kwik_ext_chart kwik_ext_gauge kwik_ext_trend
-        qjs qjs-libc freetype harfbuzz nanosvg nanosvgrast
         ARCHIVE DESTINATION lib)
+    # qjs/qjs-libc 用 TARGET_FILE 安装：跳过三方库编译时它们是 IMPORTED target，
+    # install(TARGETS) 不接受 imported target
+    install(FILES
+        "$<TARGET_FILE:qjs>"
+        "$<TARGET_FILE:qjs-libc>"
+        DESTINATION lib)
+    if(NOT KWIK_THIRDPARTY_SKIPPED)
+        install(TARGETS freetype harfbuzz nanosvg nanosvgrast
+                ARCHIVE DESTINATION lib)
+    endif()
     if(TARGET kwik_ext_codeeditor)
         install(TARGETS kwik_ext_codeeditor ARCHIVE DESTINATION lib)
     endif()
@@ -303,6 +338,8 @@ if(PROJECT_IS_TOP_LEVEL)
             DESTINATION include/stb FILES_MATCHING PATTERN "*.h")
     install(FILES "${PROJECT_SOURCE_DIR}/third_party/quickjs/quickjs.h"
             DESTINATION include/quickjs)
+    # 跳过三方库编译时补齐静态库与生成头（与 cxx26 根安装同入口）
+    kwik_install_thirdparty_artifacts()
 
     # 包配置：cxx17 版 Config（静态库 + 经典 TU 消费面，无模块/反射）
     configure_package_config_file(

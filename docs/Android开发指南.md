@@ -1,6 +1,8 @@
 # KwiK UI Android 开发指南
 
-> 面向应用开发者的 Android 集成手册。框架在 Android 上走 **cxx17 快照线**
+> 文档导航：[docs/README.md](README.md) · [平台与后端支持矩阵](平台与后端支持矩阵.md)
+
+> 面向应用开发者的 Android 集成指南。框架在 Android 上走 **cxx17 快照线**
 > （`packages_gen17/`，经典头/TU，零模块零转译零 Python），渲染走系统 Vulkan，
 > JS 以字节码嵌入最终 so。Android 应用 = 单个 `libkwik-android.so` + 资源 +
 > 一个很小的 Java 窗口壳（`com.kwik.KwikActivity`，`classes.dex` 随 APK 打包；

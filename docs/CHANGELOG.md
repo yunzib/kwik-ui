@@ -1,5 +1,21 @@
 # 更新日志
 
+# 0.6.58 — 2027-01-01
+
+### 新增（嵌入式 Linux GLES 3.0 与示例）
+- **GLES 3.0 渲染后端（Wayland EGL）**：`GLBackend` 支持嵌入式 Linux OpenGL ES 3.0（ESSL 300），Wayland 路径走 `EGL_OPENGL_ES_API` + GLES 3.0 上下文，兼容 vendor libmali（RK3566 Mali-G52 / EGL 1.5）。
+- **GLES 3.0 渲染后端（DRM-GBM）**：新增 DRM/KMS 裸屏直出路径——`dlopen libgbm` 创建 GBM surface，`EGL_PLATFORM_GBM_KHR` + EGL window surface 渲染，`eglSwapBuffers` 后锁定 front buffer 导出 dma-buf 交 `PlatformWindowDRM::PresentDmabuf` 完成零拷贝页翻转；不依赖 Weston/libdecor/Vulkan/PanVK。
+- **GLES 构建与示例**：新增 cxx17 预设 `linux-aarch64-gles` / `linux-aarch64-drm-gles`，注册 `golden_images_gles`；新增独立示例 `examples/external-linux-arm-gles/`（Wayland + libdecor）与 `examples/external-linux-arm-drm-gles/`（DRM/KMS 裸屏，含 `--kms-probe` 自检），显式使用 `BackendType::OpenGLES`，不依赖 Vulkan SDK/slangc。
+- **综合测试示例页**：两套 GLES 示例首页底部新增「进入综合测试示例」按钮，进入 `comprehensive.js`（基础控件 / 表单选择 / 视觉样式三页签，含进度环、柱状图、滑杆、开关、下拉、单选、多行文本、Spinner 与纵向滚动）；进入时自动回到顶部，顶部与底部返回按钮均可回首页；首页与综合页采用常驻 `Stack` + `visible` 切换，避免返回闪退及隐藏页布局导致首页卡片文字丢失。
+
+### 修复
+- **主线 cxx26 构建**：`KwikRuntime` 接口移除 `compat.h`、HMR 时间戳缓存改为整型 tick，避免与消费者 TU 重定义；修复 `tools` 构建顺序导致的 std 模块缺少 `-freflection` 问题。
+- **渲染配置约束**：`KWIK_RENDER_GLES` 与 `KWIK_RENDER_OPENGL` 互斥，GLES 仅允许 Linux `wayland` / `drm` 平台后端；GLES-only 交叉构建不再要求 Vulkan 头/slangc。
+
+### 构建与工具
+- **三方库构建产物复用**：`cmake/Dependencies.cmake` 检测当前构建目录下的三方静态库与生成头，齐全时跳过 `add_subdirectory` 直接以 `IMPORTED` target 复用，缺失才编译；新增 `-DKWIK_FORCE_REBUILD_THIRDPARTY=ON` 清除当前目录产物强制重编（一次性自动复位）；跳过编译时补齐 SDK 安装所需的三方库与生成头。
+- **文档体系重整**：新增 `docs/README.md` 文档导航与 `docs/平台与后端支持矩阵.md`；Linux ARM 按显示栈 × 后端拆分为 Weston Vulkan / Weston GLES / DRM Vulkan / DRM GLES 四篇开发指南；新增 `Linux Wayland 开发指南.md`、`Windows 开发指南.md`；`X11用户手册.md` 更名 `X11开发指南.md`；同步 README/README.en、SKILL、渲染后端选择指南与 Linux ARM 文档。
+
 # 0.6.57 — 2027-01-01
 
 ### 新增（Linux X11 平台后端 / 用户手册）
@@ -11,7 +27,7 @@
 - **X11 OpenGL 缩放/最大化修复**：`gl_backend.cpp` 保存 X11 Window XID；`resize()` 在 X11 下释放上下文绑定、按新窗口尺寸重建 EGL window surface 并用原 EGLContext 重新 `makeCurrent`（再重建 FBO），解决 Mesa 18 EGLSurface 固定初始尺寸导致的最大化右侧/底部黑边与缩放内容不跟随。
 - **X11 无边框拖拽修复与健壮性**：`sendMoveResize` 在发 EWMH `_NET_WM_MOVERESIZE` 前调用 `XUngrabPointer` 释放 ButtonPress 隐式指针抓取，修复 GNOME/Mutter 下标题栏拖动、双击最大化与 6px 边缘缩放不生效；`GetScreenWorkArea` 在 Create 前调用也会先完成 `XInitThreads`/错误处理初始化并修复空输出指针解引用；`EnterNotify` 补更新悬停光标。`test/ui/frameless.js` 外层与标题栏/内容区改为 100% 宽高跟随窗口，修复最大化后自绘内容停在左上角 1280×800、其余区域空白的现象。
 - **测试工具 Python 3.6 兼容**：`test/tools/smoke.py` / `golden.py` / `perf_gate.py` 去掉 Python 3.7+ 的 `subprocess.run(capture_output/text)` 参数，改用 `stdout/stderr=PIPE + universal_newlines`（`golden.py` 类型注解改字符串形式），Ubuntu 18.04 系统 Python 3.6 可直接运行。
-- **文档**：新增 `docs/X11用户手册.md`（环境配置/CMake 4.3.2 安装/编译配置/运行/常见问题/验证记录/本地 lavapipe 软件 ICD 构建与补丁说明 §6.1）；README、README.en、`docs/渲染后端选择指南.md` 补 X11 支持说明。
+- **文档**：新增 `docs/X11开发指南.md`（环境配置/CMake 4.3.2 安装/编译配置/运行/常见问题/验证记录/本地 lavapipe 软件 ICD 构建与补丁说明 §6.1）；README、README.en、`docs/渲染后端选择指南.md` 补 X11 支持说明。
 
 ### 新增（Linux Wayland IME / 候选窗定位）
 - **Wayland 输入法协议接线**：`PlatformWindowWayland` 绑定 `zwp_text_input_manager_v3` 并为 seat 创建 `zwp_text_input_v3`；实现 `ShowKeyboard`/`HideKeyboard`/`SetImeTextCallback`。按 `TextInputTraits` 下发 enable/disable、`set_surrounding_text`（cursor=selectionEnd、anchor=selectionStart；超 4000 字节按光标裁剪并保持 UTF-8 边界）、`set_text_change_cause`、`set_content_type`（password→`hidden_text|sensitive_data` + `password`，number→`number`，multiline→`multiline`）与 `set_cursor_rectangle`（窗口逻辑坐标，候选窗跟随光标）；`done` 按协议顺序结算 `commit_string`/`delete_surrounding_text`，维护镜像文本与选区并经 `ImeTextCallback` 回送焦点编辑器；`enter/leave` 状态失效重发、`done.serial` 与已发 commit 计数对齐、同快照去重；合成器缺该扩展时回落应用内键盘。

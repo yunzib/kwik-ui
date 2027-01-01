@@ -4,18 +4,20 @@
 </div>
 
 <p align="center">
-<img alt="" src="https://img.shields.io/badge/release-v0.6.57-brightgreen" style="display: inline-block;" />
+<img alt="" src="https://img.shields.io/badge/release-v0.6.58-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/c%2B%2B-26%20%7C%2017-brightgreen" style="display: inline-block;" />
 <img alt="" src="https://img.shields.io/badge/js engine-quickjs ng-brightgreen" style="display: inline-block;" />
 </p>
 
 # 1. Project Description
 - A declarative cross-platform UI framework built on C++26 Modules, QuickJS, and Vulkan. Vulkan provides GPU hardware-accelerated rendering while QuickJS drives a JS-declared component tree, delivering a high-performance, low-latency native UI experience. A low-overhead C++ core combined with flexible JS logic — suited for embedded Linux and cross-platform application development.
+- **Documentation**: full navigation (users / platform guides / integration / contributing) in [docs/README.md](docs/README.md); single platform × backend support matrix in [docs/平台与后端支持矩阵.md](docs/%E5%B9%B3%E5%8F%B0%E4%B8%8E%E5%90%8E%E7%AB%AF%E6%94%AF%E6%8C%81%E7%9F%A9%E9%98%B5.md) (Chinese); Windows development in [docs/Windows 开发指南.md](docs/Windows%20%E5%BC%80%E5%8F%91%E6%8C%87%E5%8D%97.md) (Chinese).
 - **Dual build in one repo**: one source, two deliverables — the cxx26 mainline (GCC16 modules + P2996 reflection) and a cxx17 compatibility line (`packages_gen17/` committed snapshot of classic headers/TUs, zero modules / zero transpilation / zero Python at the consumer side, for C++17 toolchains and Android NDK). See [docs/双模式构建与集成指南.md](docs/双模式构建与集成指南.md) (Chinese).
 - **Android support**: NativeActivity shell with the `android_native_app_glue` lifecycle/input bridge, system Vulkan rendering, cross-built through the cxx17 snapshot line (arm64-v8a), JS bytecode embedded into a single `libkwik-android.so` (no Java code). Template: [examples/external-android](examples/external-android/); full manual: [docs/Android开发指南.md](docs/Android开发指南.md) (Chinese).
 - **HarmonyOS support**: thin ArkTS shell (`XComponent` surface, ~40 lines) driving a native napi module `libentry.so` that renders itself; Vulkan goes on screen through `VK_OHOS_surface` / `vkCreateSurfaceOHOS`; cross-built via the cxx17 snapshot line (arm64-v8a) with JS bytecode embedded into the `.so`; HAP packaged by hvigor CLI and signed with `hap-sign-tool` (no DevEco Studio needed). Template: [examples/external-harmony](examples/external-harmony/); full manual: [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md) (Chinese).
-- **Linux X11 support**: native Xlib window backend (`KWIK_PLATFORM_BACKEND=x11`) with XIM Chinese input, CLIPBOARD selection, EWMH window controls and frameless drag regions; rendering supports Vulkan `VK_KHR_xlib_surface` and Desktop OpenGL 3.3 Core (X11 EGL). See [docs/X11用户手册.md](docs/X11用户手册.md) (Chinese) for environment/build/run instructions.
-- **Linux ARM support**: two display stacks on Buildroot — Weston (Wayland client) and DRM/KMS direct scanout (Vulkan surfaceless + dma-buf zero-copy page flip + evdev touch/keyboard); aarch64 cross-build via the cxx17 snapshot line, one SDK build consumed by standalone demos. Templates: [examples/external-linux-arm](examples/external-linux-arm/) (Weston) and [examples/external-linux-arm-drm](examples/external-linux-arm-drm/) (DRM); manual: [docs/linux-arm/Linux ARM 移植指南.md](docs/linux-arm/Linux%20ARM%20移植指南.md) (Chinese).
+- **Linux Wayland support**: native Wayland window backend (`KWIK_PLATFORM_BACKEND=wayland`) with libdecor-0 and Vulkan / Desktop OpenGL 3.3 Core rendering. See [docs/Linux Wayland 开发指南.md](docs/Linux%20Wayland%20开发指南.md) (Chinese) for environment/build/run instructions.
+- **Linux X11 support**: native Xlib window backend (`KWIK_PLATFORM_BACKEND=x11`) with XIM Chinese input, CLIPBOARD selection, EWMH window controls and frameless drag regions; rendering supports Vulkan `VK_KHR_xlib_surface` and Desktop OpenGL 3.3 Core (X11 EGL). See [docs/X11开发指南.md](docs/X11开发指南.md) (Chinese) for environment/build/run instructions.
+- **Linux ARM support**: Buildroot Weston (Wayland client: both Vulkan/PanVK and embedded OpenGL ES 3.0 demos) and DRM/KMS direct scanout (Vulkan surfaceless and GLES/GBM demos, dma-buf zero-copy page flip + evdev touch/keyboard); aarch64 cross-build via the cxx17 snapshot line, one SDK build consumed by standalone demos. Templates: [examples/external-linux-arm](examples/external-linux-arm/) (Weston Vulkan), [examples/external-linux-arm-gles](examples/external-linux-arm-gles/) (Weston GLES 3.0), [examples/external-linux-arm-drm](examples/external-linux-arm-drm/) (DRM Vulkan) and [examples/external-linux-arm-drm-gles](examples/external-linux-arm-drm-gles/) (DRM GLES 3.0); manual: [docs/linux-arm/Linux ARM 开发指南.md](docs/linux-arm/Linux%20ARM%20开发指南.md) (Chinese).
 - Both Debug and Release modes are supported, selected via the `enableHotReload` configuration:
     - Debug: hot reload of UI files with live preview
     - Release: UI files are compiled to bytecode and embedded in the executable — a single-executable distribution with no runtime file parsing, performance on par with native C++.
@@ -302,20 +304,28 @@ window / system back) and debugging are covered in
 [docs/HarmonyOS开发指南.md](docs/HarmonyOS开发指南.md) (Chinese).
 
 **Path E · Linux ARM** (Buildroot cross-build from WSL; templates
-`examples\external-linux-arm` for Weston and `examples\external-linux-arm-drm`
-for DRM bare-screen):
+`examples\external-linux-arm` for Weston Vulkan,
+`examples\external-linux-arm-gles` for Weston OpenGL ES 3.0,
+`examples\external-linux-arm-drm` for DRM Vulkan and
+`examples\external-linux-arm-drm-gles` for DRM OpenGL ES 3.0):
 
 ```bash
-cmake --preset linux-aarch64             # Wayland/Weston
+cmake --preset linux-aarch64             # Wayland/Weston Vulkan
 cmake --build build-aarch64 -j"$(nproc)" && cmake --install build-aarch64
 
-cmake --preset linux-aarch64-drm         # DRM direct scanout (separate build tree)
+cmake --preset linux-aarch64-gles        # Wayland/Weston OpenGL ES 3.0 (no Vulkan)
+cmake --build build-aarch64-gles -j"$(nproc)" && cmake --install build-aarch64-gles
+
+cmake --preset linux-aarch64-drm         # DRM direct scanout Vulkan (separate build tree)
 cmake --build build-aarch64-drm -j"$(nproc)" && cmake --install build-aarch64-drm
+
+cmake --preset linux-aarch64-drm-gles    # DRM direct scanout OpenGL ES 3.0 (no Vulkan)
+cmake --build build-aarch64-drm-gles -j"$(nproc)" && cmake --install build-aarch64-drm-gles
 ```
 
 The SDK defaults to `$HOME/rk3566/SDK` (override with `KWIK_AARCH64_SDK`);
 stopping Weston, deployment, display and input adaptation are covered in
-[docs/linux-arm/Linux ARM 移植指南.md](docs/linux-arm/Linux%20ARM%20移植指南.md) (Chinese).
+[docs/linux-arm/Linux ARM 开发指南.md](docs/linux-arm/Linux%20ARM%20开发指南.md) (Chinese).
 
 ## 4.5 Testing
 

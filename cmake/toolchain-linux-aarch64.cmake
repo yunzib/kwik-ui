@@ -4,7 +4,8 @@
 # 用途：消费 Rockchip Buildroot SDK 的 sysroot/工具链，为 ARM Linux 设备交叉
 # 构建本框架（cxx17 快照线是 ARM 侧唯一可用的标准档）。当前参考设备 RK3566
 # 泰山派：Buildroot 2024.02 / kernel 6.1.141 / glibc 2.41 / libstdc++ 6.0.32，
-# 显示栈 Weston（Wayland 客户端）+ Mesa PanVK 物理 Vulkan。
+# 显示栈 Weston（Wayland 客户端）；渲染后端可选 Vulkan（默认）或嵌入式 GLES 3.0
+# （KWIK_RENDER_VULKAN=OFF + KWIK_RENDER_GLES=ON，Wayland EGL）。
 #
 # 用法（WSL/原生 Linux 均可）：
 #   cmake -B build-aarch64 -G Ninja \
@@ -20,12 +21,17 @@
 # sysroot 必须已有（Buildroot 第 1 部分产物）：
 #   - Wayland 后端：wayland-client / libdecor-0
 #   - DRM 后端：libdrm（KMS/dumb buffer/页翻转），无 Wayland 依赖
-#   - 两者都需要 vulkan 头；缺项 configure 即报错，不带病进入“编译到一半才炸”。
+# 注意：Vulkan 头/slangc 不在工具链文件里做强校验——工具链文件会被 try_compile
+# 子工程重复执行且不继承 -D 选项，GLES-only 构建（-DKWIK_RENDER_VULKAN=OFF）
+# 会因此误报。Vulkan 依赖由 packages/render（或 cxx17 包表）按启用后端用
+# find_package(Vulkan REQUIRED) + shaders.cmake 校验；Khronos GL/EGL/GLES3 头随
+# 仓库 third_party/khronos 提供，运行时 dlopen 系统/BSP 的 libEGL/libGLESv2。
 #
-# 宿主侧 slangc（着色器交叉编译，与目标架构无关）：
+# 宿主侧 slangc（Vulkan 着色器交叉编译，与目标架构无关；仅 Vulkan 后端使用）：
 #   1) 原生 slangc 优先；
-#   2) WSL 下没有原生 slangc 时，回退到 Windows Vulkan SDK 的 slangc.exe
-#      （WSL2 interop，经 scripts/slangc-wsl.sh 转换路径，见该脚本头注释）。
+#   2) WSL 下没有原生 slangc 时，尽力回退到 Windows Vulkan SDK 的 slangc.exe
+#      （WSL2 interop，经 scripts/slangc-wsl.sh 转换路径）；找不到时留空，由
+#      Vulkan 构建阶段的 shaders.cmake 报错，GLES-only 构建不受影响。
 # ============================================================================
 
 # ── 1. 定位 SDK 输出目录 ─────────────────────────────────────
@@ -71,10 +77,6 @@ else()
         message(FATAL_ERROR "sysroot 缺 libdecor-0（Buildroot 第 1 部分未完成）")
     endif()
 endif()
-if(NOT EXISTS "${_kwik_sysroot}/usr/include/vulkan/vulkan.h")
-    message(FATAL_ERROR "sysroot 缺 Vulkan 头（vulkan-headers 未启用）")
-endif()
-
 # ── 2. 系统名固定为 Linux（重要）────────────────────────────
 # Buildroot 生成的 toolchainfile 默认 CMAKE_SYSTEM_NAME=Buildroot；工程按
 # Linux 平台分支（packages/platform/CMakeLists.txt 的 auto 探测），且
@@ -109,7 +111,8 @@ if(EXISTS "${_kwik_out}/host/bin/ninja")
     set(CMAKE_MAKE_PROGRAM "${_kwik_out}/host/bin/ninja" CACHE FILEPATH "")
 endif()
 
-# slangc：宿主侧着色器编译。原生优先；WSL 回退 Windows SDK（interop）
+# slangc：宿主侧着色器编译（仅 Vulkan 后端实际使用）。这里只做尽力定位并缓存
+# 路径，不做 FATAL——工具链会在 try_compile 中重复执行，且 GLES-only 构建不需要。
 if(NOT DEFINED SLANGC OR SLANGC STREQUAL "")
     find_program(_kwik_slangc_native slangc)
     if(_kwik_slangc_native)
@@ -126,12 +129,6 @@ if(NOT DEFINED SLANGC OR SLANGC STREQUAL "")
         if(NOT _kwik_slangc_win STREQUAL "")
             set(SLANGC "${CMAKE_CURRENT_LIST_DIR}/../scripts/slangc-wsl.sh"
                 CACHE FILEPATH "Slang 编译器（WSL → Windows Vulkan SDK）")
-            message(STATUS
-                "slangc: WSL 无原生版本，借用 Windows SDK：${_kwik_slangc_win}")
-        else()
-            message(FATAL_ERROR
-                "找不到 slangc：装原生 Slang（shader-slang/slang），"
-                "或设 KWIK_SLANGC_WIN=<slangc.exe>（WSL interop）")
         endif()
     endif()
 endif()

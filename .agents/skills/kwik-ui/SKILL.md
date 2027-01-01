@@ -168,7 +168,7 @@ compatibility: opencode
   双 smoke offscreen/install diff——HEAD 基线 worktree 校验 cxx26 SDK 面
   零破坏）；集成与 API 差异表见 docs/双模式构建与集成指南.md。
 
-## Android（cxx17 快照线，用户手册见 docs/Android开发指南.md）
+## Android（cxx17 快照线，开发指南见 docs/Android开发指南.md）
 
 - **形态**：`com.kwik.KwikActivity`（NativeActivity 子类，Java 壳）+ glue
   （`packages/platform/window_android.cpp`：attach/onAppCmd/onInputEvent 桥）
@@ -221,7 +221,7 @@ compatibility: opencode
   `shell screenrecord`；Git Bash 传 `/sdcard/...` 需
   `MSYS_NO_PATHCONV=1`，否则被改写成 C 盘路径。
 
-## HarmonyOS（cxx17 快照线，用户手册见 docs/HarmonyOS开发指南.md）
+## HarmonyOS（cxx17 快照线，开发指南见 docs/HarmonyOS开发指南.md）
 
 - **形态**：ArkTS 薄壳（`XComponent(type=SURFACE, libraryname:'entry')`，约
   40 行）→ napi 模块 `libentry.so`（`examples/external-harmony/main.cpp`：
@@ -288,15 +288,19 @@ compatibility: opencode
   `packages/platform/src/input_evdev.h` 与 Wayland 共用；所有输入 fd 进
   epoll，`BeginBlockingPoll` 返回 epoll fd 且 `readHeld=true`（否则主循环
   4ms 轮询，空闲 CPU 3%）。
-- 设备坑（详见 `docs/linux-arm/Linux ARM Buildroot-DRM.md` §7）：
+- 设备坑（详见 `docs/linux-arm/Linux ARM DRM Vulkan 开发指南.md` §7）：
   PanVK 必须 `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1`；DRM 零拷贝需 ICD ≥24.3
   （系统 24.0.9 缺 `VK_KHR_external_memory`，用
   `VK_ICD_FILENAMES=/root/kwik/panvk243/icd.json`）；linear 扫描输出用
   `XRGB8888` + 经典 `drmModeAddFB2`（ARGB8888 + FB_MODIFIERS 会被 VOP 拒绝）；
   modifier 能力查询 pNext 必须带 `VkPhysicalDeviceImageDrmFormatModifierInfoEXT`。
-- 示例：`examples/external-linux-arm`（Weston）/
-  `examples/external-linux-arm-drm`（DRM，`--kms-probe` 彩条自检）；运行前
-  `/etc/init.d/S49weston stop` 释放 DRM master。
+- 示例：`examples/external-linux-arm`（Weston Vulkan/PanVK）/
+  `examples/external-linux-arm-gles`（Weston + vendor libmali GLES 3.0，
+  preset `linux-aarch64-gles`，显式 `BackendType::OpenGLES`）/
+  `examples/external-linux-arm-drm`（DRM Vulkan，`--kms-probe` 彩条自检）/
+  `examples/external-linux-arm-drm-gles`（DRM/KMS + GBM/EGL GLES 3.0，
+  preset `linux-aarch64-drm-gles`，显式 `BackendType::OpenGLES`）；
+  DRM 示例运行前 `/etc/init.d/S49weston stop` 释放 DRM master。
 
 ## 验证门禁（提交前必跑）
 
@@ -377,7 +381,8 @@ compatibility: opencode
 - 数据源:     packages/element/table_data_source.cppm（抽象）+ packages/bridge/src/js_table_data_source.cpp
 - 平台窗口:   packages/platform/window_*.cppm（win32 / wayland / drm / fbdev / android / harmony）+ window_factory
 - 平台输入:   packages/platform/src/input_evdev.h（evdev→VK 键表，Wayland/DRM 共用）
-- Linux ARM:  docs/linux-arm/（移植指南 + Weston / DRM / PanVK 分册 + 内存基线）
+- Linux ARM:  docs/linux-arm/（Linux ARM 开发指南总览 + Weston/DRM × Vulkan/GLES 四篇开发指南 + PanVK 分册 + 内存基线）
+- 文档导航:   docs/README.md（使用者/平台/集成/贡献者分区）+ docs/平台与后端支持矩阵.md（平台×显示栈×后端×预设×示例唯一总表）
 - 渲染后端:   packages/render/backend.cppm（抽象）+ backend_factory.cppm（选择工厂）
              packages/render/vulkan/（context / pipeline_factory / 6 渲染器 / clip_manager）
              packages/render/src/render_thread.cpp（回放调度）
